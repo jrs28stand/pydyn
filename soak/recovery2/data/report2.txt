@@ -1,88 +1,133 @@
 1. WHAT IS IN AND WHAT IS LEFT OUT (jobs asked for, finished, without an estimate, iteration limit, a parameter at a
    bound, particle collapses and unchecked values, median CPU and wall seconds of the record used)
 model  case      m  asked  done no est limit bound coll unchk   cpu s  wall s
-borrow me0-none  a     20     1      0     0     0    0     0       1       1
-borrow me0-none  b     20     1      0     0     0    0     0       6       6
-borrow me0-none  e     20     1      0     0     0    0     0      40      40
+borrow me0-none  a     20     3      0     0     0    0     0       1       1
+borrow me0-none  b     20     3      0     0     0    0     0       6       6
+borrow me0-none  e     20     3      0     0     0    0     0      40      40
 borrow me1-1     a     20     5      0     0     0    0     0       1       1
 borrow me1-1     b     20     5      0     0     0    0     0       3       3
 borrow me1-1     e     20     5      0     0     0    0     0      25      25
-borrow me1-1     c     20     5      0     0     0    2     0     316     317
-borrow me1-1     d     20     5      0     0     0    0     0     435     440
-borrow me1-est   a     20     1      0     0     0    0     0       1       1
-borrow me1-est   b     20     1      0     0     0    0     0      10      10
-borrow me1-est   e     20     1      0     1     1    0     0     157     157
-borrow me1-none  a     20     1      0     0     0    0     0       1       1
-borrow me1-none  b     20     1      0     1     0    0     0       5       5
-borrow me1-none  e     20     1      0     0     0    0     0      47      47
-borrow me5-1     a     20     1      0     0     0    0     0       1       1
-borrow me5-1     b     20     1      0     0     0    0     0       2       2
-borrow me5-1     e     20     1      0     0     0    0     0      26      26
-borrow me5-5     a     20     1      0     0     0    0     0       1       1
-borrow me5-5     b     20     1      0     0     0    0     0       3       3
-borrow me5-5     e     20     1      0     0     0    0     0      30      30
-borrow me5-est   a     20     1      0     0     0    0     0       1       1
-borrow me5-est   b     20     1      0     0     0    0     0       4       4
-borrow me5-est   e     20     1      0     0     1    0     0      76      76
-borrow me5-none  a     20     1      0     0     0    0     0       1       1
-borrow me5-none  b     20     1      0     1     0    0     0       6       6
-borrow me5-none  e     20     1      0     0     0    0     0      70      70
-nkbase me0-none  a     16     1      0     0     0    0     0       2       2
-nkbase me0-none  b     16     1      0     0     0    0     0      30      31
-nkbase me0-none  e     16     1      0     0     0    0     0     288     288
+borrow me1-1     c      0     5      0     0     0    2     0     316     317
+borrow me1-1     d      0     5      0     0     0    0     0     435     440
+borrow me1-est   a     20     3      0     0     0    0     0       1       1
+borrow me1-est   b     20     3      0     0     0    0     0       5       6
+borrow me1-est   e     20     3      0     1     2    0     0     112      33
+borrow me1-none  a     20     3      0     0     0    0     0       1       1
+borrow me1-none  b     20     3      1     2     0    0     0       8       8
+borrow me1-none  e     20     3      0     0     0    0     0      29      28
+borrow me5-1     a     20     3      0     0     0    0     0       1       1
+borrow me5-1     b     20     3      0     0     0    0     0       2       2
+borrow me5-1     e     20     3      0     0     0    0     0      22      22
+borrow me5-5     a     20     3      0     0     0    0     0       1       1
+borrow me5-5     b     20     3      0     0     0    0     0       3       3
+borrow me5-5     e     20     3      0     0     1    0     0      30      30
+borrow me5-est   a     20     3      0     0     0    0     0       1       1
+borrow me5-est   b     20     3      0     0     0    0     0       6       6
+borrow me5-est   e     20     3      0     0     2    0     0      76      76
+borrow me5-none  a     20     3      0     0     0    0     0       1       1
+borrow me5-none  b     20     3      1     1     0    0     0       4       4
+borrow me5-none  e     20     3      0     0     0    0     0      31      31
+nkbase me0-none  a     16     3      2     0     0    0     0       2       2
+nkbase me0-none  b     16     3      0     2     0    0     0      44      45
+nkbase me0-none  e     16     3      0     0     0    0     0     186     186
 nkbase me1-1     a     20     5      0     1     1    0     0       6       6
 nkbase me1-1     b     20     5      0     0     2    0     0      18      19
 nkbase me1-1     e     20     5      0     0     0    0     0     175     175
-nkbase me1-1     d     20     4      0     0     0    0   395    7221    5786
-nkbase me1-est   a     16     1      0     1     1    0     0      18      19
-nkbase me1-est   b     16     1      0     0     1    0     0      59      63
-nkbase me1-est   e     16     1      0     1     1    0     0     617     797
-nkbase me1-none  a     16     1      0     0     0    0     0       2       2
-nkbase me1-none  b     16     1      0     0     1    0     0      15      16
-nkbase me1-none  e     16     1      0     0     0    0     0     146     145
-nkbase me5-1     a     16     1      0     0     0    0     0       9       9
-nkbase me5-1     b     16     1      0     0     0    0     0      42      44
-nkbase me5-1     e     16     1      0     0     0    0     0      95      95
-nkbase me5-5     a     16     1      0     0     0    0     0       5       5
-nkbase me5-5     b     16     1      0     0     0    0     0      19      20
-nkbase me5-5     e     16     1      0     0     0    0     0     197     197
-nkbase me5-est   a     16     1      0     1     1    0     0      26      27
-nkbase me5-est   b     16     1      0     0     1    0     0      31      33
-nkbase me5-est   e     16     1      0     1     1    0     0     711     713
-nkbase me5-none  a     16     1      0     0     0    0     0       2       2
-nkbase me5-none  b     16     1      1     0     0    0     0     nan     nan
-nkbase me5-none  e     16     1      0     0     0    0     0     179     178
-sw     me0-none  a      8     1      0     0     0    0     0      13      13
-sw     me0-none  b      8     1      0     0     0    0     0      12      13
-sw     me0-none  e      8     1      0     0     0    0     0     867     867
+nkbase me1-1     d      0     5      0     0     0    0   407    7706    5414
+nkbase me1-est   a     16     3      0     1     3    0     0      18      19
+nkbase me1-est   b     16     3      0     1     3    0     0      51      55
+nkbase me1-est   e     16     3      0     1     2    0     0     439     439
+nkbase me1-none  a     16     3      2     0     0    0     0       2       2
+nkbase me1-none  b     16     3      2     0     1    0     0      15      16
+nkbase me1-none  e     16     3      0     0     0    0     0     146     145
+nkbase me5-1     a     16     3      0     0     0    0     0       9       9
+nkbase me5-1     b     16     3      0     0     0    0     0      21      22
+nkbase me5-1     e     16     3      0     0     1    0     0     176     175
+nkbase me5-5     a     16     3      0     0     0    0     0       5       6
+nkbase me5-5     b     16     3      0     0     1    0     0      19      20
+nkbase me5-5     e     16     3      0     0     0    0     0     169     168
+nkbase me5-est   a     16     3      0     2     3    0     0      24      25
+nkbase me5-est   b     16     3      0     0     1    0     0      31      33
+nkbase me5-est   e     16     3      0     1     2    0     0     711     713
+nkbase me5-none  a     16     3      2     0     0    0     0       2       2
+nkbase me5-none  b     16     3      3     0     0    0     0     nan     nan
+nkbase me5-none  e     16     3      2     0     0    0     0     179     178
+sw     me0-none  a      8     3      0     0     0    0     0      17      18
+sw     me0-none  b      8     3      0     0     0    0     0      24      26
+sw     me0-none  e      8     3      2     0     0    0     0     867     867
 sw     me1-1     a      8     5      0     0     0    0     0      11      11
 sw     me1-1     b      8     5      0     0     0    0     0      18      19
 sw     me1-1     e      8     5      1     0     0    0     0     771     817
-sw     me1-est   a      8     1      0     0     1    0     0      36      37
-sw     me1-est   b      8     1      0     0     1    0     0      43      46
-sw     me1-none  a      8     1      0     0     0    0     0      12      12
-sw     me1-none  b      8     1      0     0     0    0     0      38      40
-sw     me1-none  e      8     1      0     0     0    0     0     951     951
-Not yet run: 1059 of 1168 model-case-method-dataset cells.
-  no estimate: nkbase me5-none b: no likelihood at the start (1)
+sw     me1-est   a      8     3      0     2     3    0     0      45      46
+sw     me1-est   b      8     3      0     1     3    0     0      52      54
+sw     me1-est   e      8     3      1     0     2    0     0    1871    1653
+sw     me1-none  a      8     3      0     0     0    0     0      18      18
+sw     me1-none  b      8     3      0     0     0    0     0      38      39
+sw     me1-none  e      8     3      1     0     0    0     0    1227    1225
+sw     me5-1     a      8     3      0     0     1    0     0      15      17
+sw     me5-1     b      8     3      0     0     0    0     0      28      34
+sw     me5-1     e      8     2      1     0     0    0     0     789     763
+sw     me5-5     a      8     3      0     0     2    0     0      20      14
+sw     me5-5     b      8     3      0     0     0    0     0      26      29
+sw     me5-5     e      8     3      1     0     0    0     0     922     533
+sw     me5-est   a      8     2      0     1     2    0     0      38      38
+sw     me5-est   b      8     2      0     0     2    0     0      42      43
+sw     me5-est   e      8     2      1     0     1    0     0    1455    1473
+sw     me5-none  a      8     3      0     1     2    0     0      27      32
+sw     me5-none  b      8     3      0     0     0    0     0      15      22
+sw     me5-none  e      8     2      1     0     0    0     0     964    1067
+Not yet run: 839 of 1068 model-case-method-dataset cells.
+  no estimate: borrow me1-none b: no likelihood at the start (1)
+  no estimate: borrow me5-none b: no likelihood at the start (1)
+  no estimate: nkbase me0-none a: no likelihood at the start (2)
+  no estimate: nkbase me1-none a: no likelihood at the start (2)
+  no estimate: nkbase me1-none b: no likelihood at the start (2)
+  no estimate: nkbase me5-none a: no likelihood at the start (2)
+  no estimate: nkbase me5-none b: no likelihood at the start (3)
+  no estimate: nkbase me5-none e: no likelihood at the start (2)
+  no estimate: sw me0-none e: no likelihood at the start (2)
   no estimate: sw me1-1 e: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me0-none b start from-e: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me0-none b start truth: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me1-none b start base: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me1-none b start truth: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me5-none b start base: no likelihood at the start (1)
-  a start without an estimate (another may stand in): nkbase me5-none b start truth: no likelihood at the start (1)
+  no estimate: sw me1-est e: no likelihood at the start (1)
+  no estimate: sw me1-none e: no likelihood at the start (1)
+  no estimate: sw me5-1 e: no likelihood at the start (1)
+  no estimate: sw me5-5 e: no likelihood at the start (1)
+  no estimate: sw me5-est e: no likelihood at the start (1)
+  no estimate: sw me5-none e: no likelihood at the start (1)
+  a start without an estimate (another may stand in): borrow me0-none b start from-e: no likelihood at the start (1)
+  a start without an estimate (another may stand in): borrow me1-none b start base: no likelihood at the start (1)
+  a start without an estimate (another may stand in): borrow me1-none b start truth: no likelihood at the start (1)
+  a start without an estimate (another may stand in): borrow me5-none b start base: no likelihood at the start (1)
+  a start without an estimate (another may stand in): borrow me5-none b start truth: no likelihood at the start (2)
+  a start without an estimate (another may stand in): nkbase me0-none b start from-e: no likelihood at the start (3)
+  a start without an estimate (another may stand in): nkbase me0-none b start truth: no likelihood at the start (3)
+  a start without an estimate (another may stand in): nkbase me1-none b start base: no likelihood at the start (3)
+  a start without an estimate (another may stand in): nkbase me1-none b start truth: no likelihood at the start (3)
+  a start without an estimate (another may stand in): nkbase me5-none b start base: no likelihood at the start (3)
+  a start without an estimate (another may stand in): nkbase me5-none b start truth: no likelihood at the start (3)
+  started elsewhere because the e fit has no likelihood: nkbase b me5-0 (2)
+  started elsewhere because the e fit has no likelihood: sw b me0-0 (2)
+  started elsewhere because the e fit has no likelihood: sw b me1-0 (1)
   started elsewhere because the e fit has no likelihood: sw b me1-1 (1)
+  started elsewhere because the e fit has no likelihood: sw b me1-est (1)
+  started elsewhere because the e fit has no likelihood: sw b me5-0 (1)
+  started elsewhere because the e fit has no likelihood: sw b me5-1 (1)
+  started elsewhere because the e fit has no likelihood: sw b me5-5 (1)
+  started elsewhere because the e fit has no likelihood: sw b me5-est (1)
 
 2. ACCURACY.  Per parameter: relative bias (mean of estimate/truth - 1), its Monte Carlo s.e., relative rmse, coverage
    of estimate +- 1.96 s.e.; the line is the MEDIAN over parameters of |bias|, its s.e., rmse and the MEAN coverage.
    cov: outer-product s.e. (all methods); cov-s: sandwich s.e. (a, b, e, where the Hessian is negative definite).
 
-borrow me0-none [abe], 1 datasets: 1
+borrow me0-none [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      5.7     nan     5.7   0.83   0.67   0
-   b     10.4     nan    10.4   0.43    nan   0
-   e      9.5     nan     9.5   0.86   1.00   0
+   a      2.9     3.2     5.9   0.89   0.78   0
+   b      4.4     4.3     7.7   0.52    nan   0
+   e      4.2     7.6    18.0   0.76   0.90   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -4.8 (2.2)
+     a-e:    -5.2 (3.2)
+     b-e:    -0.4 (5.0)
 
 borrow me1-1 [abecd], 5 datasets: 1,2,3,4,5
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -115,41 +160,71 @@ borrow me1-1 [abe], 5 datasets: 1,2,3,4,5
      a-e:    -0.2 (2.4)
      b-e:     0.6 (4.0)
 
-borrow me1-est [abe], 1 datasets: 1
+borrow me1-est [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      8.1     nan     8.1   0.67    nan   0
-   b      7.9     nan     7.9   0.71    nan   0
-   e      8.6     nan     8.6   0.86   1.00   0
+   a     11.2     4.0    12.9   0.78   0.83   0
+   b      4.3     3.0     6.9   0.81    nan   0
+   e      4.4     8.4    14.0   0.85   1.00   1
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     5.1 (0.8)
+     a-e:    -1.5 (7.0)
+     b-e:    -6.7 (6.7)
 
-borrow me1-none [abe], 1 datasets: 1
+borrow me1-none [abe], 2 datasets: 1,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a     15.0     nan    15.0   0.50   0.33   0
-   b     17.4     nan    17.4   0.29    nan   0
-   e      8.6     nan     8.6   0.71   0.71   0
+   a     10.4     4.4    11.6   0.50   0.42   0
+   b     10.4     5.1    12.6   0.36    nan   0
+   e     10.3     4.2    12.3   0.64   0.71   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -4.9 (0.8)
+     a-e:     1.1 (4.5)
+     b-e:     5.9 (3.7)
 
-borrow me5-1 [abe], 1 datasets: 1
+borrow me5-1 [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a     30.3     nan    30.3   0.17   0.17   0
-   b     22.6     nan    22.6   0.14    nan   0
-   e     27.4     nan    27.4   0.29   0.43   0
+   a     22.6     4.2    24.6   0.39   0.39   0
+   b     21.5     8.4    23.2   0.24    nan   0
+   e     23.5     5.3    25.3   0.52   0.52   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -2.0 (3.2)
+     a-e:     0.5 (2.8)
+     b-e:     2.5 (1.4)
 
-borrow me5-5 [abe], 1 datasets: 1
+borrow me5-5 [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a     12.2     nan    12.2   0.83   0.67   0
-   b     11.5     nan    11.5   0.86    nan   0
-   e     10.0     nan    10.0   1.00   1.00   0
+   a     12.7     4.2    13.5   0.78   0.72   0
+   b      5.4     5.4     7.8   0.90    nan   0
+   e      5.0     9.7    13.8   1.00   1.00   1
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     3.4 (0.3)
+     a-e:    -2.5 (7.0)
+     b-e:    -5.9 (7.3)
 
-borrow me5-est [abe], 1 datasets: 1
+borrow me5-est [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      6.9     nan     6.9   0.83    nan   0
-   b      8.9     nan     8.9   1.00    nan   0
-   e     12.4     nan    12.4   0.86   1.00   0
+   a     14.8     4.5    16.1   0.78   0.83   0
+   b      3.6     4.6     8.1   0.86    nan   0
+   e      7.7    13.2    20.3   0.85   1.00   1
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     5.0 (1.4)
+     a-e:    -2.4 (10.1)
+     b-e:    -7.4 (10.6)
 
-borrow me5-none [abe], 1 datasets: 1
+borrow me5-none [abe], 2 datasets: 1,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a     36.3     nan    36.3   0.17   0.17   0
-   b     40.5     nan    40.5   0.14    nan   0
-   e     34.1     nan    34.1   0.29   0.29   0
+   a     32.3     3.3    32.7   0.17   0.17   0
+   b     32.9     2.1    33.8   0.14    nan   0
+   e     28.7     3.7    31.1   0.29   0.14   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -3.5 (0.8)
+     a-e:     2.6 (4.6)
+     b-e:     6.1 (3.8)
 
 nkbase me0-none [abe], 1 datasets: 1
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -157,20 +232,20 @@ nkbase me0-none [abe], 1 datasets: 1
    b      9.2     nan     9.2   0.00    nan   0
    e      2.0     nan     2.0   0.93    nan   0
 
-nkbase me1-1 [abed], 4 datasets: 1,2,3,4
+nkbase me1-1 [abed], 5 datasets: 1,2,3,4,5
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      7.3     3.4    11.5   0.77    nan   0
-   b      3.6     3.1     7.3   0.83    nan   0
-   e      3.9     2.8     5.8   0.85    nan   0
-   d      2.9     3.0     6.7   0.77    nan   0
+   a      5.4     2.7    10.4   0.75    nan   0
+   b      4.1     2.5     7.1   0.87    nan   0
+   e      3.2     2.3     5.8   0.87    nan   0
+   d      5.5     2.3     7.1   0.76    nan   0
    paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
    = first is closer), with its Monte Carlo s.e.
-     a-b:   -16.6 (7.9)
-     a-e:     6.9 (0.9)
-     a-d:     6.8 (0.9)
-     b-e:    23.5 (8.9)
-     b-d:    23.4 (8.7)
-     e-d:    -0.2 (0.3)
+     a-b:    -6.3 (12.0)
+     a-e:    12.5 (5.6)
+     a-d:    11.9 (5.2)
+     b-e:    18.8 (8.3)
+     b-d:    18.3 (8.5)
+     e-d:    -0.5 (0.4)
 
 nkbase me1-1 [abe], 5 datasets: 1,2,3,4,5
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -183,11 +258,16 @@ nkbase me1-1 [abe], 5 datasets: 1,2,3,4,5
      a-e:    12.5 (5.6)
      b-e:    18.8 (8.3)
 
-nkbase me1-est [abe], 1 datasets: 1
+nkbase me1-est [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      5.7     nan     5.7   0.80    nan   0
-   b      6.5     nan     6.5   0.73    nan   0
-   e      5.9     nan     5.9   0.87    nan   0
+   a      7.4     5.0    11.9   0.75    nan   1
+   b      4.7     5.1     8.5   0.82    nan   1
+   e      3.4     3.6     5.8   0.89    nan   1
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -5.8 (4.0)
+     a-e:     4.6 (3.3)
+     b-e:    10.4 (2.3)
 
 nkbase me1-none [abe], 1 datasets: 1
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -195,23 +275,38 @@ nkbase me1-none [abe], 1 datasets: 1
    b      9.0     nan     9.0   0.33    nan   12
    e      3.7     nan     3.7   0.53    nan   0
 
-nkbase me5-1 [abe], 1 datasets: 1
+nkbase me5-1 [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a     14.9     nan    14.9   0.33   0.67   0
-   b     10.7     nan    10.7   0.67    nan   0
-   e      9.4     nan     9.4   0.73    nan   0
+   a      4.0     4.3    17.1   0.44   0.83   0
+   b      6.3     5.1    13.1   0.62    nan   0
+   e     11.5     3.7    15.7   0.56    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -2.8 (10.4)
+     a-e:     3.3 (3.4)
+     b-e:     6.0 (8.8)
 
-nkbase me5-5 [abe], 1 datasets: 1
+nkbase me5-5 [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      9.7     nan     9.7   0.87   0.87   0
-   b      5.0     nan     5.0   0.80    nan   0
-   e     11.5     nan    11.5   0.80    nan   0
+   a      3.4     5.3    11.2   0.84   0.87   0
+   b      5.1     4.9    10.1   0.82    nan   0
+   e      5.6     4.4     9.0   0.87    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:   -12.8 (7.6)
+     a-e:     3.1 (2.1)
+     b-e:    15.8 (9.6)
 
-nkbase me5-est [abe], 1 datasets: 1
+nkbase me5-est [abe], 3 datasets: 1,2,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      5.8     nan     5.8   0.87    nan   0
-   b      6.3     nan     6.3   0.87    nan   0
-   e      9.3     nan     9.3   0.80    nan   0
+   a      6.9     5.8    12.3   0.84   0.73   2
+   b      5.1     8.1    11.6   0.80    nan   0
+   e      3.8     8.0    11.9   0.89    nan   1
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     3.1 (2.0)
+     a-e:     3.0 (3.7)
+     b-e:    -0.1 (1.7)
 
 nkbase me5-none [abe]: no dataset has all of them yet
 
@@ -232,54 +327,99 @@ sw me1-1 [abe], 4 datasets: 1,3,4,5
      a-e:     2.2 (1.3)
      b-e:     0.5 (0.6)
 
-sw me1-est [ab], 1 datasets: 1
+sw me1-est [abe], 2 datasets: 1,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      7.4     nan     7.4   1.00   0.96   0
-   b      5.0     nan     5.0   1.00    nan   0
+   a      8.6    12.2    16.3   0.85   0.80   0
+   b      7.7    10.1    13.7   0.89    nan   0
+   e      2.9     2.3     7.9   1.00    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     1.5 (1.3)
+     a-e:     6.5 (6.6)
+     b-e:     4.9 (5.3)
 
-sw me1-none [abe], 1 datasets: 1
+sw me1-none [abe], 2 datasets: 1,3
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      5.0     nan     5.0   0.91   0.91   0
-   b      5.2     nan     5.2   0.87    nan   0
-   e      5.0     nan     5.0   0.91    nan   0
+   a     11.6    10.0    23.6   0.72   0.91   0
+   b     10.5     7.0    13.5   0.74    nan   0
+   e     10.2     5.2    11.3   0.78    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     2.9 (3.6)
+     a-e:     4.0 (2.4)
+     b-e:     1.1 (1.2)
+
+sw me5-1 [abe], 1 datasets: 1
+   m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
+   a     15.7     nan    15.7   0.87   0.83   0
+   b     15.7     nan    15.7   0.87    nan   0
+   e     13.8     nan    13.8   0.87    nan   0
+
+sw me5-5 [abe], 2 datasets: 1,3
+   m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
+   a     13.0     8.6    16.4   0.87   0.91   1
+   b      9.5     7.2    12.8   0.89    nan   0
+   e      9.1     6.4    14.9   0.89    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:     2.2 (2.5)
+     a-e:     2.4 (2.4)
+     b-e:     0.2 (0.2)
+
+sw me5-est [abe], 1 datasets: 1
+   m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
+   a      7.8     nan     7.8   1.00   0.96   0
+   b     10.5     nan    10.5   1.00    nan   0
+   e      7.9     nan     7.9   1.00    nan   0
+
+sw me5-none [abe], 1 datasets: 1
+   m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
+   a     18.4     nan    18.4   0.57   0.52   0
+   b     22.0     nan    22.0   0.52    nan   0
+   e     18.1     nan    18.1   0.65    nan   0
 
 3. MEASUREMENT ERROR CASES SIDE BY SIDE: median |estimate/truth - 1| in %, over parameters and the datasets that have
    the method in EVERY case shown in that row (number in brackets).
 
 borrow     me0-none      me1-1    me1-est   me1-none      me5-1      me5-5    me5-est   me5-none
-a ( 1)          5.7        3.0        8.1       15.0       30.3       12.2        6.9       36.3
-b ( 1)         10.4        8.0        7.9       17.4       22.6       11.5        8.9       40.5
-e ( 1)          9.5        7.2        8.6        8.6       27.4       10.0       12.4       34.1
+a ( 3)          4.6        6.0        8.9       12.8       28.3       10.0       10.6       33.2
+b ( 2)          6.2        5.2        5.6       15.6       29.7        6.2        5.9       37.0
+e ( 3)          3.9        5.6        6.8        6.3       25.2        6.3        6.6       34.1
 
 nkbase     me0-none      me1-1    me1-est   me1-none      me5-1      me5-5    me5-est   me5-none
 a ( 1)          5.5        8.9        5.7        5.5       14.9        9.7        5.8        5.5
 b ( 0)            -          -          -          -          -          -          -          -
 e ( 1)          2.0        8.4        5.9        3.7        9.4       11.5        9.3        5.8
 
-sw         me0-none      me1-1    me1-est   me1-none
-a ( 1)          5.3        7.1        7.4        5.0
-b ( 1)          5.1        8.1        5.0        5.2
-e ( 1)          5.8        7.7          -        5.0
+sw         me0-none      me1-1    me1-est   me1-none      me5-1      me5-5    me5-est   me5-none
+a ( 2)          6.1        6.8        5.4        7.1       10.0        8.2        9.5       21.8
+b ( 2)          5.7        5.9        4.8        9.3       10.1        5.8        8.3       23.0
+e ( 1)          5.8        7.7        8.8        5.0       13.8        5.7        7.9       18.1
 
 4. STARTING POINTS.  b: how many datasets have all three starts, and on how many the truth start beats the other two
    by more than 1 log point.  d: log likelihood minus that of the e-start fit, and the largest |difference of
    estimates| in e-start s.e.
-  b borrow me0-none   0 of 1
+  b borrow me0-none   0 of 2
   b borrow me1-1      1 of 5
-  b borrow me1-est    1 of 1
-  b borrow me1-none   0 of 1
-  b borrow me5-1      0 of 1
-  b borrow me5-5      0 of 1
-  b borrow me5-est    1 of 1
+  b borrow me1-est    1 of 2
+  b borrow me1-none   0 of 2
+  b borrow me5-1      0 of 3
+  b borrow me5-5      0 of 3
+  b borrow me5-est    1 of 3
   b borrow me5-none   0 of 1
   b nkbase me1-1      0 of 5
-  b nkbase me1-est    0 of 1
-  b nkbase me5-1      0 of 1
-  b nkbase me5-5      0 of 1
-  b nkbase me5-est    0 of 1
-  b sw     me0-none   0 of 1
+  b nkbase me1-est    0 of 3
+  b nkbase me5-1      0 of 3
+  b nkbase me5-5      0 of 3
+  b nkbase me5-est    1 of 3
+  b sw     me0-none   1 of 3
   b sw     me1-1      0 of 5
-  b sw     me1-none   0 of 1
+  b sw     me1-est    1 of 3
+  b sw     me1-none   0 of 3
+  b sw     me5-1      0 of 2
+  b sw     me5-5      0 of 3
+  b sw     me5-est    0 of 2
+  b sw     me5-none   1 of 2
   d borrow me1-1    ds  1 polish        ll    +0.18   max |diff|/s.e.    0.4  median  0.27
   d borrow me1-1    ds  1 truth-polish  ll    +0.37   max |diff|/s.e.    0.4  median  0.25
   d borrow me1-1    ds  2 polish        ll    +0.89   max |diff|/s.e.    0.9  median  0.22
@@ -290,12 +430,13 @@ e ( 1)          5.8        7.7          -        5.0
   d borrow me1-1    ds  4 truth-polish  ll    +0.68   max |diff|/s.e.    0.4  median  0.21
   d borrow me1-1    ds  5 polish        ll    -0.05   max |diff|/s.e.    0.5  median  0.17
   d borrow me1-1    ds  5 truth-polish  ll    -0.15   max |diff|/s.e.    0.6  median  0.34
+  d nkbase me1-1    ds  1 truth-polish  ll    -3.90   max |diff|/s.e.    5.4  median  1.11
   d nkbase me1-1    ds  2 truth-polish  ll    +0.30   max |diff|/s.e.    3.3  median  0.35
 
 5. IMPULSE RESPONSES: median whole-path error relative to the true response (%), shocks of one true s.d., median over
    datasets and variables.  other = at the bound (nkbase, sw); for borrow, whose limit binds normally, the slack regime.
 
-borrow me0-none, 1 datasets
+borrow me0-none, 1 datasets  (4 fits have no responses: not yet computed or no solution)
    state  m        em       eu       ev
    normal a        11       17       11
    normal b        66       60       36
@@ -315,21 +456,21 @@ borrow me1-1, 4 datasets  (5 fits have no responses: not yet computed or no solu
    other  c        30       34       46
    other  d        31       12       46
 
-borrow me1-est, 1 datasets
+borrow me1-est, 1 datasets  (4 fits have no responses: not yet computed or no solution)
    state  m        em       eu       ev
    normal a        11        8        9
    normal e        18       23       43
    other  a        14        7        3
    other  e       108       27       62
 
-borrow me5-1, 1 datasets
+borrow me5-1, 1 datasets  (4 fits have no responses: not yet computed or no solution)
    state  m        em       eu       ev
    normal a        43       25       11
    normal e        33       29       36
    other  a        97       36       61
    other  e       107       39       57
 
-nkbase me1-1, 1 datasets  (9 fits have no responses: not yet computed or no solution)
+nkbase me1-1, 1 datasets  (10 fits have no responses: not yet computed or no solution)
    state  m      epsA     epsd     epsm  epsmu_I   epsphi
    normal a        35      114      107       70       35
    normal b        24       32       48       35       35
@@ -340,7 +481,7 @@ nkbase me1-1, 1 datasets  (9 fits have no responses: not yet computed or no solu
    other  e        26      105       20       46        9
    other  d        26      103       19       46        9
 
-nkbase me1-est, 1 datasets
+nkbase me1-est, 1 datasets  (4 fits have no responses: not yet computed or no solution)
    state  m      epsA     epsd     epsm  epsmu_I   epsphi
    normal a        20       13       75       38       35
    normal e        18       89       36       33       10
