@@ -76,6 +76,19 @@ class OccbinEstimation(Estimation):
             self._obc_method = value
         if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
+        self._periodic_note()
+
+    def _periodic_note(self):
+        """What ``likelihood.periodic_solution = true`` does with this method and filter, said once per model."""
+        if "occbin_options" not in self.__dict__ or not self.occbin_options["likelihood.periodic_solution"]:
+            return
+        text = _PERIODIC_NEWS if self._obc_method == "news" else \
+            _PERIODIC if not self.inversion_filter and self.obc_filter not in SIMULATED else None
+        said = self.model.__dict__.setdefault("_periodic_solution_said", set())
+        if text is not None and text not in said:
+            from .dynare_bugs import warn_outer
+            said.add(text)
+            warn_outer(text, UserWarning, stacklevel=4)
 
     @property
     def obc_horizon(self):
@@ -187,6 +200,7 @@ class OccbinEstimation(Estimation):
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        self._periodic_note()
         #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
         self.ppf_figures = {}
         if _ppf.requested(ob):
@@ -261,7 +275,24 @@ class OccbinEstimation(Estimation):
         Z[np.arange(len(self.varobs)), self._mf] = 1.0
         ctx = _of._PKFContext(ob, r, Z, Hm, Q, dict(self.occbin_options,
                               rescale_prediction_error_covariance=self.options["rescale_prediction_error_covariance"]))
+        ctx.Qv = self._qvec(Q)
+        if ctx.Qv is not None and _ppf.requested(self.occbin_options):
+            raise NotImplementedError("the OccBin particle filter with heteroskedastic_filter is not supported by pydyn (its "
+                                      "particles are drawn with constant shock variances)")
+        if ctx.Qv is not None and self._base_value is not None:
+            self._base_value = None             # the bound of likelihood_base_value is for constant shock variances: no early stop
         return ctx, Q, Hm
+
+    def _qvec(self, Q):
+        """heteroskedastic_filter: the shock covariances by period (get_Qvec_heteroskedastic_filter.m), else None."""
+        if not self.options["heteroskedastic_filter"]:
+            return None
+        from . import heteroskedastic
+        key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
+        if getattr(self, "_het_key", None) != key:
+            self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
+            self._het_key = key
+        return heteroskedastic.qvec(Q, *self._het_arrays)
 
     def _observations(self, ob):
         """Data minus the steady state (and trends) of the observed variables, (pp x T)."""
@@ -448,6 +479,13 @@ class OccbinEstimation(Estimation):
         return res.LIK
 
 
+_PERIODIC = ("likelihood_periodic_solution = true: where the search for the regimes does not converge, the filter goes on, as Dynare's does, "
+             "with regimes that violate the constraint. The likelihood of such a parameter vector is finite but can be hundreds or thousands "
+             "of log points too low. Without the option such a vector is rejected (docs/OBC_ESTIMATION.md)")
+
+_PERIODIC_NEWS = ("likelihood_periodic_solution = true is not used with obc_method = 'news': the news solver has no such mode. Parameter vectors for which it "
+                  "finds no solution are rejected, also those that OccBin's solver would accept with this option (docs/OBC_ESTIMATION.md)")
+
 #: filters that move simulated states: any order, news method, unconditional start
 SIMULATED = ("enkf", "particle")
 #: native cubature lines -> arguments of ``pydyn.obc_ho.HigherOrderNews``
@@ -562,7 +600,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         a0 = self._init_state_deviation(theta, ob.ys)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
-                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V)
+                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
+                               Qvec=self._qvec(Q))
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
@@ -584,7 +623,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True)
+                               want_V=True, Qvec=self._qvec(Q))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

@@ -322,13 +322,22 @@ estimation(order=2, nograph, filter_algorithm=sis, number_of_particles=50, dataf
         run(g)
 
 
-def test_occbin_chart_calls_are_graphics_no_ops(tmp_path):
-    """occbin.make_chart(...) draws figures, which pydyn does not; its arguments are evaluated."""
+def test_occbin_make_chart_records_its_figures(tmp_path):
+    """occbin.make_chart(...) draws +occbin/make_chart.m's figures (they are built on request, as the .mod file's own)."""
     f = tmp_path / "oc.mod"
     f.write_text(AR + """
-occbin.make_chart('t', 'l', 'f', 'y', cat(3, [1 2], [3 4]));
+s = [1 2; 3 4; 5 6];
+occbin.make_chart(char('a_b', 'c'), char('x', 'y'), 'lab', char('p', 'q'), cat(3, s, 2*s));
 """)
-    run(f)
+    res = run(f)
+    pytest.importorskip("matplotlib")
+    res = res if res is not None else pydyn.dynare(str(f), quiet=True)
+    (figure,) = res.figures().values()
+    assert [a.get_title() for a in figure.axes] == ["a.b", "c  "]
+    assert [a.get_ylabel() for a in figure.axes] == ["p", "q"]
+    assert [len(a.lines) for a in figure.axes] == [2, 2]
+    assert figure.axes[0].get_ylim() == pytest.approx((0.99, 10.1))
+    assert [t.get_text() for t in figure.axes[0].get_legend().get_texts()] == ["x", "y"]
     g = tmp_path / "oc2.mod"
     g.write_text(AR + "occbin.make_chart('t', 'l', 'f', 'y', nosuchfunction(3));\n")
     with pytest.raises(Exception):

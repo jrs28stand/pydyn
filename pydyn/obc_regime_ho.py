@@ -18,7 +18,8 @@ import warnings
 import numpy as np
 
 from .obc import OBCError, RegimeOBC, _functional_rows, _solve_checked, check_selection, constraint_objects
-from .obc_ho import RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, resolve_period_tolerance
+from .obc_ho import (RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, reference_rules,
+                     resolve_period_tolerance)
 from .occbin import Occbin
 
 __all__ = ["HigherOrderRegime"]
@@ -32,7 +33,6 @@ class HigherOrderRegime(HigherOrderNews):
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic=False,
                  obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
                  cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state", pruning="dynare"):
-        from .korder import k_order
         self.model = model
         self.order = int(order)
         if self.order not in (1, 2, 3):
@@ -46,7 +46,7 @@ class HigherOrderRegime(HigherOrderNews):
         self.T, self.N, self.n = rb.T, rb.N, ob.n
         self.Sigma = np.array(model.Sigma_e if Sigma_e is None else Sigma_e, float)
         if dr is None:
-            dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
+            dr = reference_rules(model, ob, self.order, self.Sigma)
         self.dr = dr
         self.ov, self.sv = np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
         pos = {v: i for i, v in enumerate(self.ov)}

@@ -138,6 +138,33 @@ are not bounded: at curvature 1 one run in three diverged. `proposal_approximati
 **Not available:** pruning with `cpf`, `gf`, `gmf`, `nlkf`; pruning above order 3; a smoother; new random numbers at each evaluation for
 particle marginal Metropolis-Hastings (as in Dynare, every evaluation uses the same ones; `particle_seed` changes them).
 
+## Many persistent states: which filters start blind
+
+`sis`, `apf`, `cpf` and the `online` sampler draw their first particles from the unconditional distribution of the states, without looking at the
+data. With roots near one that distribution is very wide, and with many observed series hardly any particle is near the first data. The likelihood is
+then too low, and more particles help little. This is Dynare's method, so pydyn does the same.
+
+Test model: 21 states with roots 0.985 and 0.99, 12 series, 60 periods, linear, exact value from the Kalman filter. Mean error of the log likelihood over
+three seeds, in brackets the part from the first period:
+
+| Filter | Measurement error 1% of the variance | 25% |
+|---|---|---|
+| `sis`, 2,000 / 20,000 particles | -4,122 (-593) / -2,397 (-534) | -94 (-10) / -31 (-7) |
+| `apf`, 2,000 / 20,000 | -3,228 (-375) / -1,430 (-222) | -60 (-8) / -14 (-4) |
+| `cpf`, 500 / 2,000 | -55 (-54) / -31 (-31) | -38 (-11) / -14 (-7) |
+| `gf`, `nlkf` | 0.0 | 0.0 |
+| `enkf` (400 members) | 0.1 | 0.1 |
+
+`sis` and `apf` are wrong in every period here, not only at the start: they draw the shocks without the data too. `online` was not measured; it starts in the same way.
+
+What you can do:
+
+- Use `gf`, `nlkf` or pydyn's `enkf`. They start from the mean and variance of the states, not from single draws. They are approximations if the model is strongly nonlinear.
+- With `cpf` and small measurement errors, leave the first period out of the likelihood with `presample = 1`: the other 59 periods were off by 0.2 in total. With large
+  measurement errors the effect lasts longer (2.4 points were left after four periods).
+- For a model with an occasionally binding constraint, use `obc_filter = 'particle'` (docs/OBC_PARTICLE.md), which has a start of its own.
+- Compare the likelihood with 1,000 and 10,000 particles. If it rises by several points, do not trust its level.
+
 ## Missing observations (new in pydyn)
 
 NaN in the data file is accepted by `sis`, `apf`, `cpf`, `gf`, `gmf` and `nlkf` at every order, with pruning where it exists (`sis`, `apf`). Dynare

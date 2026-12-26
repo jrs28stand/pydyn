@@ -142,6 +142,22 @@ def qz_zero_threshold(model, default=None, opts=None):
     return None if v is None else float(v)
 
 
+def check_names(given, known, what: str, error=TypeError, hint: str = "") -> None:
+    """``error`` for the names of ``given`` that are not in ``known``, with the known names that look like them.  For the
+    options a Python caller passes: a misspelt name must not pass silently."""
+    known = list(known)
+    have = set(known)
+    wrong = [k for k in given if k not in have]
+    if not wrong:
+        return
+    import difflib
+    said = []
+    for k in wrong:
+        near = difflib.get_close_matches(str(k), [str(x) for x in known], n=3, cutoff=0.6)
+        said.append(f"'{k}'" + (" (did you mean " + " or ".join(f"'{x}'" for x in near) + "?)" if near else ""))
+    raise error(f"{what}: unknown option{'s' if len(said) > 1 else ''} {', '.join(said)}" + (f". {hint}" if hint else ""))
+
+
 def warn_once(model, message: str, stacklevel: int = 3) -> None:
     seen = model.__dict__.setdefault("_warned", set())
     if message not in seen:
@@ -182,6 +198,8 @@ PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_hom
                    "simul.homotopy_linearization_fallback", "simul.homotopy_marginal_linearization_fallback", "simul.steady_tolf",
                    "simul.steady_tolx", "simul.steady_maxit", "simul.steady_solve_algo", "pfwee.constant_simulation_length", "periods")
 HONOURED_MATLAB_OPTIONS = {
+    "initial_date": "q2a",                            # the dates of plot_shock_decomposition with type or realtime
+    "plot_shock_decomp.q2a": "q2a",                  # the annual squeeze of the figures (pydyn/q2a.py)
     "smc_posterior_mode_estimation": "results_est",
     "DynareRandomStreams.seed": "results",          # the seed of the chains and samplers (results.py)
     **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},
@@ -191,7 +209,7 @@ HONOURED_MATLAB_OPTIONS = {
     # the ensemble Kalman filter of a smooth second-order model (pydyn/nonlinear_estimation.py)
     **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
                                                         "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",
-                                                        "enkf_density", "enkf_clip")},
+                                                        "enkf_density", "enkf_clip", "enkf_guided_start")},
     # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
     "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
@@ -216,8 +234,6 @@ class UnhonouredOption(Exception):
 #: act on.  Every other field of that file is one pydyn reads.  ``display``: only what is shown, drawn or how fast;
 #: ``noeffect``: Dynare has no use for it either; ``refused``: it can change results or saved files.
 UNREAD_OPTIONS = (
-    ('display', "the first date shown by plot_shock_decomposition; the decomposition commands overwrite it",
-     "initial_date initial_date.freq initial_date.time"),
     ('display', 'figures and graph files only',
      "SpectralDensity.plot XTick XTickLabel figures graph_format graph_save_formats graph_save_formats.eps "
      "graph_save_formats.fig graph_save_formats.pdf graphics.line_types graphics.line_width "
@@ -249,7 +265,7 @@ UNREAD_OPTIONS = (
     ('refused', 'Dynare acts on it and pydyn does not read it',
      "DynareRandomStreams.algo ep.accuracy "
      "ep.accuracy.stochastic.order likelihood_base_value mcppath mcppath.A mcppath.b mcppath.lb mcppath.mu0 "
-     "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
+     "mcppath.t mcppath.ub occbin.write_regimes.filename "
      "prior_restrictions prior_restrictions.routine prior_restrictions.status "
      "simul.first_simulation_period.freq simul.first_simulation_period.time simul.last_simulation_period.freq "
      "simul.last_simulation_period.time steadystate_flag"),
@@ -394,11 +410,15 @@ def warn_unhonoured_matlab_options(model) -> list:
     for _, name, v in getattr(model, "matlab_options_log", ()):
         final[name] = v
     bad = set()
+    read = ()
+    if getattr(model, "occbin_constraints", None):                 # OccbinEstimation and its smoother read these (occbin_filter.matlab_lines)
+        from .occbin_filter import DEFAULTS
+        read = {"occbin." + k for k in DEFAULTS if not k.startswith("simul.")}
     for name, v in final.items():
         if name in MATLAB_COSMETIC:
             continue
         for leaf in _leaves(name, v):
-            if leaf in HONOURED_MATLAB_OPTIONS or leaf in MATLAB_COSMETIC:
+            if leaf in HONOURED_MATLAB_OPTIONS or leaf in MATLAB_COSMETIC or leaf in read:
                 continue
             if any(leaf.startswith(h + ".") for h in HONOURED_MATLAB_OPTIONS):
                 continue

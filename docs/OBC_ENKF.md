@@ -53,16 +53,36 @@ likelihood. The defaults of existing runs are unchanged.
 | `orthogonal` | on | Shocks are uncorrelated in the sample with the state variables and last period's shocks. Makes the linear filter and smoother exact for any N above the number of states and shocks. Seed sd on NKM 0.135 against 0.52 without. |
 | `seed` | 0 | The same draws are used at every parameter value. |
 | `max_failures` | 0.05 | Largest share of members that may have no solution in one period before the point is rejected. See below. |
+| `guided_start` | on | With `density = importance` only: the density of the first period uses members chosen with the first data in view (below). |
 | `clip` | 0 (off) | Pulls in members far outside the 2.5–97.5% range. Try it if results get worse with more members. |
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
 | `burnin` | 0 | Extra constrained periods before the sample. |
+| `initial_scale` | 1 | OBC models only: standard deviations of the starting distribution, relative to the unconditional one (0 to 1). With states near a unit root many starting members may have no solution at the bound, and the point is rejected; a smaller value avoids that. It changes the model's assumption about the start, and so the likelihood. |
 | `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. The NKM and bf figures with four steps are in docs/OBC_RECOVERY.md (study 1); the `importance` column of the first-order table below is older, measured with two. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
 **Why `gaussian` is the default (settled 23 December 2026).** Near a bound `importance` is usually more accurate. Rms error of
 likelihood differences, three data sets each, 1% measurement error (measured in pydyn, `gaussian` against `importance`): nk 1.7-2.2
 against 0.5-0.7, NKM 0.6-3.1 against 0.15-1.15, bf 9.4 against 5.1. But it was twice as bad on one bf data set (8.2 against 3.8;
 the sampler is not the cause, the ensemble after its Gaussian updates is wrong, and `gaussian`'s errors happen to cancel there), costs 3 to 8 times more, needs measurement error on every series, and adds noise where the bound never binds.
+
+**The first period with `importance` (changed on 26 December 2026).** The members of the start ignored the data. With many persistent states
+hardly any of them was near the first data, and that period's density was far too low. Repeat such estimates. Test model as in
+docs/OBC_PARTICLE.md (21 states, 12 series, 60 periods, no bound in reach), error against the exact log likelihood:
+
+| Members | Before: mean / sd | Now: mean / sd | Seconds, before / now |
+|---|---|---|---|
+| 400 | -51 / 18 | -0.2 / 0.8 | 3.5 / 4.0 |
+| 2,000 | -33 / 10 | -0.2 / 0.3 | 19.8 / 19.6 |
+
+Only this one density changes. Separate members are drawn for it, as the particle filter draws its start (docs/OBC_PARTICLE.md, "Start of the sample"). The
+ensemble itself, its filtered values and all later periods are the same as before. On `nk`, at the bound, the mean ratio of this density to the
+exact value is 1.001 to 1.026 (at most 1.8 standard errors from 1; 50 members, 500 seeds). It also works with two constraints, at order 2 and
+for smooth models (`enkf_guided_start`). Not covered: `burnin` and `obc_method = 'occbin'`, which keep the old start. The default `gaussian` density never had the
+problem (error -0.01 on this model) and is unchanged.
+
+The same start is used by the reference filter `enkf.particle_filter(..., proposal='guided')` (2,000 particles: -46 before, -0.2 now; `guided_start=False` gives
+the old results).
 
 ## Design notes
 

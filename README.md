@@ -28,7 +28,8 @@ A Dynare 7.2 installation has the same program; point `DYNARE_PREPROCESSOR` at i
 
 ```sh
 korder/build.sh /path/to/dynare-7.2       # order 2 and above (g++ and gfortran 13 or newer, liblapack-dev, libblas-dev;
-                                          # libsuitesparse-dev for the bytecode option)
+                                          # libsuitesparse-dev for the bytecode option).  At order 1, obc_filter='enkf' and
+                                          # 'particle' run without it (the same rules up to rounding)
 msbvar/build.sh /path/to/dynare-7.2       # the ms_* commands (libboost-dev)
 ```
 
@@ -387,8 +388,24 @@ res = pydyn.dynare("model.mod", steady_state_fn=my_steady_state)
   lags, `LOG_x`) itself.
 - **A single slow helper:** to keep a `steady_state_model` block and replace only a slow `.m` helper, pass a Python function under
   the helper's name, `functions={"my_helper": fn}`. It takes and returns plain numbers, and a tuple for several outputs.
+- **Failure:** where there is no steady state, return NaN or raise `pydyn.SteadyStateError("why")`. In estimation the
+  parameter vector is then rejected (log posterior minus infinity). Any other exception stops the run.
 - **Speed tips:** plain Python floats and the `math` module are fastest for scalar code. Avoid rebuilding dictionaries or arrays
   that do not change between calls.
+
+### Long chains and OccBin results (pydyn extensions)
+
+```python
+est = pydyn.Estimation(model, data)                       # or pydyn.OccbinEstimation(model, data)
+mc = est.sample(replic=20000, progress=True, parallel_workers=2)   # a line per chain every 1,000 draws
+print(est.convergence_table(mc))                          # R-hat, effective sample size, inefficiency per parameter
+mc.to_csv("draws.csv")                                    # chain, draw, log_posterior, parameters; mc.to_dataframe()
+
+res = occbin_est.run_filter(theta)                        # piecewise Kalman filter: a PKFResult
+print(res.period_table(["zlb"]))                          # per period: log likelihood, binding, quarters at the bound
+```
+
+A keyword or `occbin=` key that is no option is an error. Options Dynare has and pydyn does not act on give a warning.
 
 ## MATLAB-style results: `pydyn.dynare()`
 

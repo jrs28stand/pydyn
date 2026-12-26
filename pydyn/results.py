@@ -1166,6 +1166,9 @@ class _Core(CommandsMixin):
                 body, funcs = _ml.parse(lines)
             except _ml.ParseError as exc:
                 raise ResultsError(f"MATLAB code in the .mod file cannot be parsed: {exc}") from None
+            if "occbin_make_chart" not in funcs and any(isinstance(x, str) and "occbin_make_chart(" in x for x in lines):
+                text = (Path(__file__).parent / "data" / "occbin_make_chart.m").read_text()
+                funcs = {**funcs, **_ml.parse(text)[1]}
         else:
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs
@@ -2141,6 +2144,12 @@ class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin
         return self._guard_command("occbin_solver", opts)
 
     def _guard_command(self, kind, opts, **extra):
+        from .options import HONOURED_MATLAB_OPTIONS, MATLAB_COSMETIC, check_names
+        from .option_policy import SPECS
+        known = set(self.options_.keys()) | {k for s in SPECS.values() for part in ("honoured", "harmless", "refused")
+                                             for k in s[part]}
+        known |= set(HONOURED_MATLAB_OPTIONS) | MATLAB_COSMETIC          # pydyn's own options and those of MATLAB lines
+        check_names(opts, sorted(known), kind)
         return self._guard(lambda: self._command(kind, opts, **extra))
 
 
