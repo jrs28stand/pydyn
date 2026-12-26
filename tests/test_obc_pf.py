@@ -531,8 +531,10 @@ def test_importance_density_is_unbiased_at_the_bound(nk):
     assert x.std() < 0.15 and abs(np.exp(x).mean() - 1) < 4 * np.exp(x).std() / np.sqrt(300)
 
 
-def test_rules_of_two_constraints(tmp_path):
-    """The linear rules behind the start are the model's own solution where one constraint or both bind."""
+def test_rules_of_two_constraints(tmp_path, monkeypatch):
+    """The linear rules behind the start are the model's own solution where one constraint or both bind (with every pair of lengths; the
+    filters use a few lengths, and the nearest pair is close to the solution)."""
+    from pydyn import obc_pf
     from pydyn.obc_pf import _start_rules
     m = _load(tmp_path, REF / "obc_zlb2.mod")
     for form in ("lcp", "regime"):
@@ -543,12 +545,18 @@ def test_rules_of_two_constraints(tmp_path):
         Xn, failed = tr.step(X, U)
         r = np.arange(n)
         ok = np.ones(N, bool) if failed is None else ~failed
-        dist = [np.abs(e[0][:, None] + e[1] @ X[-n:][tr.h.ov] + e[2] @ U - Xn[-2 * n:-n]).max(axis=0)
-                for *_, e in _start_rules(tr, r, tr.P0s, np.zeros(n))]
-        best = np.min(dist, axis=0)
-        for k in (0, 1, 2):
-            c = ok & (tr.binding.sum(axis=1) == k)
-            assert c.sum() >= 5 and np.mean(best[c] < 1e-7) > 0.5, (form, k, c.sum(), np.mean(best[c] < 1e-7))
+        binding, effect = tr.binding.sum(axis=1), np.abs(Xn[-2 * n:-n]).max(axis=0)
+
+        def nearest():
+            return np.min([np.abs(e[0][:, None] + e[1] @ X[-n:][tr.h.ov] + e[2] @ U - Xn[-2 * n:-n]).max(axis=0)
+                           for *_, e in _start_rules(tr, r, tr.P0s, np.zeros(n))], axis=0)
+        few = nearest()
+        with monkeypatch.context() as mp:
+            mp.setattr(obc_pf, "_PAIRS", tuple(range(1, 21)))
+            best = nearest()
+        assert ok.all() and all(np.sum(binding == k) >= 5 for k in (0, 1, 2))
+        assert best.max() < 1e-10
+        assert np.median((few / np.maximum(effect, 1e-12))[binding == 2]) < 0.05
 
 
 def test_guided_start_without_a_bound(tmp_path):
