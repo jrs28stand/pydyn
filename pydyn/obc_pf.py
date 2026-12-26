@@ -782,7 +782,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         for t in range(first, last):
             o = np.flatnonzero(np.isfinite(Y[:, t]))
             u0, eta, chi, u1 = _period_draws(seed, t, k, N, dof)
-            later = None if psi is None or t < psi.gap else psi.at.get(t)
+            later = None if psi is None else psi.at.get(t)
             if not o.size and later is None:
                 z = eta
                 X, failed = trans.step(X, B @ eta)
@@ -841,9 +841,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
                 res.log_likelihood, res.lik[t] = -np.inf, -np.inf
                 return None
             tot = mx + np.log(np.exp(lw - mx).sum())
-            if psi is not None and t < psi.gap:                                   # nothing observed so far
-                log_start += tot
-            elif psi is not None or o.size or np.any(lw == -np.inf):
+            if psi is not None or o.size or np.any(lw == -np.inf):
                 res.lik[t] = tot
             if o.size:
                 res.lik[t] += log_start

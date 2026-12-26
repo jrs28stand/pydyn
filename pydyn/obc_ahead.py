@@ -13,7 +13,7 @@ SHARE = 0.05
 
 class Ahead:
     """psi for every period.  Pending after period t: the series that are missing in t and observed later; before the first period with
-    data (``gap``): those that are missing in that period.  In the linear model without the bound their next values y are, given the
+    data (``gap``) all that are observed at some time, provided that one of them begins after that period.  In the linear model without the bound their next values y are, given the
     state variables x_t (deviations from their mean), normal with mean C_t x_t and covariance V_t, by a recursion backwards in time.
 
     psi_t(x) = (1 - eps) N(y; C_t x, V_t) + eps N(y; 0, V_t + C_t P C_t'),  P the unconditional covariance of the states.
@@ -34,9 +34,10 @@ class Ahead:
         later = np.zeros(Y.shape, bool)                                           # observed after period t
         later[:, :-1] = np.logical_or.accumulate(seen[:, ::-1], axis=1)[:, ::-1][:, 1:]
         pending = later & ~seen
-        pending[:, :gap] = pending[:, gap:gap + 1]
         if not pending.any():
             return
+        start = seen.any(axis=1) if pending[:, gap].any() else np.zeros(len(seen), bool)
+        pending[:, :gap] = start[:, None]
         h, n = trans.start_model(), trans.n
         m, ns = trans.start_mean(), h.ist
         self.rows = (trans.blocks - 1) * n + h.ov[ns]                             # the state variables' totals in the carried state
@@ -48,8 +49,8 @@ class Ahead:
         ids, C, V, y = np.zeros(0, int), np.zeros((0, len(ns))), np.zeros((0, 0)), np.zeros(0)
         for t in range(int(some[-1]) - 1, -2, -1):
             # from the values pending after t + 1 to those after t: the ones that arrive in t + 1 join, those of series seen in t leave
-            want = pending[:, max(t, 0)]
-            new = np.flatnonzero(seen[:, t + 1] & want) if t + 1 > gap else np.zeros(0, int)
+            want = pending[:, t] if t >= 0 else start
+            new = np.flatnonzero(seen[:, t + 1] & want)
             old = want[ids]
             ids, y = np.concatenate([ids[old], new]), np.concatenate([y[old], Y[new, t + 1] - m[r[new]]])
             if not ids.size:
