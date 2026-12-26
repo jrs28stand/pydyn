@@ -1,0 +1,73 @@
+                      OLS Estimation of equation 'eq7' [name = 'eq7']
+
+    Dependent Variable: DE_G_YER
+    No. Independent Variables: 5
+    Observations: 198 from 1995Q3 to 2044Q4
+
+                                   Estimates          t-statistic          Std. Error   
+                                ________________    ________________    ________________
+
+    de_g_yer_ecm_de_q_yed_L1           -0.010278             -0.1746            0.058864
+    de_g_yer_ecm_u2_stn_L1            -0.0038299           -0.058397            0.065585
+    de_g_yer_de_q_yed_L1                0.012672             0.18477            0.068583
+    de_g_yer_de_g_yer_L1                -0.66035             -12.177             0.05423
+    de_g_yer_u2_stn_L1                 0.0031365            0.056833            0.055188
+
+    R^2: 0.434761
+    R^2 Adjusted: 0.423046
+    s^2: 1.296061
+    Durbin-Watson: 1.710159
+________________________________________________________________________________________
+
+
+
+                                       SUR Estimation
+
+    Model name: m1
+    No. Equations: 3
+    No. Independent Variables: 13
+    Observations: 198
+                                   Estimates          t-statistic          Std. Error   
+                                ________________    ________________    ________________
+
+    de_q_yed_ecm_de_q_yed_L1            -0.37066             -4.3678            0.084861
+    de_q_yed_ecm_u2_stn_L1              0.089433             0.85337              0.1048
+    de_q_yed_de_g_yer_L1                0.026318             0.30294            0.086877
+    de_q_yed_u2_stn_L1                 -0.049981             -0.5659            0.088321
+    de_g_yer_ecm_de_q_yed_L1           -0.010622            -0.11262            0.094317
+    de_g_yer_ecm_u2_stn_L1            -0.0037898           -0.036064             0.10509
+    de_g_yer_de_q_yed_L1                0.013356             0.12154             0.10989
+    de_g_yer_de_g_yer_L1                -0.66059             -7.6024            0.086892
+    de_g_yer_u2_stn_L1                 0.0031146            0.035222            0.088427
+    u2_q_yed_ecm_u2_q_yed_L1            -0.16454             -1.9552            0.084158
+    u2_q_yed_ecm_u2_stn_L1             -0.011393            -0.10891              0.1046
+    u2_q_yed_u2_g_yer_L1               -0.023108            -0.26472            0.087292
+    u2_q_yed_u2_stn_L1                 0.0062338            0.070619            0.088273
+
+    R^2: 0.270802
+    R^2 Adjusted: 0.258252
+    s^2: 3.327387
+    Durbin-Watson: 1.264044
+________________________________________________________________________________________
+
+
+
+                                     SUR Estimation
+
+    Model name: m2
+    No. Equations: 2
+    No. Independent Variables: 3
+    Observations: 198
+                               Estimates          t-statistic          Std. Error   
+                            ________________    ________________    ________________
+
+    de_g_yer_de_g_yer_L1             -0.6604             -6.6527            0.099268
+    de_g_yer_u2_stn_L1              0.054328             0.66838            0.081284
+    u2_stn_u2_q_yed_L1              0.040297             0.23383             0.17233
+
+    R^2: 0.276308
+    R^2 Adjusted: 0.274466
+    s^2: 4.344431
+    Durbin-Watson: 0.507948
+____________________________________________________________________________________
+
