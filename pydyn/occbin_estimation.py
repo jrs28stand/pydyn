@@ -207,12 +207,14 @@ class OccbinEstimation(Estimation):
             if self.obc_filter in SIMULATED:
                 raise EstimationError(f"options_.occbin.filter.particle.status (Dynare's particle filter) and obc_filter='{self.obc_filter}' "
                                       "(pydyn's own) exclude each other")
+            from .dynare_bugs import warn_outer            # pydyn.dynare() builds this object with warnings off
             if self.inversion_filter:
-                warnings.warn("Dynare's OccBin particle filter has no effect with the inversion filter", UserWarning, stacklevel=2)
+                warn_outer("Dynare's OccBin particle filter has no effect with the inversion filter "
+                           "(options_.occbin.filter.particle.status, .init_periods_using_particles)", UserWarning)
             elif any(ob.get("filter.particle." + k) for k in ("empirical_data_density.status", "diagnostics.status")):
-                warnings.warn("the particle filter's diagnostics: Dynare 7.2 computes densities and particle statistics and throws them away; "
+                warn_outer("the particle filter's diagnostics: Dynare 7.2 computes densities and particle statistics and throws them away; "
                               "what remains are its QQ plots (diagnostics.nograph=false). pydyn keeps, per period, est.last_result.particles",
-                              UserWarning, stacklevel=2)
+                           UserWarning)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]

@@ -352,6 +352,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 over[k] = v
         stm = list(getattr(self, "_occ_stmts", []))
         o = _of.occbin_options(m, over, what=what, statements=stm)
+        from . import occbin_ppf as _ppf
+        if what == "calib_smoother" and _ppf.requested(o):
+            from .dynare_bugs import warn_outer
+            warn_outer("calib_smoother: options_.occbin.filter.particle.status and .init_periods_using_particles act on the likelihood "
+                       "of the piecewise Kalman filter only; the smoother does not use them (as in Dynare 7.2)", UserWarning)
         self._delete_surprise_shocks()
         if o.get("smoother.inversion_filter"):
             # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
