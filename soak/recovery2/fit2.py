@@ -155,8 +155,12 @@ class Problem:
                 r = en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=MEMBERS, seed=self.seed), ""), obs_rows=rows)
                 return -np.asarray(r.lik, float)
             return self.particle(x, tr, Y, R, Q, rows)
-        except (KeyboardInterrupt, MemoryError):
+        except KeyboardInterrupt:
             raise
+        except MemoryError:                                  # b, nkbase told no measurement error: one point asked for 6 GB
+            if self.method != "b":
+                raise
+            return None
         except Exception:                                    # solution or filter failure: no likelihood here
             return None
 
@@ -250,6 +254,8 @@ def fit(store, name, k, method, case, variant="base"):
 
 def main(names, ks, methods, cases="me1-1", variant="base"):
     """Every job takes a lock first, so several workers can be given the same or overlapping lists."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))   # two of these run side by side on 8 GB
     CACHE.mkdir(exist_ok=True)
     for k in datasets(ks):
         for name in names.split(","):
