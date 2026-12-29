@@ -60,8 +60,12 @@ class Series(Options):
     UNKNOWN = "@report_series.report_series: %s is not a recognized option."
     PAIRS = "@report_series.report_series: options must be supplied in name/value pairs."
 
+    #: ((r, g, b), hatched) from pydyn.palettes, set by Report.write when a list or a pin applies to the series
+    chosen = None
+
     def __init__(self, *pairs, **kw):
         self._set_options(pairs, kw)
+        self.given = {str(k).lower() for k in (*pairs[::2], *kw)}
         if not empty(self.graphLegendName):
             check(isinstance(self.data, DSeries), "@report_series.report_series: graphLegendName needs data")
             check(self.data.vobs == 1, "dseries::tex_rename: with one argument, the dseries contain only one variable.")
@@ -90,15 +94,27 @@ class Series(Options):
 
     def _line_options(self, out, num):
         mac, win = _platform()
+        line, bar, fill, style = self.graphLineColor, self.graphBarColor, self.graphBarFillColor, self.graphLineStyle
+        if self.chosen is not None:                # colours the series did not set itself
+            (r, g, b), repeated = self.chosen
+            colour = f"{{rgb,255:red,{round(255 * r)};green,{round(255 * g)};blue,{round(255 * b)}}}"
+            if "graphlinecolor" not in self.given:
+                line = colour
+                if repeated and "graphlinestyle" not in self.given:          # too short a list: dashed on the repeats
+                    style = "dashed" if repeated == 1 else "dotted"
+            if "graphbarcolor" not in self.given:
+                bar = colour
+            if "graphbarfillcolor" not in self.given:
+                fill = colour + (",fill opacity=0.5" if repeated else "")
         if self.graphBar:
-            out.append(f"[ybar,ybar legend,color={self.graphBarColor},fill={self.graphBarFillColor},line width="
+            out.append(f"[ybar,ybar legend,color={bar},fill={fill},line width="
                        f"{fmt('%f', self.graphBarWidth)}pt")
         else:
-            out.append(f"[color={self.graphLineColor},{self.graphLineStyle},line width={fmt('%f', self.graphLineWidth)}pt,"
+            out.append(f"[color={line},{style},line width={fmt('%f', self.graphLineWidth)}pt,"
                        "line join=round")
             if not empty(self.graphMarker):
-                edge = self.graphMarkerEdgeColor or self.graphLineColor
-                face = self.graphMarkerFaceColor or self.graphLineColor
+                edge = self.graphMarkerEdgeColor or line
+                face = self.graphMarkerFaceColor or line
                 out.append(f",mark={self.graphMarker},mark size={fmt('%f', self.graphMarkerSize)},every mark/.append style="
                            f"{{draw={edge},fill={face}}}")
         if not empty(self.graphMiscTikzAddPlotOptions):

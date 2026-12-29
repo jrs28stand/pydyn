@@ -158,12 +158,23 @@ class BackwardMixin:
                       "% " + datetime.datetime.now().strftime("%d-%b-%Y %H:%M:%S") + "\n", " \n"]
         x = np.array([simfirst.time + k for k in range(dec.shape[2])], float)
         gdir = f"{self.name}/graphs"
+        # the default colour cycle (which goes on beyond its ten, pydyn.gfx), or the list chosen
+        from . import palettes
+        palettes.shock_group_hint(m, len(shocks))
+        scheme, look = self._palette_scheme(), {}
+        if scheme.changed:
+            def cycle(n):
+                import matplotlib.pyplot as plt
+                first = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+                return palettes.series_colours(n, [palettes.to_rgb(c) for c in first])
+            got = scheme.assign(shocks, base=cycle, hatch_from=0)
+            look = {"colours": [got[str(s)][0] for s in shocks], "hatches": [got[str(s)][1] for s in shocks]}
         for v in endograph:
             g.figure("Shock decomposition for " + v)
             j = list(m.endo_names).index(v) if v in m.endo_names else None
             if j is None:
                 raise MatlabError(f"shock_decomposition_backward: unknown variable {v}")
-            g.bar(x, dec[j, :, :].T)
+            g.bar(x, dec[j, :, :].T, **look)
             g.legend(shocks)
             g.saveas(f"{gdir}/{self.name}_shock_decomp_backward_{v}", fmts)
             if tex:
