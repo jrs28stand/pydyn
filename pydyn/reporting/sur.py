@@ -6,19 +6,21 @@ from __future__ import annotations
 
 import numpy as np
 
-from .common import as_dynare
+from ..dynare_bugs import dynare_bug, scoped
 from .report import Report
 
 
-def create_sur_report(results, report=None, compile=True):
+@scoped
+def create_sur_report(results, report=None, compile=True, replicate_dynare_bugs=False):
     """``results``: ``oo_.sur`` as a mapping name -> {neqs, dof, pname, beta, tstat, stderr, R2, adjR2, s2, dw}.
 
-    Dynare 7.2's function stops at its ``addTable`` call (``column_names`` is not an option of a table); pydyn does the
-    same while the key ``create_sur_report_column_names`` is in ``pydyn.reporting.AS_DYNARE``."""
+    Dynare 7.2's function stops at its ``addTable`` call (``column_names`` is not an option of a table); pydyn gives the
+    column names to ``addData`` and makes the report.  With ``replicate_dynare_bugs`` (here or in ``report``) it stops."""
     if not results:
         print("create_sur_report: to use this function you must have already estimated a SUR model")
         return None
-    rep = report if report is not None else Report()
+    rep = report if report is not None else Report(replicate_dynare_bugs=replicate_dynare_bugs)
+    replicate = replicate_dynare_bugs or rep._replicate
     for name, r in results.items():
         rep.addPage("title", "SUR model " + name.replace("_", "\\_"), "titleFormat", r"\large\bfseries")
         rep.addSection("cols", 1)
@@ -27,7 +29,7 @@ def create_sur_report(results, report=None, compile=True):
         rep.addParagraph("indent", False, "text", preamble)
         rep.addSection("cols", 1)
         columns = ["", "Estimates", "t-statistic", "Std. Error"]
-        if as_dynare("create_sur_report_column_names"):
+        if dynare_bug("report-sur-column-names", replicate):
             rep.addTable("precision", 5, "column_names", columns)
         rep.addTable("precision", 5)
         pname = list(r["pname"].items) if hasattr(r["pname"], "items") and not isinstance(r["pname"], dict) else list(r["pname"])

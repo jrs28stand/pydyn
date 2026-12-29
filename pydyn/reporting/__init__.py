@@ -8,7 +8,7 @@ pdflatex to make the PDF.  Loaded only when used.  See docs/REPORTING.md.
     r.addPage(title="Output").addSection().addGraph(title="y", data=dseries(y, "2000Q1", ["y"]))
     r.compile()
 """
-from .common import AS_DYNARE, date_range
+from .common import date_range
 from .graph import Graph, Series
 from .page import Page, Paragraph, Section, Vspace
 from .report import Report
@@ -39,5 +39,5 @@ def dseries(data, first="1Y", names=None, tex=None):
     return out
 
 
-__all__ = ["AS_DYNARE", "Data", "Graph", "Page", "Paragraph", "Report", "Section", "Series", "Table", "Vspace",
+__all__ = ["Data", "Graph", "Page", "Paragraph", "Report", "Section", "Series", "Table", "Vspace",
            "create_sur_report", "date_range", "dates", "dseries"]

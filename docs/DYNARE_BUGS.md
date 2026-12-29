@@ -2082,3 +2082,43 @@ own after `markov_switching`: `options_.ms.ms_chain(1).restrictions = {};`. `rep
 
 `plot_ms_variance_decomposition.m` has eight colours and stops with nine variables. pydyn keeps the eight and adds distinct ones for any number
 of variables (`pydyn.colours`, after Dynare's `distinguishable_colors.m`); `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-report-vspace-ends-section"></a>
+## `addVspace` ends a section of several columns (`report-vspace-ends-section`)
+
+`@section/write.m`: a vertical space that does not fall in the last column closes the table and returns, so every element added after it is left out, without a message. pydyn goes on with a new row. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-compile-errors-ignored"></a>
+## A failed LaTeX run reported as a success (`report-compile-errors-ignored`)
+
+`@report/compile.m` under Octave with `showOutput` (the default) does not see the status of the compiler and prints "Your compiled report is located here" when no PDF was made. pydyn stops with Dynare's compile error. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-fan-chart-renames-series"></a>
+## A fan chart renames the series it draws (`report-fan-chart-renames-series`)
+
+`writeGraphFile.m` calls `set_names` on the series of a fan chart, which changes the object itself: the caller's `dseries` is afterwards called `1`, `2`, ..., and so are the comments and `writeCSV` columns of the graph. pydyn renames a copy. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-data-table-title-dropped"></a>
+## A table filled with `addData` has no title (`report-data-table-title-dropped`)
+
+`writeTableFile.m` writes the `title` of a table of series but not that of a table of data. pydyn writes it. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-writecsv-file-name"></a>
+## `writeCSV` writes into the current folder (`report-writecsv-file-name`)
+
+The manual says `<graphDirName or tableDirName>/<name>.csv`. Dynare saves the name option without `.tex` in the current folder, `dynare_series.csv` when it is empty, so that graphs and tables overwrite each other's files. pydyn writes what the manual says, under the report's `directory`. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-sur-column-names"></a>
+## `create_sur_report` always stops (`report-sur-column-names`)
+
+It passes `column_names` to `addTable`, which has no such option. pydyn passes them to `addData` only and makes the report. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-graph-without-options"></a>
+## A graph without options cannot be written (`report-graph-without-options`)
+
+`addGraph()` with no option leaves the title a character array, which `writeGraphFile.m` indexes with `{}` (`'{' undefined for arguments of type 'char'`). pydyn writes the graph. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-latex-page-path"></a>
+## A `latex` page does not compile outside `.` (`report-latex-page-path`)
+
+`@page/write.m` writes `\input` of the file with `directory` in front, but LaTeX is run inside `directory`. pydyn gives the path relative to it. (With `directory` `.` nothing differs.) `replicate_dynare_bugs=True` does as Dynare does.

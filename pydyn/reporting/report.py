@@ -8,7 +8,8 @@ from __future__ import annotations
 import os
 import sys
 
-from .common import Options, as_dynare, check, fail, fmt, islogical, isnumber
+from ..dynare_bugs import dynare_bug, scoped
+from .common import Options, check, fail, fmt, islogical, isnumber
 from .files import Files
 from .page import Page
 
@@ -16,6 +17,7 @@ from .page import Page
 class _Context:
     def __init__(self, report):
         self.directory, self.files = report.directory, report._files
+        self.replicate = report._replicate
 
     def stamp(self):
         from ..latex import datestr_now
@@ -36,7 +38,7 @@ class Report(Options):
     UNKNOWN = "@report.report: %s is not a recognized option."
     PAIRS = "@report.report: options must be supplied in name/value pairs"
 
-    def __init__(self, *pairs, files=None, **kw):
+    def __init__(self, *pairs, files=None, replicate_dynare_bugs=False, **kw):
         self._set_options(pairs, kw)
         p = "@report.report"
         if isinstance(self.directory, os.PathLike):
@@ -52,6 +54,7 @@ class Report(Options):
         check(self.orientation in ("portrait", "landscape"), f"{p}: orientation must be one of portrait, landscape")
         check(islogical(self.maketoc), f"{p}: maketock must be logical")
         self._files = files if files is not None else Files()
+        self._replicate = bool(replicate_dynare_bugs)          # not an option of Dynare's report
         self.pages = []
 
     # ---------------------------------------------------------------- building
@@ -104,6 +107,7 @@ class Report(Options):
     def _tex_name(self):
         return self.fileName if self.fileName.endswith(".tex") else self.fileName + ".tex"
 
+    @scoped
     def write(self):
         """Writes the LaTeX source: ``<directory>/<fileName>.tex`` and its parts."""
         d, sub = self.directory, self.reportDirName
@@ -174,6 +178,7 @@ class Report(Options):
         return self
 
     # ---------------------------------------------------------------- compile
+    @scoped
     def compile(self, *pairs, **kw):
         """Runs pdflatex (or ``compiler``) twice on the .tex file, writing it first if it does not exist.  Options:
         ``compiler``, ``showReport`` (accepted; nothing is opened, as under Octave), ``showOutput``."""
@@ -208,7 +213,7 @@ class Report(Options):
             status, out = self._files.run(compiler, a, "./" + name, self.directory)
             if opts["showOutput"]:
                 self._print(out)
-                if as_dynare("report_compile_errors_ignored"):
+                if status != 0 and dynare_bug("report-compile-errors-ignored", self._replicate):
                     status = 0
             if status != 0:
                 fail(f"@report.compile: There was an error in compiling {stem}.pdf.  {compiler} returned the error code: {status}")

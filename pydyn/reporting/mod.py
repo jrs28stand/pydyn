@@ -107,9 +107,13 @@ class MLReport(_Obj):
         raise Unsupported(f"report: '{name}' is not a method of a report that pydyn has ({', '.join(_METHODS)})", "function")
 
 
+def replicates(core):
+    return bool(getattr(getattr(core, "model", None), "_replicate_dynare_bugs", False))
+
+
 def ml_report(core, args):
     if len(args) == 1 and isinstance(args[0], MLReport):
         return args[0]
     if core is None:
         raise Unsupported("report() outside the .mod file's own code", "function")
-    return MLReport(Report(*args, files=ModFiles(core)))
+    return MLReport(Report(*args, files=ModFiles(core), replicate_dynare_bugs=replicates(core)))

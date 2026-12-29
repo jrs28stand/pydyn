@@ -19,6 +19,10 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # hand the flag on to the report object, whose write and compile call dynare_bug
+    ("sur.py", "rep = report if report is not None else Report(replicate_dynare_bugs=replicate_dynare_bugs)"),
+    ("sur.py", "replicate = replicate_dynare_bugs or rep._replicate"),
+    ("host.py", "create_sur_report(sur, Report(files=ModFiles(ws), replicate_dynare_bugs=replicates(ws)) if sur else None)"),
     # Heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE and
     # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),

@@ -207,11 +207,11 @@ def fn_surgibbs(ws, args, nargout):
 def fn_create_sur_report(ws, args, nargout):
     if args or nargout:
         raise MatlabError("create_sur_report takes no argument and returns nothing")
-    from ..reporting.mod import ModFiles
+    from ..reporting.mod import ModFiles, replicates
     from ..reporting.report import Report
     from ..reporting.sur import create_sur_report
     sur = ws.oo_.get("sur")
-    create_sur_report(sur, Report(files=ModFiles(ws)) if sur else None)
+    create_sur_report(sur, Report(files=ModFiles(ws), replicate_dynare_bugs=replicates(ws)) if sur else None)
     return []
 
 

@@ -6,7 +6,10 @@ those classes.
 """
 from __future__ import annotations
 
-from .common import Options, as_dynare, cellstr, check, empty, fmt, islogical, isint, scalar_int
+import posixpath
+
+from ..dynare_bugs import dynare_bug
+from .common import Options, cellstr, check, empty, fmt, islogical, isint, scalar_int
 from .graph import Graph
 from .table import Table
 
@@ -124,12 +127,13 @@ class Section(Options):
         cols = scalar_int(self.cols)
         f.append("\\begin{tabular}[t]{" + ("c" if isinstance(self.elements[0], Paragraph) else "l") * cols + "}\n")
         row = col = 1
-        for e in self.elements:
+        for k, e in enumerate(self.elements, 1):
             if isinstance(e, Vspace):
                 e.write(f)
                 f.append("\\\\\n")
                 if col != cols:
-                    if as_dynare("report_vspace_ends_section"):
+                    # (the last element ends the section in any case)
+                    if k < len(self.elements) and dynare_bug("report-vspace-ends-section", ctx.replicate):
                         f.append("\\end{tabular}}\\\\\n")
                         f.append("% End Section Object\n\n")
                         return
@@ -229,7 +233,10 @@ class Page(Options):
             sub = f"{self.pageDirName}/page_{pg}.tex"
             full = f"{ctx.directory}/{sub}"
             ctx.files.write(full, self.latex)
-            f.append(f"\\input{{{full if as_dynare('report_latex_page_path') else sub}}}")
+            # with directory '.' Dynare's "./" in front does no harm
+            if posixpath.normpath(ctx.directory) != "." and not dynare_bug("report-latex-page-path", ctx.replicate):
+                full = sub
+            f.append(f"\\input{{{full}}}")
         else:
             if self.title:
                 f.append(f"\\addcontentsline{{toc}}{{subsection}}{{{self.title[0]}}}\n")

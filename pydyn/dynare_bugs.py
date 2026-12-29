@@ -730,6 +730,22 @@ _LIST = [
        "markov_switching(restrictions=) never reaches the C programs: the transition matrix is the one without restrictions"),
     _b("ms-variance-colours",
        "ms_variance_decomposition(no_error_bands) stops with more than eight variables: it has eight colours"),
+    _b("report-vspace-ends-section",
+       "report: addVspace in a section of several columns drops every later element of the section"),
+    _b("report-compile-errors-ignored",
+       "report: with showOutput (the default) a failed LaTeX run is reported as a success under Octave"),
+    _b("report-fan-chart-renames-series",
+       "report: a fan chart renames the series it draws (the caller's dseries) to 1, 2, ..."),
+    _b("report-data-table-title-dropped",
+       "report: a table filled with addData does not print its title"),
+    _b("report-writecsv-file-name",
+       "report: writeCSV writes into the current folder, as dynare_series.csv when no name is given, not <directory>/<name>.csv"),
+    _b("report-sur-column-names",
+       "create_sur_report always stops: it passes column_names to addTable"),
+    _b("report-graph-without-options",
+       "report: a graph added without any option cannot be written"),
+    _b("report-latex-page-path",
+       "report: a latex page is \\input with the directory in front, so that compiling fails unless the directory is '.'"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

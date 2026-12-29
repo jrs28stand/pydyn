@@ -10,24 +10,6 @@ from ..dates import Date
 from ..dseries import DSeries, dates_of
 from ..matlab import Cell, DatesV, MatlabError, _sprintf
 
-#: Places where Dynare 7.2's report builder looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.
-#: A key taken out of this set gives the default mode the corrected behaviour.
-AS_DYNARE = {
-    "report_writecsv_file_name",          # writeCSV writes dynare_series.csv into the current folder, not <dir>/<name>.csv
-    "report_compile_errors_ignored",      # under Octave with showOutput, a failed LaTeX run is reported as a success
-    "report_vspace_ends_section",         # addVspace in a section of several columns drops every later element
-    "report_data_table_title_dropped",    # a table filled with addData does not print its title
-    "report_latex_page_path",             # a latex page is \input with the directory prefixed, which fails when compiling
-    "create_sur_report_column_names",     # create_sur_report passes column_names to addTable and stops
-    "report_graph_without_options",       # a graph added without any option cannot be written
-    "report_fan_chart_renames_series",    # a fan chart renames the series it draws (the caller's dseries) to 1, 2, ...
-}
-
-
-def as_dynare(key):
-    return key in AS_DYNARE
-
-
 def fail(msg):
     raise MatlabError(msg)
 
