@@ -642,14 +642,14 @@ def message(bug, replicate):
             f"pydyn.dynare(..., replicate_dynare_bugs=True){api}.{ref}")
 
 
-def warn_outer(text, category, stacklevel=2):
+def warn_outer(text, category, stacklevel=2, key=None):
     """Issue a warning that pydyn's internal silencing must not swallow (as :func:`dynare_bug` does): inside a run it obeys the
-    warning filters in force when the run began, once per run and text; outside a run, Python's own once-per-message rule."""
+    warning filters in force when the run began, once per run and text (or ``key``); outside a run, Python's own once-per-message rule."""
     state = _CURRENT.get()
     if state is None:
         warnings.warn(text, category, stacklevel=stacklevel + 1)
         return
-    key = (category.__name__, text)
+    key = (category.__name__, key or text)
     if key in state.seen:
         return
     state.seen.add(key)

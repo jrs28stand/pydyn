@@ -38,6 +38,9 @@ def _R():
 AS_DYNARE = {
     "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
     "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
+    # prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the
+    # initial state gives the deviations of the states as their levels (the draws add the steady state, the mean does not)
+    "mean_retry_without_steady_state",
 }
 
 
@@ -471,7 +474,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["decomp"] = R.empty()
         lin["alphahat0"] = R.col(d["lin_alphahat0"])
         lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
-        occ["linear_smoother"] = lin
+        # DSGE_smoother.m: the linear smoother's results with options_.occbin.smoother.linear_smoother only, the piecewise
+        # smoother's variables, shocks and matrices with .store_results only
+        if self.opt("occbin.smoother.linear_smoother", None) is None or self.opt_flag("occbin.smoother.linear_smoother"):
+            occ["linear_smoother"] = lin
         sm_ = R.rstruct("oo_.occbin.smoother")
         sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
         sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
@@ -481,7 +487,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                       grids[0].fields)
         sm_["error_flag"] = _F(float(sm.error_flag))
         sm_["warning_flag"] = _F(float(sm.warning_flag))
-        if sm.error_flag == 0:
+        store = self.opt("occbin.smoother.store_results", None) is None or self.opt_flag("occbin.smoother.store_results")
+        if sm.error_flag == 0 and store:
             for fld, src, dst in (("SmoothedVariables", res.SmoothedVariables, m.endo_names),
                                   ("UpdatedVariables", res.UpdatedVariables, m.endo_names),
                                   ("SmoothedShocks", res.SmoothedShocks, m.exo_names)):
@@ -1148,7 +1155,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _forecast_at_mode(self, res, var_list, horizon):
         """oo_.forecast = forecasts.run(var_list_, M_, options_, oo_, 'smoother', dataset_info) after the classical smoother
         at the mode (or at the estimates): the forecast from the end-of-sample smoothed state."""
-        from .forecast import forecast_at
+        from .forecast import forecast_at, warn_exo_det_levels
         R = _R()
         cs = self.opt("forecasts.conf_sig", 0.9)
         try:
@@ -1157,6 +1164,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 fc = forecast_at(self.model, smoothed=res, horizon=horizon, conf_sig=float(cs), var_list=list(var_list))
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
+        warn_exo_det_levels(self.model, res)        # (the warnings inside forecast_at are silenced above)
         self._store_forecast(fc)
 
     def _forecast_struct(self, fc):
@@ -2540,9 +2548,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             def draw():
                 return root @ np.asarray(self.rng.randn(keep.size), float).ravel() + mean
 
-            def from_state(x):
+            def from_state(x, values_without_steady_state=False):
                 dev = -ys.copy()           # M_local.endo_initial_state.values is zero but for the states
-                dev[state] = x
+                dev[state] = x - ys[state] if values_without_steady_state else x
                 return run(_occbin_initial_state=dev, lik_init=2, Harvey_scale_factor=0.0)
 
             x = draw() if keep.size else mean
@@ -2552,14 +2560,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 r2 = from_state(x)
                 flag = r2.occbin.error_flag
                 if flag:
-                    if keep.size and niter == 1:
-                        r2 = from_state(mean)
+                    if keep.size and niter == 1:      # "first check if smoother mean works": if it does, draw again (the else below)
+                        r2 = from_state(mean, _as_dynare("mean_retry_without_steady_state", self.model))
                         flag = r2.occbin.error_flag
                     if flag and niter in (1, 10):
                         r2 = run()
                         flag = r2.occbin.error_flag
-                    elif flag:
-                        x = draw()
+                    else:                             # also when the retry from the mean has just worked
+                        x = draw() if keep.size else mean
                         flag = 1
                 failed = bool(flag)
             res = r2

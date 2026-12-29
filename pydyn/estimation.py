@@ -1376,6 +1376,8 @@ _DEFAULTS = dict(
     smoother=False, filtered_vars=False, filter_step_ahead=(),
     # time-varying shock variances (pydyn.heteroskedastic); endogenous prior (pydyn.endogenous_prior)
     heteroskedastic_filter=False, endogenous_prior=False,
+    # ... its settings, pydyn's own (None: the default)
+    endogenous_prior_observations=None, endogenous_prior_finite_sample=None, endogenous_prior_lags=None,
     # estimated initial states (dynare_estimation_init.m lines 95-120): the initial states are parameters 'init <name>'
     estimate_initial_states_endogenous_prior=False,
     # DSGE-VAR (pydyn.dsge_var): dsge_var is the calibrated weight, "NaN"/True when it is estimated
@@ -1831,6 +1833,11 @@ class Estimation:
         opts["lyapunov_srs"] = _as_flag(opts["lyapunov_srs"])
         opts["lyapunov_doubling_tol"] = float(opts["lyapunov_doubling_tol"])
         self.options = opts
+        from .endogenous_prior import EndogenousPriorNote, read_settings
+        from .dynare_bugs import warn_outer as _note
+        opts["endogenous_prior"] = _as_flag(opts["endogenous_prior"])
+        opts.update(read_settings(opts, model, set(options) - getattr(self, "_mod_option_names", set()), opts["endogenous_prior"], bool(getattr(model, "_replicate_dynare_bugs", False)),
+                                  lambda text: _note(text, EndogenousPriorNote, stacklevel=4)))
         #: variables listed after the estimation command (used for posterior IRFs)
         self.var_list = next((list(st.get("symbol_list", [])) for st in model.statements
                               if st.get("statementName") == "estimation"), [])
@@ -2728,11 +2735,11 @@ class Estimation:
             self._data_index = [np.flatnonzero(~nan[t]) for t in range(nobs)]
             rows = np.flatnonzero(nan.any(axis=1))
             self._no_more_missing = int(rows[-1]) + 1          # 0-based first period without gaps after
-            if o["endogenous_prior"] and self._no_more_missing + 1 >= nobs - 10:         # dynare_estimation_init.m
-                raise EstimationError("The endogenous_prior-option does not support your missing data. (There are too many missing "
-                                      "observations: it needs a consistent sample of at least 10 full observations at the end)")
         else:
             self._data_index, self._no_more_missing = None, 0
+        self._endo_prior = None
+        if o["endogenous_prior"]:
+            self._endo_prior = self._make_endogenous_prior(raw)
 
     def check_prefilter(self, theta=None):
         """True if the observed variables have a zero steady state (zero log steady state under
@@ -3423,7 +3430,11 @@ class Estimation:
             self.last_code, self.last_penalty = 40, 0.1
             return -np.inf
         if self.options["endogenous_prior"]:
-            lp = lp + self._endogenous_prior(theta)
+            endo = self._endogenous_prior(theta)
+            if _rl.exact():                            # dsge_likelihood.m: fval = (likelihood-lnprior-lnpriormom), in this order
+                value = -((-ll) - lp - endo)
+                return value if self.prior_restrictions is None else value + float(self.prior_restrictions(theta))
+            lp = lp + endo
         if self._groups["i"] and self._lnprior_endo_init is not None and not getattr(self, "_unconditional", False):
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
             # 'init' parameters is replaced by the endogenous prior
@@ -3457,20 +3468,60 @@ class Estimation:
                                       replicate_dynare_bugs=pr.replicate_dynare_bugs)
         return self._init_prior_
 
+    #: :class:`pydyn.endogenous_prior.EndogenousPrior` of the data (None: the option is off, or ignored as Dynare does)
+    _endo_prior = None
+
+    def _make_endogenous_prior(self, data):
+        """:class:`pydyn.endogenous_prior.EndogenousPrior` for the data, or None where Dynare ignores the option and its bugs are asked for."""
+        from .dynare_bugs import warn_outer
+        from .endogenous_prior import EndogenousPrior, EndogenousPriorNote
+        o, replicate = self.options, bool(getattr(self.model, "_replicate_dynare_bugs", False))
+
+        def warn(text, key=None):
+            warn_outer(text, EndogenousPriorNote, stacklevel=3, key=key)
+        if o["dsge_var"] not in (None, False) and self._dynare_ignores_endogenous_prior("dsge_var_likelihood.m"):
+            return None
+        if o["conditional_likelihood"] and replicate:
+            raise EstimationError("endogenous_prior with conditional_likelihood: Dynare 7.2 stops with an error "
+                                  "(dsge_conditional_likelihood_1.m calls endogenous_prior.m without the information on the data)")
+        return EndogenousPrior(o, data, self.varobs, replicate, warn)
+
+    def _dynare_ignores_endogenous_prior(self, mfile):
+        """Say that Dynare's ``mfile`` ignores ``endogenous_prior``; True where pydyn does as well (replicate_dynare_bugs)."""
+        from .dynare_bugs import warn_outer
+        from .endogenous_prior import EndogenousPriorNote
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        warn_outer(f"endogenous_prior: Dynare 7.2 ignores this option without a message here ({mfile}). "
+                   + ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),
+                   EndogenousPriorNote, stacklevel=4)
+        return replicate
+
     def _endogenous_prior(self, theta):
         """``lnpriormom`` of ``endogenous_prior.m`` (pydyn.endogenous_prior), added to the log prior."""
-        from .endogenous_prior import lnpriormom
-        if self.options["lik_init"] != 1:
-            raise EstimationError("Endogenous prior not supported with non-stationary models")
+        ep = self._endo_prior
+        if ep is None:                                       # ignored, as Dynare does (replicate_dynare_bugs)
+            return 0.0
+        o = self.options
+        if o["lik_init"] != 1 and not ep.finite_sample:
+            raise EstimationError("Endogenous prior not supported with non-stationary models" + (
+                "" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))
         ss = self.state_space(theta)
-        T, R, Q = ss["T"], ss["R"], ss["Q"]
-        if self.options["lyapunov_fp"]:
+        T, R, Q, z = ss["T"], ss["R"], ss["Q"], ss["z"]
+        if o["lyapunov_fp"]:
             raise EstimationError("lyapunov=fixed_point with endogenous_prior is not supported: Dynare reuses the Pstar of the "
                                   "likelihood evaluation, and a second fixed-point solve would change its warm start")
-        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"],
-                                     self.options["lyapunov_complex_threshold"])
-        Y = self._observed(ss["constant"], ss["params"])
-        return lnpriormom(Y[:, self._no_more_missing:], Pstar, ss["z"], ss["H"])
+
+        def variances():
+            if _rl.exact():
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o)
+            else:
+                P = kalman.lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            return P[np.ix_(z, z)]
+
+        def model():
+            from .pruned_moments import Linear
+            return Linear(np.asarray(T, float), np.asarray(R, float), np.asarray(Q, float), np.eye(len(T))[z], self.varobs)
+        return ep.log_density(self._observed(ss["constant"], ss["params"]), variances, model, ss["H"])
 
     def objective(self, theta, bounds=None):
         """Dynare's objective function: ``(fval, code, penalty)`` with ``fval`` minus the log posterior
@@ -4089,8 +4140,7 @@ class Estimation:
         elif loaded_hessian is not None:
             out.hessian = loaded_hessian
             self._finish_hessian(out)
-        elif compute_hessian and steps[-1] == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        elif compute_hessian and steps[-1] == 5 and self._newrat_keeps_hessian():
             # dynare_estimation_1.m: newrat with Hessian=0 or 2 keeps the outer product of gradients of the optimiser
             from . import newrat as _newrat
             out.hessian = _newrat.newrat_hessian(self, self.last_newrat, -out.log_posterior)
@@ -4123,11 +4173,17 @@ class Estimation:
         with _persistent_state_kept(self.model):     # Dynare takes fval from the optimiser
             lp = self.log_posterior(x)
         tmp = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp, success=True, message="", nfev=0)
-        if step == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        if step == 5 and self._newrat_keeps_hessian():
             from . import newrat as _newrat
             return _newrat.newrat_hessian(self, self.last_newrat, -lp)
         return self._hessian_at(tmp).hessian
+
+    def _newrat_keeps_hessian(self):
+        """dynare_estimation_1.m: after mode_compute=5 with Hessian=0 or 2 and dsge_likelihood (no other objective function) the
+        Hessian is the outer product of gradients; else hessian.m computes it."""
+        from . import newrat as _newrat
+        return not self.analytic_derivation and bool(getattr(self, "last_newrat", None)) \
+            and self.last_newrat.get("newratflag", 1) != 1 and _newrat.has_contributions(self)
 
     def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized

@@ -12,7 +12,7 @@ import pytest
 from scipy.io import loadmat
 
 import pydyn
-from pydyn import estimation
+from pydyn import estimation, reflapack
 from pydyn.endogenous_prior import lnpriormom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,7 +36,7 @@ def load(tmp_path_factory):
 def test_posterior_kernel_matches_dynare(load, v):
     r = loadmat(REF / "endo" / f"est_endo_v{v}.mat", squeeze_me=True)
     m = load(v)
-    est = estimation.Estimation(m, endogenous_prior=True)
+    est = estimation.Estimation(m, endogenous_prior=True, endogenous_prior_observations="after_last_gap")
     plain = estimation.Estimation(m)
     for k in range(r["X"].shape[1]):
         x = r["X"][:, k]
@@ -44,6 +44,17 @@ def test_posterior_kernel_matches_dynare(load, v):
         np.testing.assert_allclose(-est.log_posterior(x), r["fval"][k], rtol=1e-12)
         np.testing.assert_allclose(-plain.log_posterior(x), r["fval_plain"][k], rtol=1e-12)
         assert abs(r["fval"][k] - r["fval_plain"][k]) > 1          # the endogenous prior matters here
+
+
+@pytest.mark.parametrize("v", [0, 1, 2, 9])
+def test_octave_mode_is_dynare_bit_for_bit(load, v):
+    r = loadmat(REF / "endo" / f"est_endo_v{v}.mat", squeeze_me=True)
+    m = load(v)
+    with reflapack.octave_exact():
+        if not reflapack.exact():
+            pytest.skip("needs the reference BLAS and LAPACK")
+        est = estimation.Estimation(m, endogenous_prior=True)
+        assert [-est.log_posterior(x) for x in r["X"].T] == r["fval"].tolist()
 
 
 def test_posterior_mode_matches_dynare(load):

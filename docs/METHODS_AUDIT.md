@@ -146,7 +146,7 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 62 | `hp_filter` (theoretical: frequency domain; simulated: `sample_hp_filter.m`) | | `moments._th_autocovariances` filtered branch; `moments.hp_filter` (code) | EXACT | 1 | `moments/example1_hp_test`=match | none |
 | 63 | `bandpass_filter` | ideal band-pass (theoretical), Baxter-King (simulated) | ported (code) | EXACT | 1 | `moments/example1_bp_test`=match | none |
 | 64 | `one_sided_hp_filter` | Kalman local linear trend | `moments.one_sided_hp_filter` (code) | EXACT | 1 | `moments/example1_one_sided_hp_test`=match | none |
-| 65 | pruned moments (order 2/3, `pruned_state_space_system.m`) | | ported (`moments._pruned_order2`, `pydyn/pruned_ss.py`) (code) | EXACT | 1 | `tests/test_pruned_ss_rf4.py` | none |
+| 65 | pruned moments (order 2/3, `pruned_state_space_system.m`) | | Octave mode: ported (`moments._pruned_order2/3`, `pydyn/pruned_ss.py`). Default mode: the same moments from tensor equations in place of the big Lyapunov equation (`pydyn/pruned_moments.py`), equal to about 1e-13 (code) | EXACT / EQUIV-U | 1 | `tests/test_pruned_ss_rf4.py` | none |
 | 66 | `disclyap_fast` (doubling MEX) | Fortran doubling | `moments._disclyap_fast_f08` port (code) | EXACT | 1 | | none |
 
 ## 7. Kalman filter, likelihood initialisation, smoother
@@ -251,7 +251,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
-| 124a | `mom_method=gmm`, orders 1-3 | `pruned_state_space_system.m` | `pruned_octave.pruned_system`, statement for statement (Octave mode); `moments._pruned_order2/3` (default mode, same numbers to 1e-15) | EXACT | 1 | `AFVRR/*`, `AnScho/*`, `RBC/*`; `tests/test_mom.py` | none |
+| 124a | `mom_method=gmm`, orders 1-3 | `pruned_state_space_system.m` | `pruned_octave.pruned_system`, statement for statement (Octave mode); `pruned_moments` (default mode, tensor equations, same numbers to about 1e-13) | EXACT | 1 | `AFVRR/*`, `AnScho/*`, `RBC/*`; `tests/test_mom.py` | none |
 | 124b | `analytic_standard_errors`, `analytic_jacobian` | `get_perturbation_params_derivs.m` (Sylvester equations, preprocessor's derivative files) | `perturbation_params_derivs.py`: the same equations, right-hand sides and total derivatives of the model by complex step; orders 1 and 2 in Octave mode: the port of the m-files (`analytic_derivation_octave`, `pruned_octave._derivatives_octave`) | EXACT (orders 1, 2); order 3 SAME METHOD, other rounding | 1 | `RBC_MoM_GMM_gradient_optim`, `AnScho_GMM_*` bit-identical, `tests/test_mom_exact.py`; true derivatives of `BrockMirman_PertParamsDerivs.mod` to 1e-14 | none |
 | 124c | `mom_method=smm` | `simult_.m`, chol, Octave's `randn`; HP, one-sided HP, Baxter-King filters | the same, Octave's operators in Octave mode (`_ckernel.simult23_ref`, `hp_ref`) | EXACT | 1 | `AnScho_SMM_*`, `RBC_MoM_SMM_ME*` bit-identical | none; by default the standard errors and J test of SMM carry `1+1/tau` (`mom-smm-variance-factor`) and IRF matching above order 1 uses one set of shocks (`mom-irf-new-shocks-each-evaluation`) |
 | 124d | `mom_method=irf_matching` | `irf.m`, `mom.matched_irfs_blocks`, Gaussian quasi-likelihood | the same | EXACT | 1 | `CET/*`, `rbc_irf_matching` | none |

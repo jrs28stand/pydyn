@@ -1,12 +1,12 @@
 # Capabilities and their evidence
 
-State of pull request #102 (look-ahead of our particle filter, OccBin searches that cycle, findings of the Julia port), 29 December 2026.
+State of pull request #103 (endogenous prior, faster pruned moments, second list of the Julia port), 29 December 2026.
 
 What pydyn (Python port of Dynare 7.2) does, per capability, with the test files and acceptance ids that support each claim and the
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers (for the OBC extensions, which Dynare does not have: with DynareOBC or another independent reference); where only the main options are tested this says so.
 
-- Test suite: 7,704 passed, 12 skipped.
+- Test suite: 7,769 passed, 12 skipped.
 - Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 723 match, of which 394 bit-identical and 329 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 67 dynare-failed / 34 xfail / 22 no-comparison = 846 compared; 1 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
 - Dynare bug registry (`pydyn/dynare_bugs.py`): 199 entries, 19 of them noted only (no corrected path or switch).
 - Timings against Octave are in `bench/results/` (tier 2, 40 files; latest run `tier2-2026-12-24b`: repeat calls on the default path, geometric mean 36.3x; the Octave times are from 9 December on another machine, `docs/BENCHMARKS_TIER2.md`).
@@ -31,7 +31,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 - `dynare-failed` (67), `xfail` (34) and `no-comparison` (22) are in the compared set but carry no evidence about pydyn: 723 files have an actual
   comparison. Of these matches, 394 are bit-identical (every compared value exactly equal) and 329 agree within their tolerance class (operation order in sums and products, and looser classes for perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `excluded` (1) is a unit test of internal functions, not in the 846.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
-- Folder counts below are from the verdicts file of this sweep (`sweep_v26_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
+- Folder counts below are from the verdicts file of this sweep (`sweep_v28_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
 
 ## 1 Model input and preprocessing
 
@@ -139,7 +139,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | Samplers: RWMH, slice, TaRB, independent MH, Student proposals, SMC (`hssmc`, `dsmh`) | done (replay of recorded Octave random draws) | `tests/test_samplers.py` (26 items); acceptance `estimation/slice*`, `particle/first_spec_hssmc` match | `dsge_base_HSSMC` and `estimation/hssmc/dsge_base_hssmc`: match (since `oo_.posterior.optimization` is stored empty as Dynare does for SMC); TaRB matches block by block only, whole-chain inconclusive; `dime_mcmc` refused, online (Liu-West) sampler excluded; SMC posterior analyses ported (`tests/test_smc_posterior.py`) |
 | Metropolis files, `load_mh_file`, `mh_recover`, `mh_initialize_from_previous_mcmc`, `load_results_after_load_mh` | done | `tests/test_mh_files.py`, `tests/test_mh_recover_files.py` (run, pass); acceptance `fs2000_recover*` | a partly filled last file written by Dynare cannot be continued |
 | Posterior statistics (mean, variance), HPD, convergence diagnostics, `mode_check`, densities, posterior IRFs, `moments_varendo`, smoothed/filtered posterior | done for the tested options | `tests/test_posterior.py`, `tests/test_posterior_moments.py`, `tests/test_posterior_variance.py` (run, pass); acceptance `moments/fs2000_post_moments` match | the posterior variance is taken around the mean of all kept draws (bug `mh-posterior-variance-parts`: Dynare's is too small with several chains); Raftery-Lewis uses the whole chain (bug `raftery-lewis-last-file`). `smoothed_state_uncertainty` posterior refused; `filter_covariance` partly; `particle/first_spec_MCMC` match (848 rows, `PosteriorIRF` for all endogenous variables with `consider_all_endogenous`) |
-| Heteroskedastic shocks, endogenous prior | done | `tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py` | |
+| Heteroskedastic shocks, endogenous prior | done | `tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`, `tests/test_endogenous_prior_settings.py` | with missing data the default differs from Dynare: every observation is used (`endogenous_prior_observations`); settings for lags and finite samples: `docs/NONLINEAR_FILTERS.md#endogenous-prior` |
 | DSGE-VAR | done for the tested options | `tests/test_dsge_var.py` (8 items); acceptance `dsge-var`: 3 match (`simul_hybrid`, `dsgevar_forward_calibrated_lambda`, `dsgevar_forward_estimated_lambda`; the smoothers and `options_.nobs` use the sample from `first_obs - dsge_varlag`, as Dynare); `bayesian_irf` in `tests/test_refusals_rf2.py::test_dsge_var_bayesian_irf` | |
 | Particle and nonlinear filters (`sis`, `apf`, `cpf`, `gf`, `nlkf`, `gmf`), orders 2 and 3+, `nonlinear_filter_initialization=2` | done | acceptance `particle`: 12 match (7 bit-identical), 2 xfail, 1 Dynare failure, 1 excluded; `tests/test_nonlinear_estimation.py`, `tests/test_gmf_rf7.py`, `tests/test_particle_k_rf7.py`, `tests/test_particle_kernels.py` | the wrong likelihoods of Dynare's `gf`, `gmf`, `nlkf`, `cpf`, `apf` are corrected by default; `replicate_dynare_bugs` gives Dynare's |
 | Missing observations in the nonlinear filters; `gmf` with `distribution_approximation=montecarlo` | done (checked against the exact Kalman filter and an independent particle filter; Dynare has no reference) | `tests/test_nonlinear_missing.py` (run, pass), `docs/NONLINEAR_FILTERS.md` | both refused with `replicate_dynare_bugs` (Dynare stops). `gf`/`gmf` with their default sigma points can collapse on curved models (`SigmaPointCollapseWarning`) |

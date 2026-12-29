@@ -214,6 +214,8 @@ class RmseMixin:
         other = copy.copy(self.est)
         for k, v in first.items():
             setattr(other, k, v)
+        if self.est._endo_prior is not None:
+            other._endo_prior = other._make_endogenous_prior(other.data)
         return other
 
     def _prior_irfs(self, x, folder):

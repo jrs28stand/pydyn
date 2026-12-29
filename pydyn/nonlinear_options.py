@@ -15,7 +15,7 @@ the third (non_linear_dsge_likelihood.m never calls endogenous_prior.m); the onl
   ``permanent``, the rules of period ``t`` are solved with ``Q_t``, as if the agents expected these variances for ever;
 * the endogenous prior compares the sample variances with the model's.  Setting ``endogenous_prior_variances``: ``solution`` (default),
   the variances of the pruned state space at the order of the solution; ``first_order``, those of the linear solution
-  (:func:`model_variances` is the only place that knows).
+  (:func:`model_variances` is the only place that knows).  Its other settings: :mod:`pydyn.endogenous_prior`.
 
 The settings are keywords of :class:`~pydyn.nonlinear_estimation.NonlinearEstimation` or ``options_.particle.<name>`` in a .mod file.
 See docs/NONLINEAR_FILTERS.md."""
@@ -177,9 +177,18 @@ def model_variances(model, dr, Q, observed, order, options):
     return V
 
 
+def finite_sample_model(model, dr, Q, observed, order, names):
+    """The solution as :func:`pydyn.endogenous_prior.EndogenousPrior.expected` takes it (order 1, 2 or 3)."""
+    from . import moments as MO, pruned_moments as PM
+    R, Q = MO._Rules(model, dr), np.asarray(Q, float)
+    if order == 1:
+        s, r = R.index_states, R.inv_order_var[observed]
+        return PM.linear_of_rules(R.ghx[s], R.ghu[s], R.ghx[r], R.ghu[r], Q, names)
+    return (PM.PrunedOrder3 if order == 3 else PM.PrunedOrder2)(R, Q, observed, names)
+
+
 def endogenous_log_prior(est, dr, Q, H, Y, order, variances="solution"):
-    """``lnpriormom`` of endogenous_prior.m for the data ``Y`` (observables x periods, without the trend)."""
-    from .endogenous_prior import lnpriormom
+    """The term of the log posterior for the data ``Y`` (observables x periods, without the trend)."""
     order = 1 if variances == "first_order" else order
-    V = model_variances(est.model, dr, Q, est._obs_decl, order, est.options)
-    return lnpriormom(Y[:, est._no_more_missing:], V, np.arange(V.shape[0]), H)
+    return est._endo_prior.log_density(Y, lambda: model_variances(est.model, dr, Q, est._obs_decl, order, est.options),
+                                       lambda: finite_sample_model(est.model, dr, Q, est._obs_decl, order, est.varobs), H)

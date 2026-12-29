@@ -20,6 +20,10 @@ COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
     ("results_est.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),   # unruled bugs
+    ("forecast.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    ("occbin_filter.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    ("results_ep.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    ("samplers.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # Markov-switching VARs and heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE, docs/MS_SBVAR.md and
     # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
@@ -62,6 +66,10 @@ PLUMBING = {
     ("nonlinear_options.py", "if replicate and stop:"),
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
     ("nonlinear_options.py", "on[name] = not replicate"),
+    # the same for the endogenous prior at order 1 (EndogenousPriorNote)
+    ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
+    ("estimation.py", '+ ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),'),
+    ("estimation.py", '"" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))'),
 }
 
 

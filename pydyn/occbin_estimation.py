@@ -205,6 +205,8 @@ class OccbinEstimation(Estimation):
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        if self.inversion_filter and self._endo_prior is not None and self._dynare_ignores_endogenous_prior("IVF_posterior.m"):
+            self._endo_prior = None
         self._periodic_note()
         #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
         self.ppf_figures = {}
@@ -292,8 +294,6 @@ class OccbinEstimation(Estimation):
         if ctx.Qv is not None and _ppf.requested(self.occbin_options):
             raise NotImplementedError("the OccBin particle filter with heteroskedastic_filter is not supported by pydyn (its "
                                       "particles are drawn with constant shock variances)")
-        if ctx.Qv is not None and self._base_value is not None:
-            self._base_value = None             # the bound of likelihood_base_value is for constant shock variances: no early stop
         return ctx, Q, Hm
 
     def _qvec(self, Q):

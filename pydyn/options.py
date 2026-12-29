@@ -213,6 +213,8 @@ HONOURED_MATLAB_OPTIONS = {
                                                         "enkf_density", "enkf_clip", "enkf_guided_start")},
     # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
     "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
+    "endogenous_prior_observations": "estimation", "endogenous_prior_finite_sample": "estimation",       # pydyn/endogenous_prior.py
+    "endogenous_prior_lags": "estimation",
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
@@ -273,8 +275,8 @@ UNREAD_OPTIONS = (
     ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
      "ep.replic_nbr ep.stochastic.method global_init_file irf_matching_file.path lmmcp.lb lmmcp.ub "
      "marginal_data_density number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
-     "plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex plot_shock_decomp.expand "
-     "plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp plot_shock_decomp.initval "
+     "plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex "
+     "plot_shock_decomp.filepath plot_shock_decomp.initval "
      "plot_shock_decomp.orig_varlist plot_shock_decomp.steady_state plot_shock_decomp.zfull trunc opt_gsa "
      "opt_gsa.alpha2_stab opt_gsa.lik_only opt_gsa.load_stab opt_gsa.morris opt_gsa.ppost opt_gsa.pprior "
      "opt_gsa.pvalue_corr opt_gsa.pvalue_ks opt_gsa.useautocorr options_ident options_ident.ar "
