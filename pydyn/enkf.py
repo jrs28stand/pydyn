@@ -314,7 +314,11 @@ class SecondOrderTransition:
         root = sym_root(self.Sigma)
         y1 = y2 = None
         last = max(self.nburn, 1) - 1
-        if _rl.regroup() and last:                      # only the state variables matter before the last period
+        from . import enkf_kernel as _ek
+        got = _ek.burnin(self, x1, x2, root, draws, last) if last else None
+        if got is not None:
+            x1, x2 = got
+        elif _rl.regroup() and last:                    # only the state variables matter before the last period
             G, H, i = self.ghx[self.ist], self.ghu[self.ist], self.ist
             Q = np.hstack([self._ghxx[i], self.ghuu[i], 2 * self.ghxu[i]])
             c, a, b, ne = self.ghs2[i][:, None], self._iu, self._ju, self.n_exo

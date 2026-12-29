@@ -279,6 +279,17 @@ class HigherOrderRegime(HigherOrderNews):
             return True
         if rb.milp_time_limit > 0:
             return False
+        tied = rb._tied_blocks()
+        if tied is None:
+            return True
+        # the offsets of the tied wedges over the first T periods: not zero, so either the structure is absent (no other way than the integer
+        # programme) or the problem needs it
+        pb, sec, _C, Coi = tied
+        T = self.T
+        f = -Coi @ np.reshape(a, (self.nb, T))[sec]
+        G = sum(rb.R[pb * T:(pb + 1) * T, b * T:(b + 1) * T] * f[i] for i, b in enumerate(sec))
+        if np.abs(G).max() > 1.01e-8 * max(np.abs(A[pb]).max(), 1e-300):
+            return True
         if rb._tie is None or not rb._tie.get("mirror"):
             return True
         return rb.lcp_from(a, A[rb._tie["primary"]])[2] is not None

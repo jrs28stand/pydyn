@@ -1491,3 +1491,26 @@ void pydyn_enkf_free(enkf_t *h)
     free(k);
     h->work = NULL;
 }
+
+/* Periods of the pruned second-order recursion for N members: x1 (ns x N) -> Fs [x1; u], x2 -> F x2 + (Q z2 + c on the rows qr), u = R z[t]; z2 as in
+ * enkf_t (nq products of the rows of [x1; u]).  Every matrix by rows. */
+void pydyn_enkf_burnin(int N, int periods, int ns, int nx, int nq, int nr, const double *Fs, const double *F, const double *Q, const double *c, const int *qr,
+                       const int *qa, const int *qb, const double *R, const double *const *z, double *x1, double *x2)
+{
+    const size_t nn = (size_t)N, a = (size_t)ns * nn, b = (size_t)nx * nn;
+    double *v = (double *)xmalloc(sizeof(double) * (a + b + a + (size_t)(nq + nr) * nn + 1)), *u = v + a, *y = u + b, *z2 = y + a, *g = z2 + (size_t)nq * nn;
+    for (int t = 0; t < periods; t++) {
+        memcpy(v, x1, sizeof(double) * a);
+        mul(0, 0, nx, N, nx, 1.0, R, nx, z[t], N, 0.0, u, N);
+        mul(0, 0, ns, N, ns, 1.0, F, ns, x2, N, 0.0, y, N);
+        if (nr) {
+            products(N, nq, qa, qb, v, ns, u, z2);
+            mul(0, 0, nr, N, nq, 1.0, Q, nq, z2, N, 0.0, g, N);
+            for (int i = 0; i < nr; i++) { double *x = y + (size_t)qr[i] * nn; const double *w = g + (size_t)i * nn; for (int j = 0; j < N; j++) x[j] += w[j]; }
+        }
+        for (int i = 0; i < ns; i++) if (c[i] != 0.0) shift(N, y + (size_t)i * nn, c[i]);
+        memcpy(x2, y, sizeof(double) * a);
+        mul(0, 0, ns, N, ns + nx, 1.0, Fs, ns + nx, v, N, 0.0, x1, N);
+    }
+    free(v);
+}

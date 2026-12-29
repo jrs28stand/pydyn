@@ -42,6 +42,8 @@ def library():
         L.pydyn_enkf_set(*[ctypes.cast(getattr(B, s), _vp) for s in names])
         L.pydyn_enkf_run.restype = _i
         L.pydyn_enkf_run.argtypes = [_vp, _vp]
+        L.pydyn_enkf_burnin.restype = None
+        L.pydyn_enkf_burnin.argtypes = [_i] * 6 + [_vp] * 11
         L.pydyn_enkf_free.restype = None
         L.pydyn_enkf_free.argtypes = [_vp]
         _ready[0] = True
@@ -50,6 +52,38 @@ def library():
 
 def _dbl(x):
     return np.ascontiguousarray(x, float)
+
+
+def quadratic(ghxx_folded, ghxu, ghuu, iu, ju):
+    """``(Q, a, b)``: half the sum of the second-order terms is Q times the products of the rows a and b of [states; shocks]; only products that occur."""
+    n, _ = ghxx_folded.shape
+    nx = int(round(np.sqrt(ghuu.shape[1])))
+    ns = ghxu.shape[1] // nx
+    i, j = np.triu_indices(nx)
+    uu = ghuu.reshape(n, nx, nx)
+    uu = (uu[:, i, j] + uu[:, j, i]) * np.where(i == j, 0.5, 1.0)
+    Q = np.hstack([0.5 * ghxx_folded, 0.5 * uu, ghxu])
+    a = np.concatenate([iu, ns + i, np.repeat(np.arange(ns), nx)])
+    b = np.concatenate([ju, ns + j, np.tile(ns + np.arange(nx), ns)])
+    keep = np.flatnonzero((Q != 0).any(axis=0))
+    return _dbl(Q[:, keep]), a[keep], b[keep]
+
+
+def burnin(tr, x1, x2, root, draws, periods):
+    """``periods`` periods of ``enkf.SecondOrderTransition``'s recursion on the state variables: the new (x1, x2), or None."""
+    L, (ns, N), nx = library(), x1.shape, tr.n_exo
+    if L is None or not ns or not nx:
+        return None
+    i = tr.ist
+    Q, a, b = quadratic(tr._ghxx[i], tr.ghxu[i], tr.ghuu[i], tr._iu, tr._ju)
+    rows = np.flatnonzero((Q != 0).any(axis=1))
+    z = [_dbl(draws.burnin(t, nx)) for t in range(periods)]
+    at = (_vp * periods)(*[x.ctypes.data for x in z])
+    x1, x2 = np.array(x1, float, order="C"), np.array(x2, float, order="C")
+    m = [_dbl(np.hstack([tr.ghx[i], tr.ghu[i]])), _dbl(tr.ghx[i]), _dbl(Q[rows]), _dbl(0.5 * tr.ghs2[i])]
+    m += [np.ascontiguousarray(v, np.int32) for v in (rows, a, b)] + [_dbl(root)]
+    L.pydyn_enkf_burnin(N, periods, ns, nx, a.size, rows.size, *[v.ctypes.data for v in m], at, x1.ctypes.data, x2.ctypes.data)
+    return x1, x2
 
 
 class Rules:
@@ -91,14 +125,8 @@ class Rules:
         B = _dbl(np.hstack([h.ghx[r], h.ghu[r]]))
         V0 = _dbl(trans.eng.V0.T)
         if two:
-            iu, ju = np.triu_indices(nx)
-            uu = h.ghuu.reshape(n, nx, nx)
-            uu = (uu[:, iu, ju] + uu[:, ju, iu]) * np.where(iu == ju, 0.5, 1.0)
-            Q = np.hstack([0.5 * h.ghxx_s, 0.5 * uu, h.ghxu])
-            a = np.concatenate([h._iu, ns + iu, np.repeat(np.arange(ns), nx)])
-            b = np.concatenate([h._ju, ns + ju, np.tile(ns + np.arange(nx), ns)])
-            keep = np.flatnonzero((Q != 0).any(axis=0))
-            Q, a, b, c2 = _dbl(Q[:, keep]), a[keep], b[keep], _dbl(0.5 * h.ghs2)
+            Q, a, b = quadratic(h.ghxx_s, h.ghxu, h.ghuu, h._iu, h._ju)
+            c2 = _dbl(0.5 * h.ghs2)
         else:
             Q, a, b, c2 = np.zeros((n, 0)), np.zeros(0, int), np.zeros(0, int), np.zeros(n)
         nb = len(h.rb.cols) if h.news is None else h.n_c
