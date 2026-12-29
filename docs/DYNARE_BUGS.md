@@ -1792,3 +1792,10 @@ vector). pydyn keeps the posterior results, as after Metropolis-Hastings: `oo_.S
 stops with "'pdraws' undefined" (with smoother or forecast unless `sub_draws` equals the number of particles), and
 `posterior_analysis.m` stops before that for `moments_varendo` ("case should not happen"). pydyn draws from the
 final particles with replacement, as for `hssmc`, in both modes (the particles of both samplers are equally weighted).
+
+<a id="dynare-bug-hssmc-posterior-function-stops"></a>
+## `posterior_function` after `hssmc` and `dsmh` (`hssmc-posterior-function-stops`, noted only)
+
+`execute_prior_posterior_function.m` calls `CutSample` for every sampler but DIME, and the SMC samplers write no Metropolis-Hastings
+files: Dynare stops ("I cannot find any mh-history file"). pydyn draws `sampling_draws` vectors from the final particles with
+replacement, in both modes.

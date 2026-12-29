@@ -648,6 +648,9 @@ _LIST = [
     _b("dsmh-no-subsample",
        "posterior analyses after dsmh (smoother, forecast, bayesian_irf, moments_varendo): get_posterior_subsample.m has no branch "
        "for it and Dynare stops; noted only, pydyn draws from the particles", noted=True),
+    _b("hssmc-posterior-function-stops",
+       "posterior_function after hssmc or dsmh: execute_prior_posterior_function.m reads Metropolis-Hastings files, which these "
+       "samplers do not write; noted only, pydyn draws from the particles", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 

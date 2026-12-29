@@ -94,12 +94,23 @@ def test_dsmh_draws_from_its_particles(tmp_path, monkeypatch, replicate):
         np.testing.assert_allclose(np.ravel(smoothed["Mean"]["e_u"]), averaged(seen, draws[-1], "e_u"), rtol=1e-9, atol=1e-12)
 
 
-def test_posterior_function_after_smc(tmp_path):
-    """execute_prior_posterior_function.m reads Metropolis-Hastings files the SMC samplers do not write."""
-    (tmp_path / "myfun.m").write_text("function out = myfun(x, M_, o, oo, e, b, d, di)\nout = {x(1)};\nend\n")
-    with pytest.raises(results.ResultsError, match="SMC and online"):
-        run(tmp_path, "d", edit=[("smoother,", ""),
-                                 (") y pi;", ") y pi;\nposterior_function(function='myfun', sampling_draws=5);")])
+@pytest.mark.parametrize("name,replicate", [("h", False), ("d", False), ("d", True)])
+def test_posterior_function_after_smc(tmp_path, monkeypatch, name, replicate):
+    """hssmc-posterior-function-stops: Dynare reads Metropolis-Hastings files the SMC samplers do not write; pydyn draws from the
+    particles, with replacement (more draws than particles is fine)."""
+    seen = particles_of(monkeypatch)
+    (tmp_path / "myfun.m").write_text("function out = myfun(x, M_, o, oo, e, b, d, di)\nout = {x'};\nend\n")
+    small = [("'particles',300", "'particles',40")] if name == "h" else [SMALL]
+    extra = [(" bayesian_irf, irf=6, moments_varendo,", "")] if name == "h" else []
+    n = 100 if name == "h" else 200
+    res = run(tmp_path, name, edit=small + extra + [(") y pi;", f") y pi;\nposterior_function(function='myfun', sampling_draws={n});")],
+              replicate_dynare_bugs=replicate, octave_exact=False)
+    particles = seen["mc"].particles
+    drawn = np.vstack([np.ravel(x) for x in res.oo_["posterior_function_results"].items])
+    assert drawn.shape == (n, particles.shape[1])
+    assert all((particles == row).all(axis=1).any() for row in drawn) and len(np.unique(drawn, axis=0)) > 3
+    # the average over the draws is that of the particles up to the sampling error
+    assert np.all(np.abs(drawn.mean(axis=0) - particles.mean(axis=0)) <= 5 * particles.std(axis=0) / np.sqrt(n))
 
 
 def test_smoother_keeps_the_posterior_averages(tmp_path, monkeypatch):
