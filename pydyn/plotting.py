@@ -187,6 +187,7 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     """Stacked bars of one variable with the total as a line. Returns the legend handles."""
     from matplotlib.ticker import FuncFormatter, MaxNLocator
     from . import smoother as _smo
+    from ._barplot import bars
 
     contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
     bottom, top = _smo.stack_bars(contrib)
@@ -194,10 +195,8 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     edge = dict(edgecolor="k", linewidth=0.3) if style == "dynare" else dict(edgecolor=st["surface"], linewidth=0.4)
     handles = []
     for k, (color, hatch) in enumerate(colors):
-        h = np.nan_to_num(contrib[k])
-        bars = ax.bar(periods, h, width, bottom=bottom[k], color=color, hatch=hatch or None, zorder=2,
-                      label=panel["labels"][k], **edge)
-        handles.append(bars)
+        handles.append(bars(ax, periods, np.nan_to_num(contrib[k]), width, bottom[k], color, hatch=hatch or None, zorder=2,
+                            label=panel["labels"][k], **edge))
     clean = np.nan_to_num(contrib)
     hi = np.max(np.sum(np.where(clean > 0, clean, 0), axis=0)) * 1.1        # Dynare's axis rule
     lo = np.min(np.sum(np.where(clean < 0, clean, 0), axis=0)) * 1.1
@@ -320,6 +319,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         return decomposition_colors(labels, data.universe, data.entities, scheme)
 
     if detail_plot:
+        from ._barplot import bars
         for panel in data.panels:
             contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
             ncomp = contrib.shape[0]
@@ -339,10 +339,10 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                     pair = np.vstack([contrib[k], rest[k]])
                     bottom, _ = _smo.stack_bars(pair)
                     edge = dict(edgecolor="k", linewidth=0.3) if style == "dynare" else {}
-                    h1 = ax.bar(periods, np.nan_to_num(pair[0]), 1.0 if style == "dynare" else 0.86, bottom=bottom[0],
-                                color=colour[0], hatch=colour[1] or None, zorder=2, **edge)
-                    h2 = ax.bar(periods, np.nan_to_num(pair[1]), 1.0 if style == "dynare" else 0.86, bottom=bottom[1],
-                                color=DECOMP_NEUTRAL["residual"], zorder=2, **edge)
+                    width = 1.0 if style == "dynare" else 0.86
+                    h1 = bars(ax, periods, np.nan_to_num(pair[0]), width, bottom[0], colour[0], hatch=colour[1] or None, zorder=2,
+                              **edge)
+                    h2 = bars(ax, periods, np.nan_to_num(pair[1]), width, bottom[1], DECOMP_NEUTRAL["residual"], zorder=2, **edge)
                     ax.plot([periods[0] - 0.5, periods[-1] + 0.5], [0, 0], zorder=3, **st["zero"])
                     line, = ax.plot(periods, total, color="k", lw=1.6, zorder=4)
                     _decomp_axes(ax, st, style, periods, lo - pad, hi + pad)
@@ -375,8 +375,9 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                 fig.tight_layout(rect=(0, 0, 0.75, 0.96))
                 _legend_right(fig, handles, line, chunk[0]["labels"], st, line_label)
             else:                                     # screened shocks differ by variable: a legend per panel
+                from ._barplot import legend
                 for ax in axes.ravel()[:len(chunk)]:
-                    ax.legend(frameon=False, fontsize=6, ncol=2, labelcolor=st["ink"])
+                    legend(ax, frameon=False, fontsize=6, ncol=2, labelcolor=st["ink"])
                 fig.tight_layout(rect=(0, 0, 1, 0.96))
             figs.append(fig)
         return figs

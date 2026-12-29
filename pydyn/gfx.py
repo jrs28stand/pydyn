@@ -46,6 +46,43 @@ def _place(kw):
     return {k: kw[k] for k in ("rotation", "ha", "va") if k in kw}
 
 
+def _fill_runs(calls):
+    """``calls`` with every run of ``fill`` calls (the bars of a decomposition: one per component and period) as one call
+    ``("fills", ((x, y, colour, keywords), ...), {})``, which is drawn as one collection.  Only four-cornered fills in a known colour
+    are joined, and none in a figure with a ``legend``, whose labels go to the single fills."""
+    from matplotlib.colors import is_color_like
+    if any(c[0] == "legend" for c in calls):
+        return calls
+    out, run = [], []
+
+    def flush():
+        if len(run) > 1:
+            out.append(("fills", tuple((*a, kw) for _, a, kw in run), {}))
+        else:
+            out.extend(run)
+        run.clear()
+    known = {}
+
+    def plain(a, kw):
+        c = a[2]
+        if isinstance(c, (int, np.integer)):
+            good = True
+        else:
+            key = c.tobytes() if isinstance(c, np.ndarray) else tuple(c) if isinstance(c, list) else c
+            good = known.get(key)
+            if good is None:
+                good = known[key] = is_color_like(c)
+        return good and a[0].shape == a[1].shape == (4,) and set(kw) <= {"hatch"}
+    for call in calls:
+        if call[0] == "fill" and plain(call[1], call[2]):
+            run.append(call)
+        else:
+            flush()
+            out.append(call)
+    flush()
+    return out
+
+
 class Ledger:
     """The record of the files pydyn.dynare() wrote (SHA-256 by path relative to the .mod file's folder, the same JSON file
     ``save`` keeps): a file that exists is overwritten only if pydyn wrote it and nobody changed it since."""
@@ -311,7 +348,7 @@ class Gfx:
         ax = None
         legend_pending = None
         open_ends = []                      # (axes, x, y, style): the parts of the step functions that go to infinity
-        for kind, a, kw in fig.calls:
+        for kind, a, kw in _fill_runs(fig.calls):
             if kind == "subplot":
                 nr, nc, k = a
                 ax = _long_cycle(mf.add_subplot(nr, nc, k))
@@ -352,17 +389,16 @@ class Gfx:
                     x, y = a
                     yy = np.asarray(y, float)
                     if yy.ndim == 2 and kind == "bar":
+                        from ._barplot import bars
                         bottom_pos = np.zeros(yy.shape[0])
                         bottom_neg = np.zeros(yy.shape[0])
                         for j in range(yy.shape[1]):
                             col = yy[:, j]
                             bottom = np.where(col >= 0, bottom_pos, bottom_neg)
-                            look = {}
-                            if "colours" in kw:
-                                look["color"] = kw["colours"][j]
-                                if kw["hatches"][j]:
-                                    look.update(hatch=kw["hatches"][j], edgecolor="white", linewidth=0)
-                            ax.bar(x, col, bottom=bottom, width=0.8, **look)
+                            look = {"color": ax._get_patches_for_fill.get_next_color() if "colours" not in kw else kw["colours"][j]}
+                            if "colours" in kw and kw["hatches"][j]:
+                                look.update(hatch=kw["hatches"][j], edgecolor="white")
+                            bars(ax, x, col, 0.8, bottom, **look)
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
@@ -371,6 +407,11 @@ class Gfx:
                         ax.bar(np.asarray(x) + (k - (n - 1) / 2) * w, np.where(np.isfinite(yy), yy, np.nan), width=w)
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
+                elif kind == "fills":
+                    from ._barplot import fills
+                    index = plt.get_cmap("tab20")
+                    fills(ax, [(x, y, index((int(c) - 1) % 20) if isinstance(c, (int, np.integer)) else c, k.get("hatch"))
+                               for x, y, c, k in a])
                 elif kind == "fill":
                     x, y, c = a
                     if isinstance(c, (int, np.integer)):          # a colormap index, as fill(x, y, k) in MATLAB
@@ -418,7 +459,11 @@ class Gfx:
                 elif kind == "legend":
                     legend_pending = a[0]
                     try:
-                        ax.legend(a[0], fontsize=7, frameon=False)
+                        if ax.containers:
+                            from ._barplot import legend
+                            legend(ax, a[0], fontsize=7, frameon=False)
+                        else:
+                            ax.legend(a[0], fontsize=7, frameon=False)
                     except Exception:
                         pass
                 elif kind in ("xlim", "set_xlim"):
