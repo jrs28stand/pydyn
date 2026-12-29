@@ -521,6 +521,8 @@ _LIST = [
        'method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity'),
     _b("mom-analytic-standard-errors-stop",
        'analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol'),
+    _b("mom-analytic-se-steady-state-parameters",
+       'analytic_standard_errors and analytic_jacobian hold parameters fixed that the steady state computes from the estimated ones: wrong standard errors without a message'),
     _b("mom-irf-file-other-folder",
        'IRF matching with an irf_matching_file in another folder stops after the estimation'),
     _b("mom-prior-restrictions-file",

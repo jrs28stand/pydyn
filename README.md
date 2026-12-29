@@ -85,6 +85,7 @@ All of them are in [docs/DYNARE_BUGS.md](docs/DYNARE_BUGS.md). The ones that cha
 | [Multivariate diffuse smoother](docs/DYNARE_BUGS.md#dynare-bug-smoother-multivariate-diffuse) | drops terms |
 | [Partial information](docs/DYNARE_BUGS.md#dynare-bug-pinfo-added-measurement-error) | adds measurement error |
 | [Autocovariances at order 3](docs/DYNARE_BUGS.md#dynare-bug-pruned-order3-autocovariances) | leaves a term out |
+| [Analytic standard errors of GMM](docs/DYNARE_BUGS.md#dynare-bug-mom-analytic-se-steady-state-parameters) | wrong where the steady state sets a parameter |
 | [`loglinear` with `varexo_det`](docs/DYNARE_BUGS.md#dynare-bug-loglinear-varexo-det-levels) | mixes levels and logs |
 
 ## Status
