@@ -81,7 +81,7 @@ It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a f
 
 `oo_.dr.fuu` does not exist with `k_order_solver`, as in Dynare.
 
-- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with `heteroskedastic_filter`, `filter_decomposition`, OccBin, or a diffuse phase together with correlated measurement errors.
+- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with `filter_decomposition`, or a diffuse phase together with correlated measurement errors.
 
 ## 3. Numerical differences that are expected
 
@@ -103,8 +103,9 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
 - **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
-  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`.
-- **Estimation**: `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
+  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`,
+  `smoother-redux-zero-variances`, `redux-heteroskedastic`.
+- **Estimation**: `init-state-draw-no-proposal-density`, `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
 - **Method of moments**: `mom-analytic-se-steady-state-parameters` and the others in `docs/METHOD_OF_MOMENTS.md`, "Differences from Dynare".
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
