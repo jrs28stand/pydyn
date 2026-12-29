@@ -633,6 +633,17 @@ def _restored(d, predicted, filtered):
     return res
 
 
+def _error_text(self):
+    if callable(self.__dict__["_error"]):
+        self._error = self._error()
+    return self._error
+
+
+#: a function here is called when the text is read (what a member without a solution lacks is worked out then)
+EnKFResult.last_error = property(_error_text, lambda self, v: setattr(self, "_error", v))
+EnKFResult.__getstate__ = lambda self: dict(self.__dict__, _error=self.last_error)
+
+
 _LOG2PI = float(np.log(2 * np.pi))
 
 
@@ -817,7 +828,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             st["post"][t] = X
             st["shocks"][t] = Ut
     if res.failed_members:
-        res.last_error = trans.last_error
+        res.last_error = lambda: trans.last_error
     res.LIK = float(lik[presample:].sum())
     if not np.isfinite(res.LIK):
         raise EnKFError("the likelihood is NaN or Inf", "not_finite")

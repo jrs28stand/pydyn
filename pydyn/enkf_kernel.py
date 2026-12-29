@@ -276,5 +276,5 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     finally:
         L.pydyn_enkf_free(ref)
     trans.eng.counts["solves"] += N * T
-    out.update(lik=d["lik"], share=d["share"], stats=d["stats"], failed=lost, last_error=_message(trans, last))
+    out.update(lik=d["lik"], share=d["share"], stats=d["stats"], failed=lost, last_error=(lambda: _message(trans, last)) if lost else "")
     return out

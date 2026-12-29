@@ -11,8 +11,9 @@
  * Used where reflapack.regroup() allows another order of the same sums: the iterations, their starts, tolerances and limits are those of
  * the Python code, which stays as definition and fall-back; the last digits are not. */
 #include <math.h>
-#ifdef __SSE2__
-#include <emmintrin.h>
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
+#include <immintrin.h>
+#define BITS_AVX2 1
 #endif
 #include <stdint.h>
 #include <stdlib.h>
@@ -214,26 +215,65 @@ static double lowest(int n, const double *x) { double m = 1e300; for (int i = 0;
 CLONES
 static int has_nan(int n, const double *x) { int k = 0; for (int i = 0; i < n; i++) k |= x[i] != x[i]; return k; }
 
+/* bits of x < c into b; returns whether some |x| is at most tie or x is not a number (tie < 0: not looked at but for that) */
+static int below_1(int n, const double *x, double c, double tie, uint64_t *b)
+{
+    int near = 0;
+    for (int i = 0; i < n; i += 64) {
+        uint64_t w = 0;
+        for (int j = 0; j < 64 && i + j < n; j++) { w |= (uint64_t)(x[i + j] < c) << j; near |= !(fabs(x[i + j]) > tie); }
+        b[i >> 6] = w;
+    }
+    return near;
+}
+#ifdef BITS_AVX2
+__attribute__((target("avx2")))
+static int below_4(int n, const double *x, double c, double tie, uint64_t *b)
+{
+    const __m256d C = _mm256_set1_pd(c), E = _mm256_set1_pd(tie), S = _mm256_set1_pd(-0.0);
+    __m256d near = _mm256_setzero_pd();
+    int i = 0, rest = 0;
+    uint64_t w = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m256d a = _mm256_loadu_pd(x + i);
+        w |= (uint64_t)(unsigned)_mm256_movemask_pd(_mm256_cmp_pd(a, C, _CMP_LT_OQ)) << (i & 63);
+        near = _mm256_or_pd(near, _mm256_cmp_pd(_mm256_andnot_pd(S, a), E, _CMP_NGT_UQ));
+        if ((i & 63) == 60) { b[i >> 6] = w; w = 0; }
+    }
+    for (; i < n; i++) { w |= (uint64_t)(x[i] < c) << (i & 63); rest |= !(fabs(x[i]) > tie); }
+    if (n & 63) b[(n - 1) >> 6] = w;
+    return _mm256_movemask_pd(near) != 0 || rest;
+}
+static int have_avx2 = -1;
+#endif
+static int below(int n, const double *x, double c, double tie, uint64_t *b)
+{
+#ifdef BITS_AVX2
+    if (have_avx2 < 0) have_avx2 = __builtin_cpu_supports("avx2") != 0;
+    if (have_avx2) return below_4(n, x, c, tie, b);
+#endif
+    return below_1(n, x, c, tie, b);
+}
+
 /* obc.solve_active_set for one column: 1 if solved, w (ns) the wedges; *f_ the factor of the final set (NULL: no wedges) */
-CLONES
 static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_t **f_)
 {
     const double tol = 1e-8;
-    const int nr = o->nr, ns = o->ns;
-    const double sc = (1.0 > absmax(nr, q) ? 1.0 : absmax(nr, q)) * tol;
+    const int nr = o->nr, ns = o->ns, nk = (ns + 63) >> 6;
+    const double am = absmax(nr, q), sc = (1.0 > am ? 1.0 : am) * tol;
     *f_ = NULL;
-    for (int i = 0; i < ns; i++) w[i] = 0.0;
+    memset(w, 0, sizeof(double) * (size_t)ns);
     if (has_nan(nr, q)) return 0;
     if (lowest(nr, q) >= -sc) return 1;
     key_t_ seen[SEEN], K = {{0}};
     int ix[64 * WORDS], n;
     double b[64 * WORDS], x[64 * WORDS], *g = o->w3;
-    for (int i = 0; i < ns; i++) if (q[i] < -tol) K.w[i >> 6] |= 1ull << (i & 63);
+    below(ns, q, -tol, -1.0, K.w);
     for (int it = 0; it < maxit; it++) {
         for (int h = 0; h < it; h++) if (!memcmp(seen + h, &K, sizeof K)) return 0;
         seen[it] = K;
         n = 0;
-        for (int j = 0; j < WORDS; j++) for (uint64_t m = K.w[j]; m; m &= m - 1) ix[n++] = 64 * j + __builtin_ctzll(m);
+        for (int j = 0; j < nk; j++) for (uint64_t m = K.w[j]; m; m &= m - 1) ix[n++] = 64 * j + __builtin_ctzll(m);
         const fac_t *f = NULL;
         if (n) {
             f = factor(o, &K, n, ix);
@@ -243,30 +283,36 @@ static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_
         }
         gap(ns, nr, o->M, n, ix, x, q, g);
         key_t_ D = {{0}}, A = {{0}};
-        int any = 0;
+        uint64_t any = 0;
         for (int i = 0; i < n; i++) if (x[i] < -tol) { D.w[ix[i] >> 6] |= 1ull << (ix[i] & 63); any = 1; }
-        for (int i = 0; i < ns; i++) if (g[i] < -tol && !(K.w[i >> 6] >> (i & 63) & 1)) { A.w[i >> 6] |= 1ull << (i & 63); any = 1; }
-        if (!any) {                                      /* verify_lcp */
+        below(ns, g, -tol, -1.0, A.w);
+        for (int j = 0; j < nk; j++) { A.w[j] &= ~K.w[j]; any |= A.w[j]; }
+        if (!any) {                                      /* verify_lcp; what the two tests above have shown is not looked at again (tol <= sc) */
             int ok = 1;
-            for (int i = 0; i < n; i++) { ok &= x[i] >= -sc; w[ix[i]] = x[i]; }
-            for (int i = 0; i < ns; i++) { const double a = fabs(w[i]), e = fabs(g[i]); ok &= g[i] >= -sc && (a < e ? a : e) <= sc; }
+            for (int i = 0; i < n; i++) {
+                const double a = fabs(x[i]), c = g[ix[i]], e = fabs(c);
+                w[ix[i]] = x[i];
+                ok &= x[i] >= -sc && c >= -sc && (a < e ? a : e) <= sc;
+            }
+            ok &= !has_nan(ns, g);
             if (ok && nr > ns) {
                 gap(nr - ns, nr, o->M + ns, n, ix, x, q + ns, g);
                 ok = lowest(nr - ns, g) >= -sc;
             }
             for (int i = 0; i < n && ok; i++) ok = !isnan(x[i]);
-            if (!ok) for (int i = 0; i < ns; i++) w[i] = 0.0;
+            if (!ok) memset(w, 0, sizeof(double) * (size_t)ns);
             *f_ = ok ? f : NULL;
             return ok;
         }
-        for (int j = 0; j < WORDS; j++) K.w[j] = (K.w[j] & ~D.w[j]) | A.w[j];
+        for (int j = 0; j < nk; j++) K.w[j] = (K.w[j] & ~D.w[j]) | A.w[j];
     }
     return 0;
 }
 
 /* HigherOrderRegime._guess_verify_many for one point and one or more constraints (at most 8): q = (pa (nb T), condition variables (N k)).
  * jb: the constraint of every block.  z: NULL, or the inputs of the wedge equations are not in q yet and are computed there when a guess needs them */
-typedef struct { const double *G, *c, *x; int m; key_t_ have; } lazy_t;      /* row i: c[i] + G(i, :) x, G by rows (m columns) */
+/* row i: c[i] + G(i, :) x, G by rows (nz columns): the first m of them, and all in the current period's rows (multiples of T) */
+typedef struct { const double *G, *c, *x; int m, nz, T; key_t_ have; } lazy_t;
 
 CLONES
 static double dotp(int n, const double *a, const double *b)
@@ -284,96 +330,65 @@ static void need(lazy_t *z, double *q, int n, const int *ix)
         const int i = ix[j];
         if (z->have.w[i >> 6] >> (i & 63) & 1) continue;
         z->have.w[i >> 6] |= 1ull << (i & 63);
-        q[i] = z->c[i] + dotp(z->m, z->G + (size_t)i * (size_t)z->m, z->x);
+        q[i] = z->c[i] + dotp(i % z->T ? z->m : z->nz, z->G + (size_t)i * (size_t)z->nz, z->x);
     }
 }
 
-/* bits of x < 0 (sign: of -x < 0), and whether some |x| is at most tie (or x is not a number) */
-CLONES
-static int near_tie(int n, const double *x, double tie, double *low, double *high)
-{
-    double a = 1e300, m = -1e300, l = 1e300;
-    for (int i = 0; i < n; i++) { const double u = x[i], v = fabs(u); a = v < a ? v : a; m = u > m ? u : m; l = u < l ? u : l; }
-    *low = l; *high = m;
-    return !(a > tie) || has_nan(n, x);
-}
-static void negative(int n, const double *x, double sign, uint64_t *b)
-{
-    for (int i = 0; i < n; i += 64) {
-        const int m = n - i < 64 ? n - i : 64;
-        uint64_t w = 0;
-        int j = 0;
-#ifdef __SSE2__
-        const __m128d z = _mm_setzero_pd();
-        if (sign > 0) for (; j + 2 <= m; j += 2) w |= (uint64_t)_mm_movemask_pd(_mm_cmplt_pd(_mm_loadu_pd(x + i + j), z)) << j;
-        else for (; j + 2 <= m; j += 2) w |= (uint64_t)_mm_movemask_pd(_mm_cmpgt_pd(_mm_loadu_pd(x + i + j), z)) << j;
-#endif
-        for (; j < m; j++) w |= (uint64_t)(sign > 0 ? x[i + j] < 0.0 : x[i + j] > 0.0) << j;
-        b[i >> 6] = w;
-    }
-}
-
-/* regime_solve for affine conditions, a guess held as bits: d (nf N) the functions of the path without wedges.  -2: a value too close to a tie */
+/* regime_solve for affine conditions, a guess held as bits: d (nf N) the functions of the path without wedges.  The wedges of the solution are
+ * those of f_'s set, in x (in w as well unless w is NULL).  -2: a value too close to a tie */
 enum { PW = 8 };
-typedef struct { uint64_t w[3][PW]; } bits_t;
-static int regime_fast(lcp_t *o, const int *jb, const double *d, double *q, lazy_t *lz, int maxit, double *w, const fac_t **f_)
+static int regime_fast(lcp_t *o, const int *jb, const double *d, double *q, lazy_t *lz, int maxit, double *w, double *x, const fac_t **f_)
 {
-    const int T = o->T, N = o->N, nb = o->nb, nc = o->nc, nf = o->nf, ns = o->ns, W = (N + 63) >> 6;
-    bits_t seen[64], Z;
-    double x[64 * WORDS], b[64 * WORDS];
+    const int T = o->T, N = o->N, nb = o->nb, nc = o->nc, nf = o->nf, W = (N + 63) >> 6;
+    const uint64_t last = N & 63 ? (1ull << (N & 63)) - 1 : ~0ull;
+    const size_t size = sizeof(uint64_t) * (size_t)(nc * W);
+    uint64_t seen[64][3 * PW], Z[3 * PW] = {0}, S[3 * 2 * PW];
+    double b[64 * WORDS];
     int ix[64 * WORDS];
     *f_ = NULL;
-    memset(w, 0, sizeof(double) * (size_t)ns);
-    memset(&Z, 0, sizeof Z);
+    if (w) memset(w, 0, sizeof(double) * (size_t)o->ns);
     for (int it = 0; it < maxit; it++) {
-        key_t_ K = {{0}};
         int n = 0;
         const fac_t *f = NULL;
         const double *g = d;
         if (it) {
-            for (int j = 0; j < nc; j++) for (int l = T >> 6; l < W; l++) if (l == T >> 6 ? Z.w[j][l] >> (T & 63) : Z.w[j][l]) return -1;
-            for (int j = 0; j < nb; j++) for (int l = 0; l < W; l++) for (uint64_t m = Z.w[jb[j]][l]; m; m &= m - 1) {
+            key_t_ K = {{0}};
+            for (int j = 0; j < nc; j++) for (int l = T >> 6; l < W; l++) if (l == T >> 6 ? Z[j * W + l] >> (T & 63) : Z[j * W + l]) return -1;
+            for (int j = 0; j < nb; j++) for (int l = 0; l < W; l++) for (uint64_t m = Z[jb[j] * W + l]; m; m &= m - 1) {
                 const int i = j * T + 64 * l + __builtin_ctzll(m);
                 ix[n++] = i; K.w[i >> 6] |= 1ull << (i & 63);
             }
-        }
-        if (n) {
-            const double *c[64 * WORDS];
-            f = factor(o, &K, n, ix);
-            if (!f->kind) return 0;
-            if (lz) need(lz, q, n, ix);
-            for (int i = 0; i < n; i++) b[i] = q[ix[i]];
-            apply(o, f, 1, b, x);
-            for (int j = 0; j < n; j++) c[j] = o->MD + (size_t)ix[j] * (size_t)(nf * N);
-            combine(nf * N, n, c, x, d, o->d);
-            g = o->d;
-        }
-        double lo[6], hi[6];
-        uint64_t any = 0;
-        bits_t Y = Z;
-        for (int v = 0; v < nf; v++) if (near_tie(N, g + v * N, o->tie[v], lo + v, hi + v)) return -2;
-        for (int j = 0; j < nc; j++) {
-            uint64_t B[PW] = {0}, R[PW] = {0};
-            const int u = o->fb[j], v = o->fr[j];
-            if (o->sb[j] > 0 ? lo[u] < 0 : hi[u] > 0) negative(N, g + u * N, o->sb[j], B);
-            if (it) {
-                if (v < 0) for (int l = 0; l < W; l++) R[l] = ~B[l];
-                else negative(N, g + v * N, o->sr[j], R);
+            if (n) {
+                const double *c[64 * WORDS];
+                f = factor(o, &K, n, ix);
+                if (!f->kind) return 0;
+                if (lz) need(lz, q, n, ix);
+                for (int i = 0; i < n; i++) b[i] = q[ix[i]];
+                apply(o, f, 1, b, x);
+                for (int j = 0; j < n; j++) c[j] = o->MD + (size_t)ix[j] * (size_t)(nf * N);
+                combine(nf * N, n, c, x, d, o->d);
+                g = o->d;
             }
-            for (int l = 0; l < W; l++) {
-                const uint64_t in = B[l] & ~Z.w[j][l], out = R[l] & Z.w[j][l];
-                any |= in | out;
-                Y.w[j][l] = (Z.w[j][l] & ~out) | in;
-            }
+        }
+        for (int v = 0; v < nf; v++) if (below(N, g + v * N, 0.0, o->tie[v], S + v * W)) return -2;
+        uint64_t any = 0, Y[3 * PW];
+        for (int j = 0; j < nc; j++) for (int l = 0; l < W; l++) {
+            const uint64_t all = l == W - 1 ? last : ~0ull, u = S[o->fb[j] * W + l], z = Z[j * W + l];
+            const uint64_t B = o->sb[j] > 0 ? u : ~u & all;
+            uint64_t R = ~B;
+            if (o->fr[j] >= 0) { const uint64_t v = S[o->fr[j] * W + l]; R = o->sr[j] > 0 ? v : ~v & all; }
+            const uint64_t in = B & ~z, out = R & z;
+            any |= in | out;
+            Y[j * W + l] = (z & ~out) | in;
         }
         if (!any) {
-            for (int i = 0; i < n; i++) w[ix[i]] = x[i];
+            if (w) for (int i = 0; i < n; i++) w[ix[i]] = x[i];
             *f_ = f;
             return 1;
         }
-        for (int h = 0; h < it; h++) if (!memcmp(seen + h, &Z, sizeof Z)) return 0;
-        seen[it] = Z;
-        Z = Y;
+        for (int h = 0; h < it; h++) if (!memcmp(seen[h], Z, size)) return 0;
+        memcpy(seen[it], Z, size);
+        memcpy(Z, Y, size);
     }
     return 0;
 }
@@ -432,7 +447,8 @@ static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, dou
             for (int v = 0; v < k; v++) a += o->cf[f * k + v] * q[o->ns + t * k + v];
             d[f * N + t] = a;
         }
-        const int r = regime_fast(o, jb, d, (double *)q, NULL, maxit, w, f_);
+        double x[64 * WORDS];
+        const int r = regime_fast(o, jb, d, (double *)q, NULL, maxit, w, x, f_);
         if (r != -2) return r;
     }
     return regime_solve_(o, jb, (double *)q, NULL, maxit, w, f_);
@@ -1257,23 +1273,24 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
     memset(h->failed, 0, nn);
     double *sh = h->share + (size_t)t * (size_t)h->nc;
     for (int c = 0; c < h->nc; c++) sh[c] = 0.0;
-    double *w = k->D, *dv = w + nw;
+    double *w = k->D, *dv = w + nw, xs[64 * WORDS];
     if (h->dim) memset(k->W, 0, sizeof(double) * nn * (size_t)nw);
     for (int i = 0; i < N; i++) {
         double *q = k->Q + (size_t)i * (size_t)nr;
         const double *x = k->Zq + (size_t)i * (size_t)nz;
         const fac_t *f;
-        int ok;
+        int ok, have = 0;                                /* have: the wedges are in xs already */
+        lazy_t z = {h->G, h->q0, x, m1, nz, l->T, {{0}}};
         if (nd) {
-            lazy_t z = {h->G, h->q0, x, nz, {{0}}};
             for (int j = 0; j < nd; j++) q[j] += h->q0f[j];
-            ok = regime_fast(l, h->jb, q, k->q, &z, 60, w, &f);
+            ok = regime_fast(l, h->jb, q, k->q, &z, 60, NULL, xs, &f);
+            have = 1;
             if (ok == -2) {
                 for (int j = lo; j < nr; j++) k->q[j] = h->q0[j] + dotp(m1, h->G + (size_t)j * (size_t)nz, x);
                 ok = regime_solve_(l, h->jb, k->q, &z, 60, w, &f);
+                have = 0;
             }
         } else if (l->regime) {
-            lazy_t z = {h->G, h->q0, x, nz, {{0}}};
             for (int j = lo; j < nr; j++) q[j] += h->q0[j];
             ok = regime_solve_(l, h->jb, q, &z, 60, w, &f);
         } else {
@@ -1283,14 +1300,17 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
         }
         if (ok != 1) { h->failed[i] = ok < 0; h->open[h->nopen++] = i; continue; }       /* (marked: a regime change beyond the horizon) */
         if (!f) continue;
-        const double wm = absmax(nw, w), tol = 1e-9 * (wm > 1.0 ? wm : 1.0);
+        if (!have) for (int j = 0; j < f->n; j++) xs[j] = w[f->ix[j]];
+        const double wm = absmax(f->n, xs), tol = 1e-9 * (wm > 1.0 ? wm : 1.0);
         unsigned on = 0;
-        for (int b = 0; b < h->nb; b++) if (l->regime ? fabs(w[b * h->len]) > tol : w[b * h->len] > tol) on |= 1u << h->jb[b];
+        for (int j = 0; j < f->n; j++) if (f->ix[j] % h->len == 0 && (l->regime ? fabs(xs[j]) > tol : xs[j] > tol)) on |= 1u << h->jb[f->ix[j] / h->len];
         for (int c = 0; c < h->nc; c++) sh[c] += on >> c & 1;
+        const double *c[64 * WORDS];
+        for (int j = 0; j < f->n; j++) c[j] = h->V0t + (size_t)f->ix[j] * (size_t)nt;
         for (int j = 0; j < nt; j++) dv[j] = 0.0;
-        for (int j = 0; j < f->n; j++) { const double a = w[f->ix[j]], *v = h->V0t + (size_t)f->ix[j] * (size_t)nt; for (int c = 0; c < nt; c++) dv[c] += v[c] * a; }
-        for (int j = 0; j < nt; j++) k->tp[(size_t)j * nn + (size_t)i] += dv[j];
-        if (h->dim) memcpy(k->W + (size_t)i * (size_t)nw, w, sizeof(double) * (size_t)nw);
+        combine(nt, f->n, c, xs, dv, dv + nt);
+        for (int j = 0; j < nt; j++) k->tp[(size_t)j * nn + (size_t)i] += dv[nt + j];
+        if (h->dim) for (int j = 0; j < f->n; j++) k->W[(size_t)i * (size_t)nw + (size_t)f->ix[j]] = xs[j];
     }
 }
 
@@ -1439,7 +1459,7 @@ int pydyn_enkf_run(lcp_t *l, enkf_t *h)
         k->R = (double *)xmalloc(sizeof(double) * (size_t)(2 * m + h->npc) * nn);
         k->ZL = (double *)xmalloc(sizeof(double) * (size_t)p * nn);
         k->C = (double *)xmalloc(sizeof(double) * 2 * rows * (size_t)p);
-        k->D = (double *)xmalloc(sizeof(double) * (size_t)(h->nws + h->nt));
+        k->D = (double *)xmalloc(sizeof(double) * (size_t)(h->nws + 2 * h->nt));
         k->z = (double *)xmalloc(sizeof(double) * (size_t)nx * nn);
         k->q = (double *)xmalloc(sizeof(double) * (size_t)l->nr);
         h->work = k;
