@@ -20,13 +20,28 @@ import numpy as np
 
 from . import nonlinear_filters as nlf
 from . import nonlinear_options as nlo
-from .nonlinear_filters_corrected import _first_stage_scale, student_log_density
+from .nonlinear_filters_corrected import _first_stage_scale, semidefinite_root, student_log_density
 from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
+class _Kept(dict):
+    """A dictionary that works out what it does not have."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __missing__(self, k):
+        self[k] = v = self.f(k)
+        return v
+
+
 #: default_option_values.m (posterior_sampler_options.online)
 DEFAULTS = dict(particles=5000, liu_west_delta=0.99, liu_west_max_resampling_tries=5000, second_resampling=False)
+
+
+_LGAMMA = _Kept(lambda p: math.lgamma((3 + p) / 2) - math.lgamma(1.5))
+_LOG3PI = math.log(3 * math.pi)
 
 
 class OnlineError(Exception):
@@ -106,6 +121,76 @@ class _Solver:
         self.mf1 = np.searchsorted(self.k2, obs_dr)
         self.order_var = order_var
         self.last_error = ""
+        #: the default mode at order 1: the solver of the estimation (kept steady states, one compiled call) and only the rows that are read
+        self.quick = order == 1 and not _rl.exact() and _rl.regroup()
+        self.states, self.obs = order_var[state_dr], est._obs_decl
+        self._H = self._Q = None
+
+    def linear(self, theta, t):
+        """At order 1: ``(ys, params, G, H, Q, V)``, the rules in declaration order, the covariance matrices of the shocks in period ``t`` and of the
+        measurement errors; or None.  The same tests in the same order as :meth:`__call__`."""
+        from .estimation import _Rejected
+        from .perturbation import BlanchardKahnError
+        from .steady import SteadyStateError
+        est = self.est
+        if (theta < self.lb).any() or (theta > self.ub).any():
+            self.last_error = "a parameter is outside its bounds"
+            return None
+        try:
+            Q, V = est.covariances(theta)
+            if not self._definite(Q, V):
+                return None
+            ys, G, H, params = est._solve_kept(theta)
+        except (_Rejected, SteadyStateError, BlanchardKahnError) as exc:
+            self.last_error = str(exc)
+            return None
+        return ys, params, G, H, Q if t is None or self.shocks is None else nlo.shock_covariance(Q, self.shocks, t), V
+
+    def _definite(self, Q, H):
+        est = self.est
+        if est._groups["cx"] or est._groups["cn"]:                      # check_bounds_and_definiteness_estimation.m
+            for M_ in (Q, H):
+                on = np.flatnonzero(np.diag(M_))
+                if on.size and np.linalg.eigvalsh(M_[np.ix_(on, on)])[0] < 0:
+                    self.last_error = "a covariance matrix is not positive definite"
+                    return False
+        return True
+
+    def solvable(self, theta):
+        return (self.linear(np.asarray(theta, float), None) if self.quick else self(theta)) is not None
+
+    def look_ahead(self, theta, x, y, t):
+        """The first stage at order 1: the log of the Student density (3 degrees of freedom) of the prediction errors, or None."""
+        s = self.linear(theta, t)
+        if s is None:
+            return None
+        ys, params, G, H, Q, V = s
+        o, st = self.obs, self.states
+        e = (y - self.est._trend(params, self.est.nobs)[:, t] if self.trends else y) - (ys[o] + G[o].take(st, axis=1) @ (x - ys[st]))
+        Hs = H[o]
+        S = Hs @ Q @ Hs.T + V
+        try:
+            L = np.linalg.cholesky(0.5 * (S + S.T))
+        except np.linalg.LinAlgError as exc:
+            from scipy.linalg import LinAlgError
+            raise LinAlgError(str(exc)) from None
+        u = np.linalg.solve(L, e)
+        p = len(e)
+        return _LGAMMA[p] - 0.5 * p * _LOG3PI - float(np.log(L.diagonal()).sum()) - 0.5 * (3.0 + p) * math.log1p(float(u @ u) / 3.0)
+
+    def forward(self, s, x, z, y, t):
+        """The second stage at order 1 from :meth:`linear`'s ``s``: the states after the period and ``-0.5 * (log det + quadratic form)`` of the
+        measurement errors."""
+        ys, params, G, H, Q, V = s
+        o, st = self.obs, self.states
+        if self._Q is None or not np.array_equal(self._Q[0], Q):
+            self._Q = Q, _chol_lower(Q, "the shock covariance") if self.shocks is None else nlf._period_root(np.atleast_2d(Q))
+        if self._H is None or not np.array_equal(self._H[0], V):
+            det = nlf._octave_det(np.atleast_2d(V))
+            self._H = V, math.log(det) if det > 0 else float(np.log(det))
+        eps, dx = self._Q[1] @ z, x - ys[st]
+        e = (y - self.est._trend(params, self.est.nobs)[:, t] if self.trends else y) - (ys[o] + G[o].take(st, axis=1) @ dx + H[o] @ eps)
+        return ys[st] + G[st].take(st, axis=1) @ dx + H[st] @ eps, self._H[1], float(e @ np.linalg.solve(V, e))
 
     def __call__(self, theta, t=None):
         """``t``: the period, whose shock variances and trend are used (heteroskedastic_filter, observation_trends)."""
@@ -120,12 +205,8 @@ class _Solver:
             return None
         try:
             Q, H = est.covariances(theta)
-            if est._groups["cx"] or est._groups["cn"]:                      # check_bounds_and_definiteness_estimation.m
-                for M_ in (Q, H):
-                    on = np.flatnonzero(np.diag(M_))
-                    if on.size and np.linalg.eigvalsh(M_[np.ix_(on, on)])[0] < 0:
-                        self.last_error = "a covariance matrix is not positive definite"
-                        return None
+            if not self._definite(Q, H):
+                return None
             ys, params = steady_state(m, est.model_params(theta))
             params = np.array(params, float)
             Qt = Q if t is None or self.shocks is None else nlo.shock_covariance(Q, self.shocks, t)
@@ -311,7 +392,13 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     nobs = len(solve.mf1)
     q = rf.Q.shape[0]
 
-    S = _chol_lower(solve.initial_variance(rf, theta0, r, initialization), "the variance of the initial states")
+    S = solve.initial_variance(rf, theta0, r, initialization)
+    try:
+        S = _chol_lower(S, "the variance of the initial states")
+    except OnlineError:                       # states that obey exact relations: a singular matrix, whose last digits decide whether chol stops
+        S = None if rep or exact else semidefinite_root(S)
+        if S is None:
+            raise
     X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + rf.state_variables_steady_state[:, None]
     X_ = X.copy() if pruning and order == 2 else None
 
@@ -322,7 +409,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     for i in range(N):
         while True:
             cand = prior_draw(est.prior, lb, ub, r, gen)
-            if solve(cand) is not None:
+            if solve.solvable(cand):
                 xparam[:, i] = cand
                 break
 
@@ -353,7 +440,13 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
         fore = ((1 - a) * m_bar)[:, None] + a * xparam
         squared = dynare_bug("online-student-weights", rep, model)
         tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
+        quick = solve.quick and not squared
         for i in range(N):
+            if quick:
+                d = solve.look_ahead(fore[:, i], X[:, i], Y[t], t)
+                if d is not None and weights[i] > 0:
+                    tau[i] = math.log(weights[i]) + d
+                continue
             rf = solve(fore[:, i], t)
             if rf is None:
                 continue
@@ -387,6 +480,15 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                 z = np.asarray(r.randn(npar), float)
                 cand = xparam[:, i] + _mt(chol_sigma, z.reshape(-1, 1)).ravel()
                 if np.all(cand >= lb) and np.all(cand <= ub):
+                    if solve.quick:
+                        s1 = solve.linear(cand, t)
+                        if s1 is not None:
+                            ok = True
+                            xparam[:, i] = cand
+                            X[:, i], logdet, quad = solve.forward(s1, X[:, i], np.asarray(r.randn(q), float), Y[t], t)
+                            ex = -0.5 * (const_lik + logdet + quad)
+                            wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
+                        continue
                     rf = solve(cand, t)
                     if rf is not None:
                         ok = True
