@@ -122,6 +122,8 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 Reproduced by default, without a switch, because they are intended or the owner has not decided (`AGENT_REPORT.md`, "needs the owner's decision"):
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
+- `conditional_likelihood.order` other than 1 gives the ordinary likelihood, as in Dynare, with a warning (decided, 29 December:
+  it stays so).
 - `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
   `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
 - Corrected, `replicate_dynare_bugs=True` as Dynare ([list](DYNARE_BUGS.md#dynare-bug-dseries-backcast-first-variable)):
