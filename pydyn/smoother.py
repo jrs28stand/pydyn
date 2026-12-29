@@ -1842,7 +1842,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     )
     if opts["smoother_redux"]:
         _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
-                     dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero))
+                     dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero),
+                     Yd, di_list)
     return res
 
 
@@ -2094,7 +2095,7 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     return out
 
 
-def _apply_redux(model, res, sol, mf, opts, out, het=None):
+def _apply_redux(model, res, sol, mf, opts, out, het, Yd, di_list):
     """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
     restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
     ("static") variables from it.  The restricted block is the same as in the smoother over all variables (the static variables
@@ -2178,6 +2179,9 @@ def _apply_redux(model, res, sol, mf, opts, out, het=None):
             res.FilteredVariablesKStepAheadVariances = kv
     if het_bug:
         _redux_first_period_shocks(res, ov[iv], ov[static[~ilagged]], lag, C[~ilagged], Tstar[ilagged], het, mf, multivariate)
+    after = [t for t in range(res.diffuse_periods + 1, len(di_list)) if len(di_list[t]) and not len(di_list[t - 1])]
+    if lag.size and multivariate and after and dynare_bug("redux-updated-after-missing-period", replicate, model):
+        _redux_updated_after_missing(res, after, ov[iv], lag, T, Tstar[ilagged], out, mf, Yd, di_list)
     if res.diffuse_periods and het is None:
         _redux_after_diffuse(res, ov[iv], nonlag=ov[static[~ilagged]], lag=lag, C=C[~ilagged], R=Hd[iv], Rstar=Hd[static[~ilagged]])
 
@@ -2213,6 +2217,25 @@ def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
             for t in range(k, T + k):
                 rebuild(kv[j, :, :, t])
         res.FilteredVariablesKStepAheadVariances = kv
+
+
+def _redux_updated_after_missing(res, periods, rest, lag, T, Tlag, out, mf, Yd, di_list):
+    """missing_DiffuseKalmanSmootherH1_Z.m, ``smoother_redux`` (Dynare bug redux-updated-after-missing-period): in the period ``t`` after
+    one without observations the state of ``t-1`` given the data up to ``t`` is ``a + P L(t)' g`` where it should be ``a + P T' g``
+    (``g = Z' F(t)^-1 v(t)``, ``L = T - T P Z' F^-1 Z``); the updated values of the variables ``Tlag a(t-1) + ...`` take it over."""
+    new = res.updated.copy()
+    mf = np.asarray(mf, int)
+    Z = (mf[:, None] == rest[None, :]).astype(float)
+    for t in periods:
+        di = np.asarray(di_list[t], int)
+        P, P1 = (out["P"][k][np.ix_(rest, rest)] for k in (t, t - 1))
+        v = Yd[di, t] - out["aK"][0, mf[di], t]
+        iF = np.linalg.inv(Z[di] @ P @ Z[di].T + res.me_cov[np.ix_(di, di)])
+        g = Z[di].T @ iF @ v
+        new[t, lag] -= Tlag @ P1 @ Z[di].T @ iF @ Z[di] @ P @ T.T @ g
+    for i in lag:
+        res.UpdatedVariables[res.endo_names[i]] = res.UpdatedVariables[res.endo_names[i]] + (new[:, i] - res.updated[:, i])
+    res.updated = new
 
 
 def _redux_first_period_shocks(res, rest, nonlag, lag, C, Tlag, het, mf, multivariate):

@@ -104,8 +104,8 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
 - **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
   `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`,
-  `smoother-redux-zero-variances`, `redux-heteroskedastic`.
-- **Estimation**: `init-state-draw-no-proposal-density`, `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
+  `smoother-redux-zero-variances`, `redux-heteroskedastic`, `redux-updated-after-missing-period`.
+- **Estimation**: `init-state-draw-no-proposal-density`, `slice-initial-states-fixed-values`, `slice-loglinear-initial-states-in-levels`, `hssmc-final-resampling-log-posterior`, `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
 - **Method of moments**: `mom-analytic-se-steady-state-parameters` and the others in `docs/METHOD_OF_MOMENTS.md`, "Differences from Dynare".
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.

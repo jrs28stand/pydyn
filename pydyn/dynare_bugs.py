@@ -261,6 +261,17 @@ _LIST = [
     _b("redux-heteroskedastic",
        "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
        "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("redux-updated-after-missing-period",
+       "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
+       "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),
+    _b("slice-loglinear-initial-states-in-levels",
+       "loglinear with draw_init_state_with_rotated_slice: slice_sampler.m moves the levels of the initial states along the eigenvectors of "
+       "the covariance of their logs, although their density is one of the logs: their posterior means are off by about one variance, and "
+       "states tied by exact relations leave them"),
+    _b("slice-initial-states-fixed-values",
+       "slice_sampler.m and rotated_slice_sampler.m keep the values of the estimated initial states while a parameter moves: when the states "
+       "obey exact relations, points are evaluated where the states contradict them, or after a projection whose change of variables is not "
+       "accounted for, and the posterior of the parameters is off"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
@@ -617,6 +628,9 @@ _LIST = [
        "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
        "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
        "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("hssmc-final-resampling-log-posterior",
+       "hssmc.m resamples the particles after the last stage when that stage did not, but not their log posteriors and likelihoods, which "
+       "then belong to other particles: the posterior mode and the log posteriors of subdraws are wrong"),
     _b("smc-estimated-params-bounds",
        "hssmc, dsmh and dime truncate the posterior at the estimated_params bounds, although the manual says these bounds only act "
        "during mode-finding: dynare_estimation_1.m resets them to the prior support only if the sampler is not one of these"),
