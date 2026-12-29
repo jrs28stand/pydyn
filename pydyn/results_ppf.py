@@ -70,7 +70,8 @@ class PriorPosteriorFunctionMixin:
         if kind == "posterior":
             mc, est = self._ppf_chains()
             from . import mh_files
-            if est.options["posterior_sampling_method"] != "dime_mcmc":
+            # CutSample.m reads Metropolis-Hastings files: after hssmc and dsmh Dynare stops (hssmc-posterior-function-stops)
+            if est.options["posterior_sampling_method"] != "dime_mcmc" and not hasattr(mc, "log_marginal_density"):
                 mh_files.cut_sample(self, est, float(self.opt("mh_drop", 0.5)))
             B, too_many = self._ppf_subdraws(mc, n_draws)
             if too_many:
@@ -136,10 +137,10 @@ class PriorPosteriorFunctionMixin:
             except mh_files.MHError as exc:
                 raise R.ResultsError(f"posterior_function: no Metropolis-Hastings chains: {exc}") from None
             mc.final_rng = self.rng
-        if hasattr(mc, "log_marginal_density") or getattr(mc, "online", None) is not None:
+        if getattr(mc, "online", None) is not None:
             # execute_prior_posterior_function.m runs CutSample for every sampler but dime_mcmc: there are no mh files
             raise R.ResultsError("posterior_function: Dynare 7.2 stops here: CutSample.m reads the Metropolis-Hastings files, "
-                                 "which the SMC and online samplers do not write",
+                                 "which the online sampler does not write",
                                  matlab_message="Estimation::load_mh_file: I cannot find any mh-history file in "
                                                 f"{self.name}/metropolis!")
         if getattr(mc, "final_rng", None) is None:
@@ -150,6 +151,8 @@ class PriorPosteriorFunctionMixin:
     def _ppf_subdraws(self, mc, n_draws):
         """set_number_of_subdraws.m with options_.sub_draws = n_draws: ``(sub_draws, error_flag)``."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
+        if hasattr(mc, "log_marginal_density"):     # SMC: all the particles, drawn with replacement
+            return n_draws, False
         per_chain = total - int(np.floor(float(self.opt("mh_drop", 0.5)) * total))
         return n_draws, n_draws > per_chain * nb * nb
 

@@ -197,13 +197,22 @@ SETUP_COPIED = {
 
 
 
-def setup_copied(model):
-    """``SETUP_COPIED``, and the particle filter's options where the corrected behaviour is in force (``ppf_setup_not_copied``)."""
-    from .occbin_ppf import DEFAULTS as _P, as_dynare_model
-    if as_dynare_model("ppf_setup_not_copied", model):
-        return SETUP_COPIED
-    return SETUP_COPIED | {"filter.particle." + k for k in _P} | {"filter.init_periods_using_particles"} | {
+#: the options of the particle filter and of the posterior importance sampling, which Dynare's occbin.setup does not copy
+def _particle_keys() -> set:
+    from .occbin_ppf import DEFAULTS as _P
+    return {"filter.particle." + k for k in _P} | {"filter.init_periods_using_particles"} | {
         "posterior_importance_sampling." + k for k in ("status", "filter", "orig_dname", "orig_fname", "orig_filter", "sub_draws")}
+
+
+def setup_copied(model, given=()):
+    """The options that ``occbin.setup`` copies: ``SETUP_COPIED``, and the particle filter's options unless Dynare's bug
+    ``ppf-setup-not-copied`` is reproduced.  ``given`` (dotted name: value): the options of a statement that is being run; with a
+    particle filter option that differs from its default among them the run is told about the bug."""
+    keys = _particle_keys()
+    replicate = bool(getattr(model, "_replicate_dynare_bugs", False))
+    if any(k in keys and (k not in DEFAULTS or not np.array_equal(np.ravel(v), np.ravel(DEFAULTS[k]))) for k, v in dict(given).items()):
+        replicate = dynare_bug("ppf-setup-not-copied", replicate, model)
+    return SETUP_COPIED if replicate else SETUP_COPIED | keys
 
 
 #: names of the manual (occbin_setup) -> keys used here
@@ -236,9 +245,7 @@ def _key(name: str) -> str:
 
 def _known_keys(model) -> set:
     """The keys an ``occbin=`` dictionary may hold."""
-    from .occbin_ppf import DEFAULTS as _P
-    return set(DEFAULTS) | setup_copied(model) | {"filter.particle." + k for k in _P} | {"filter.init_periods_using_particles"} \
-        | {"posterior_importance_sampling." + k for k in ("status", "filter", "orig_dname", "orig_fname", "orig_filter", "sub_draws")}
+    return set(DEFAULTS) | SETUP_COPIED | _particle_keys()
 
 
 def _override_key(model, name, what) -> str:
@@ -296,10 +303,10 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     dropped = set()
     lines = matlab_lines(model) if statements is None else []
     stmts = getattr(model, "statements", []) if statements is None else statements   # ``statements``: those run so far
-    copied = setup_copied(model)
     for i, st in enumerate(stmts):
         if st.get("statementName") != "occbin_setup":
             continue
+        copied = setup_copied(model, st.get("options", {}))
         while lines and lines[0][0] < i:                      # written before this statement
             o.update(lines.pop(0)[1])
         for k, v in st.get("options", {}).items():

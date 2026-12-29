@@ -108,16 +108,13 @@ Numerical standard errors are only as good as their step: the AFVRR files set `s
 standard error of `RRA` in `AFVRR_MFB` is then 231 in Octave and between 27 and 411 in the default mode, depending on the processor; the true value is
 447.1, which both give with the default step 1e-5. Leave `se_tolx` at its default.
 
-`options_.mom_standard_errors_method` (pydyn's own, before the statement; GMM and SMM in the default mode, off by default):
+In the default mode pydyn checks this. `options_.mom_standard_errors_method`, set before the statement (pydyn's own; GMM and SMM; Octave mode ignores it), is
 
-- `'check'` keeps Dynare's numbers and warns when `se_tolx` is so small that rounding error moves a standard error by more than 5 per cent (8 more evaluations
-  of the moments). It does not see a step that is too large.
-- `'adaptive'` computes them with steps relative to each parameter, chosen from the numbers (8 evaluations per parameter), and without forming `D'WD`.
+- `'check'` (the default): Dynare's numbers, and a warning with names and sizes when rounding error moves a standard error by more than 5 per cent. It costs 8
+  evaluations of the moments and changes nothing else. It does not see a step that is too large.
+- `'off'`: no check.
+- `'adaptive'`: steps relative to each parameter, chosen from the numbers (8 evaluations per parameter), without forming `D'WD`.
   `se_tolx` and `analytic_standard_errors` are then not used. It warns when the result still moves with the error of the derivatives.
-
-`analytic_standard_errors` and `analytic_jacobian` treat every parameter that is not estimated as fixed. When the `steady_state_model` block or
-steady-state file sets one of them from the estimated ones (a weight of leisure from a target for hours, say) the derivatives are wrong, without a message, in Dynare 7.2
-and in pydyn: use numerical standard errors there.
 
 The derivatives of the decision rules (`pydyn.perturbation_params_derivs.solution_derivatives`, orders 1 to 3) agree with Dynare's symbolic truth for the
 Brock-Mirman model (`BrockMirman_PertParamsDerivs.mod`) to 1e-14 relative.
@@ -156,6 +153,7 @@ in `docs/DYNARE_BUGS.md`:
 | [`mom-prior-restriction-warning`](DYNARE_BUGS.md#dynare-bug-mom-prior-restriction-warning) | the warning that endogenous prior restrictions are ignored needs both kinds of restriction (&& for //) |
 | [`mom-order-3-stops`](DYNARE_BUGS.md#dynare-bug-mom-order-3-stops) | method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity |
 | [`mom-analytic-standard-errors-stop`](DYNARE_BUGS.md#dynare-bug-mom-analytic-standard-errors-stop) | analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol |
+| [`mom-analytic-se-steady-state-parameters`](DYNARE_BUGS.md#dynare-bug-mom-analytic-se-steady-state-parameters) | analytic_standard_errors and analytic_jacobian hold parameters fixed that the steady state computes from the estimated ones: wrong standard errors without a message |
 | [`mom-irf-file-other-folder`](DYNARE_BUGS.md#dynare-bug-mom-irf-file-other-folder) | IRF matching with an irf_matching_file in another folder stops after the estimation |
 | [`mom-prior-restrictions-file`](DYNARE_BUGS.md#dynare-bug-mom-prior-restrictions-file) | <fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results |
 | [`mom-linear-higher-order-stops`](DYNARE_BUGS.md#dynare-bug-mom-linear-higher-order-stops) | method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM |

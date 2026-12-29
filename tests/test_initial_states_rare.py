@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.io import loadmat, savemat
 
 import pydyn
 
@@ -36,16 +37,35 @@ def test_draws_match_dynare(tmp_path, case):
         np.testing.assert_allclose(float(np.squeeze(value)), float(ref[key]), rtol=1e-8, atol=1e-12, err_msg=key)
 
 
-@pytest.mark.parametrize("options, match", [
-    ("'maximize',1", "mode_compute"),
-    ("'mode_files','modes2.mat','draw_init_state_with_rotated_slice',1,'draw_init_state_from_smoother',0", "with modes"),
-])
-def test_refused(tmp_path, options, match):
+def test_refused(tmp_path):
     text = (DATA / "base.mod").read_text().replace("estimate_initial_states_endogenous_prior);",
                                                    "estimate_initial_states_endogenous_prior,posterior_sampler_options=("
-                                                   + options + "));")
-    with pytest.raises(Exception, match=match):
+                                                   "'maximize',1));")
+    with pytest.raises(Exception, match="mode_compute"):
         run(tmp_path, "e", text)
+
+
+@pytest.mark.parametrize("modes", ["modes2", "modes3", "modes7"])
+def test_rotated_state_draws_with_modes(tmp_path, modes):
+    """slice-modes-rotated-initial-states: Dynare stops (one, two and six lines between modes; two directions of the states);
+    pydyn draws the states along their own directions, and with replicate_dynare_bugs it stops as well."""
+    m = loadmat(DATA / "modes3.mat")
+    x = m["xparams"]
+    extra = [x[:, 0] * (1 + 1e-3 * np.random.default_rng(1 + k).standard_normal(x.shape[0])) for k in range(4)]
+    savemat(tmp_path / "modes7.mat", {**{k: v for k, v in m.items() if not k.startswith("__")},
+                                      "xparams": np.column_stack([x, *extra])})
+    text = (DATA / "mm2.mod").read_text().replace("'mode_files','modes2.mat'",
+                                                  f"'mode_files','{modes}.mat','draw_init_state_with_rotated_slice',1")
+    with pytest.raises(Exception, match="nvx"):
+        run(tmp_path, "rep", text)
+    (tmp_path / "new.mod").write_text(text)
+    (tmp_path / "fsdat_simul.m").unlink()                       # written by the first run's datatomfile
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for exact in (True, False):
+            (tmp_path / "fsdat_simul.m").unlink(missing_ok=True)
+            res = pydyn.dynare(str(tmp_path / "new.mod"), quiet=True, octave_exact=exact)
+            assert np.isfinite(res.oo_["posterior_mean"]["parameters"]["alp"])
 
 
 def test_prior_restrictions_with_estimated_initial_states(tmp_path):

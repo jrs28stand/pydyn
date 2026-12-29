@@ -31,10 +31,12 @@ the `occbin_setup` particle-filter sub-settings.
 ## Done on branch options-2
 
 - **Posterior analyses after `hssmc` / `dsmh`** (`smoother`, `filtered_vars`, `filter_step_ahead`, `forecast`,
-  `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). As in Dynare, the
-  classical smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like (SMC leaves
-  `mh_replic=0`). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
-  below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
+  `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). Dynare's classical
+  smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like; pydyn keeps the posterior results
+  ([`smc-smoother-overwritten`](DYNARE_BUGS.md#dynare-bug-smc-smoother-overwritten)). Also after `dsmh`, where Dynare stops
+  ([`dsmh-no-subsample`](DYNARE_BUGS.md#dynare-bug-dsmh-no-subsample)). `posterior_function` runs after `hssmc` and `dsmh` too
+  ([`hssmc-posterior-function-stops`](DYNARE_BUGS.md#dynare-bug-hssmc-posterior-function-stops)); after `online` it is still refused,
+  because Dynare stops.
 
 - **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
   (`tests/test_smoother_bands.py`). They work with OccBin too
@@ -43,10 +45,10 @@ the `occbin_setup` particle-filter sub-settings.
 - **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
 
 - **`smoother_redux` after a diffuse phase and with correlated measurement errors** works and matches Octave
-  (`tests/test_smoother_redux2.py`). Still refused: with `heteroskedastic_filter`, where Dynare 7.2 is wrong in three
-  places (the updated static variables and their smoothed uncertainty use the first period's shock covariance, their
-  k-step variances are zero; shown against its own smoother without `smoother_redux`), so it is not worth reproducing;
-  with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
+  (`tests/test_smoother_redux2.py`). With `heteroskedastic_filter` it
+  runs too ([`redux-heteroskedastic`](DYNARE_BUGS.md#dynare-bug-redux-heteroskedastic)); only Dynare's own numbers after a diffuse
+  phase (`replicate_dynare_bugs`) are refused. Still refused: with `filter_decomposition`; and a diffuse phase together with
+  correlated measurement errors.
 
 - **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
   (`tests/test_occbin_smoother_opts.py`). `filter_step_ahead`, `filter_covariance` and
@@ -67,7 +69,8 @@ the `occbin_setup` particle-filter sub-settings.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
 - **`kalman_algo=4` with correlated measurement errors** already worked, also with `heteroskedastic_filter` (equal to Octave,
-  `tests/test_more_options.py`); the row was out of date. With `filter_covariance` or `smoothed_state_uncertainty` Dynare stops there.
+  `tests/test_more_options.py`); the row was out of date. With `smoothed_state_uncertainty` Dynare stops
+  there (`smoother-uncertainty-corr-me` in `docs/DYNARE_BUGS.md`); with `filter_covariance` alone it runs.
 
 ## B: the owner decides
 
@@ -88,7 +91,7 @@ The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| Estimated initial states with: the slice sampler's `maximize` at `mode_compute=5`, and `draw_init_state_with_rotated_slice` with modes | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified. Rotated draws with modes: Dynare stops (suspected bug) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
+| Estimated initial states with the slice sampler's `maximize` at `mode_compute=5` | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified (`draw_init_state_with_rotated_slice` with modes now runs: `slice-modes-rotated-initial-states` in `docs/DYNARE_BUGS.md`) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
 | The rest of `dseries` (`ops`, saving as `.m` or `.csv`, `.xls` files, `flip`, `vertcat`, `projection`) | Rare methods and formats | works, except `.xls` | not asked for | left refused |
 
 

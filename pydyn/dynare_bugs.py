@@ -115,9 +115,15 @@ _LIST = [
        "moments_varendo after load_mh_file with mh_replic=0: check_posterior_analysis_data.m compares the dates of the files only, so the "
        "posterior moments are those of the sub-draws an earlier run took, although mh_drop or sub_draws has changed"),
     _b("smoother-uncertainty-corr-me",
-       "smoothed_state_uncertainty with the univariate smoother and correlated measurement errors: DsgeSmoother.m does not cut the "
+       "smoothed_state_uncertainty with the univariate smoother (kalman_algo 2, or 4 in the diffuse case) and correlated "
+       "measurement errors: DsgeSmoother.m does not cut the "
        "measurement errors, added to the state vector, out of state_uncertainty0 and alphahat0, and store_smoother_results.m stops with "
        "a nonconformant-arguments error; pydyn goes on, without a switch", noted=True),
+    _b("slice-modes-rotated-initial-states",
+       "slice sampler with several modes (mode_files) and draw_init_state_with_rotated_slice: slice_sampler.m leaves the modes set "
+       "for the draw of the initial states, so rotated_slice_sampler.m takes the lines between the modes, not the states' "
+       "directions, and Dynare stops (an index out of bound, or else slice-init-state-missing-ys0); pydyn goes on, without a switch",
+       noted=True),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",
@@ -211,6 +217,10 @@ _LIST = [
     _b("occbin-posterior-duration2",
        "pm3.m, posterior bands of the binding regimes with two constraints: duration2 is computed as the start of the second "
        "regime, not its duration"),
+    _b("occbin-posterior-periodic-regimes",
+       "posterior draws whose OccBin smoother cycles: prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the "
+       "bands of the binding regimes (and their figure) take the last regimes tried, not those the draw's smoothed shocks and "
+       "variables belong to"),
     _b("backward-lagged-exogenous-history",
        "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
        "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),
@@ -240,6 +250,17 @@ _LIST = [
     _b("draw-init-state-loglinear-rw-center",
        "draw_init_state_from_smoother.m under loglinear: after an accepted draw (line 314) the random-walk centre is set to a level "
        "deviation, store_endo_initial_state.values - dr.ys, where lines 216-220 treat it as a log deviation"),
+    _b("init-state-draw-no-proposal-density",
+       "draw_init_state_from_smoother.m proposes initial states from the smoother's distribution, independently of the current ones, but "
+       "accepts them with the ratio of the posteriors alone and stops after a given number of acceptances: their posterior is too narrow "
+       "(about 0.76 of the right standard deviation in a linear model)"),
+    _b("smoother-redux-zero-variances",
+       "smoother_redux leaves at zero variances and covariances of variables that are neither states nor observed (DsgeSmoother.m): with "
+       "OccBin all of them (one and several steps ahead, smoothed state uncertainty, also of the initial state), without it those of "
+       "variables that depend on lagged states"),
+    _b("redux-heteroskedastic",
+       "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
+       "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
@@ -511,6 +532,8 @@ _LIST = [
        'method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity'),
     _b("mom-analytic-standard-errors-stop",
        'analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol'),
+    _b("mom-analytic-se-steady-state-parameters",
+       'analytic_standard_errors and analytic_jacobian hold parameters fixed that the steady state computes from the estimated ones: wrong standard errors without a message'),
     _b("mom-irf-file-other-folder",
        'IRF matching with an irf_matching_file in another folder stops after the estimation'),
     _b("mom-prior-restrictions-file",
@@ -607,6 +630,38 @@ _LIST = [
     _b("loglinear-varexo-det-levels",
        "with loglinear and varexo_det, oo_.dr.ghud stays in levels, and the forecast after estimation(loglinear) goes around the "
        "steady state in levels while the smoothed state is in logs", "pydyn.varexo_det.decision_rules(..., replicate_dynare_bugs=True)"),
+    _b("ppf-updated-state-is-a-mean",
+       "OccBin particle filter: a particle's updated state is its mean given the data, so what the data leave open about the period's "
+       "shocks is lost from one period to the next"),
+    _b("ppf-harmonic-mean-jacobian",
+       "OccBin particle filter: after the slice sampler the period's -2 log likelihood leaves out the log determinant of the "
+       "state's covariance matrix"),
+    _b("ppf-redraw-keeps-weights",
+       "OccBin particle filter: a particle drawn again after a failed update keeps the weight terms of the first draw"),
+    _b("ppf-setup-not-copied",
+       "occbin.setup does not copy the options of the particle filter and of the posterior importance sampling, so "
+       "occbin_setup(particle_filtering) does nothing"),
+    _b("ppf-two-constraints-stop",
+       "OccBin particle filter with two constraints and pkf_init=true: state_importance_sampling.m stops sorting the particles by "
+       "regime; noted only, pydyn goes on", noted=True),
+    _b("ppf-diagnostics-never-stop",
+       "OccBin particle filter with diagnostics (or empirical_data_density): the particles are not switched off once the data "
+       "determine the state, so that asking for figures changes the likelihood and Dynare can stop later"),
+    _b("ppf-no-state-uncertainty-stops",
+       "OccBin particle filter: with a state known exactly Dynare stops (quasi-random numbers of dimension 0); noted only, pydyn goes "
+       "on", noted=True),
+    _b("ppf-first-period-update",
+       "OccBin particle filter with first_period_occbin_update above 1: 'StateVector' undefined; noted only, pydyn starts the "
+       "particles in that period", noted=True),
+    _b("smc-smoother-overwritten",
+       "estimation with hssmc or dsmh and smoother: the smoother at one parameter vector runs after the posterior one and "
+       "overwrites the averages over the posterior in oo_"),
+    _b("dsmh-no-subsample",
+       "posterior analyses after dsmh (smoother, forecast, bayesian_irf, moments_varendo): get_posterior_subsample.m has no branch "
+       "for it and Dynare stops; noted only, pydyn draws from the particles", noted=True),
+    _b("hssmc-posterior-function-stops",
+       "posterior_function after hssmc or dsmh: execute_prior_posterior_function.m reads Metropolis-Hastings files, which these "
+       "samplers do not write; noted only, pydyn draws from the particles", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 

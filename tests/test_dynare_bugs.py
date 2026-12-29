@@ -19,7 +19,6 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
-    ("results_est.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),   # unruled bugs
     # Markov-switching VARs and heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE, docs/MS_SBVAR.md and
     # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
@@ -35,7 +34,6 @@ PLUMBING = {
     ("occbin_estimation.py", 'if getattr(self.model, "_replicate_dynare_bugs", False):'),
     ("occbin_filter.py", 'if v != "dynare" and getattr(model, "_replicate_dynare_bugs", False):'),
     ("occbin_filter.py", 'if not len(periods) or getattr(model, "_replicate_dynare_bugs", False) or model.__dict__.get(key):'),
-    ("occbin_ppf.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # partial information: Dynare's filter algorithm goes with the flag, the cases where results differ call dynare_bug; the warning about
     # loglinear is given by _pcl_resol
     ("results_pinfo.py", "dynare = replicate and (added is None or bool(np.all(added > 0)))"),

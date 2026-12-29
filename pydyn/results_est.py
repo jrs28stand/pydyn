@@ -33,18 +33,6 @@ def _R():
     from . import results
     return results
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
-    "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
-}
-
-
-def _as_dynare(key, model):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 def R_empty():
     return np.zeros((0, 0))
 
@@ -781,10 +769,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
         if smc and self.opt_flag("dsge_var"):
             raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
-        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dsmh" and self.opt_flag("moments_varendo"):
-            raise R.ResultsError("estimation: Dynare 7.2 stops here: posterior_analysis.m has no branch for dsmh, so "
-                                 "moments_varendo does not work with it",
-                                 matlab_message="check_posterior_analysis_data:: case should not happen. Please contact the developers")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -880,6 +864,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 raise R.ResultsError(f"estimation: {exc}", matlab_message=str(exc)) from None
             self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
             self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
+            if self.opt("forecast", 0):
+                heteroskedastic.forecast_note(est.model, qv, qs, np.asarray(self.M_["Sigma_e"], float), self)
         self._set_likelihood_at_initial_parameters(est, mode_file)
         self._set_prior(est)
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):
@@ -1015,9 +1001,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        # an SMC sampler leaves mh_replic=0, so the classical smoother (and forecasts.run) follow the posterior one and overwrite
-        bayes_smoother = (mc is not None and self.opt_flag("smoother") and not dime
-                          and not (smc and _as_dynare("smc_smoother_overwritten", self.model)))
+        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
+        # overwrites its results
+        if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 self.model):
+            bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
@@ -1287,11 +1276,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if getattr(mc, "dime", None) is not None:
             return self._dime_subsample(mc, B)
         if hasattr(mc, "log_marginal_density"):
-            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh
-            if mc.method == "dsmh" and _as_dynare("dsmh_no_subsample", self.model):
-                raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for dsmh "
-                                        "('pdraws' undefined). bayesian_irf does not work with it, and smoother / forecast only "
-                                        "with sub_draws equal to the number of particles")
+            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh (Dynare stops:
+            # dsmh-no-subsample).  Both samplers end with equally weighted particles.
             k = np.ceil(self.rng.u.uniforms(B) * per_chain).astype(int) - 1
             self._subsample_logpost = np.array(mc.log_posterior[k], float)
             return np.array(mc.particles[k], float)
@@ -2580,19 +2566,28 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _store_occbin_regimes(self, smoothers, mcs):
         """pm3.m for ``_occbin_regime`` and ``_occbin_realtime_regime``: per period, the duration and the start of the binding
         regime over the draws.  With two constraints pm3.m's third column (duration2) is computed as a start (``j==1`` picks the
-        duration, any other column the start): registered bug occbin-posterior-duration2."""
+        duration, any other column the start): registered bug occbin-posterior-duration2.  For a draw whose regimes cycle
+        (warning_flag 321) the smoother steps back to the regimes its smoothed shocks and variables belong to; Dynare's posterior
+        loop skips that step and stores the last ones tried: registered bug occbin-posterior-periodic-regimes."""
         R = _R()
         k = smoothers[0].occbin_model.k
         gend = smoothers[0].nobs
         names = ["duration", "start"] if k == 1 else ["duration1", "start1", "duration2", "start2"]
+
+        def stored(entry):                  # what the bands are built from: per constraint, the first binding period and the end
+            return [(next((st[i] for i, v in enumerate(reg) if v == 1), None), st[-1]) for reg, st in entry]
+
         for field, attr in (("Occbin_Regime", "regime_history"), ("Occbin_Realtime_Regime", "realtime_regime_history")):
             X = np.zeros((len(smoothers), gend, len(names)))
             for b, r in enumerate(smoothers):
                 hist = getattr(r.occbin, attr)
-                # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of the
-                # iteration before (periodic solutions) is skipped: the last regimes are kept
                 if attr == "regime_history" and r.occbin.warning_flag == 321:
-                    hist = r.occbin.regime_history_iter[-1]
+                    # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of
+                    # the iteration before (which r.occbin.regime_history holds) is skipped and the last ones tried are stored
+                    last = r.occbin.regime_history_iter[-1]
+                    if any(stored(last[t]) != stored(hist[t]) for t in range(gend)) and dynare_bug(
+                            "occbin-posterior-periodic-regimes", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                        hist = last
                 for t in range(gend):
                     for j in range(len(names)):
                         reg, start = hist[t][j // 2]

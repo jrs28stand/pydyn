@@ -33,8 +33,10 @@ Estimated initial states (``estimate_initial_states_endogenous_prior``, slice sa
     multimodal and ``maximize`` variants.
 ``'dime_mcmc'`` is in :mod:`pydyn.dime`.
 ``'online'`` (Liu and West) is in :mod:`pydyn.online`.
-Refused: ``use_prior_draws`` with estimated initial states (Dynare does not finish), the rotated state draws together with
-    modes and ``draw_init_state_from_smoother`` without estimated initial states (Dynare stops), ``maximize`` with
+With several modes the rotated state draws use the states' own directions (Dynare stops: registered bug
+slice-modes-rotated-initial-states).
+Refused: ``use_prior_draws`` with estimated initial states (Dynare does not finish),
+    ``draw_init_state_from_smoother`` without estimated initial states (Dynare stops), ``maximize`` with
     ``mode_compute=5`` and estimated initial states.
 
 Bounds: the manual says the ``estimated_params`` bounds act only during mode finding. Dynare 7.2's samplers nevertheless test
@@ -295,12 +297,6 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
                 raise NotImplementedError("slice: use_prior_draws with estimate_initial_states_endogenous_prior is refused: Dynare 7.2 "
                                           "never finds a valid prior draw (slice_sampler.m fixes the bounds of the initial states at "
                                           "their current values) and does not finish")
-            if (opts.get("mode") or opts.get("mode_files") is not None) and opts["draw_init_state_with_rotated_slice"] \
-                    and not opts["draw_init_state_from_smoother"]:
-                # slice_sampler.m draws the states with rotated_slice_sampler and keeps sampler_options.mode, so the
-                # directions are those between the modes and not the states' own: Octave stops
-                raise NotImplementedError("slice: draw_init_state_with_rotated_slice with modes is refused: Dynare 7.2 moves "
-                                          "along the differences between the modes there and stops")
             if opts["maximize"] and opts["mode_compute"] == 5:
                 raise NotImplementedError("slice: maximize with mode_compute=5 (its default) and estimated initial states is not "
                                           "supported: give 'mode_compute',4 among the posterior_sampler_options")
@@ -852,6 +848,28 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, r
             theta, fxsim, neval_init = init_states.draw((False, 1), theta, fxsim, r)
             neval[it] += neval_init
     return theta, fxsim, neval
+
+
+def _draw_states_after_rotated(istates, logpost, x, lp, nev, lb, ub, r, rejection, rejection_penalty, replicate_bugs):
+    """``slice_sampler.m`` after the rotated part with estimated initial states: they are drawn from the smoother
+    (draw_init_state_from_smoother), or by the rotated slice along the eigenvectors of their prior
+    (draw_init_state_with_rotated_slice).  With several modes Dynare leaves the modes set for the latter, so
+    ``rotated_slice_sampler.m`` moves along the lines between them again instead (registered bug
+    slice-modes-rotated-initial-states, noted only: Dynare stops); :meth:`InitStates.rotated_draw` takes the states' own
+    directions.  ``nev`` is updated in place.  Returns (x, lp)."""
+    if not istates.rotated_draws:
+        x, lp, nev_i = istates.draw((False, 5), x, lp, r)
+        nev[istates.index[0]] += nev_i
+        return x, lp
+    x, lp, nev_r = istates.rotated_draw(logpost, x, lb, ub, r, rejection=rejection, rejection_penalty=rejection_penalty)
+    nev[istates.index[:len(nev_r)]] = nev_r
+    # slice_sampler.m line 100 calls set_init_state(theta, varargin{3:end}) without ys0 (its result is not used): the
+    # arguments shift and Octave stops in set_all_parameters.m
+    if dynare_bug("slice-init-state-missing-ys0", replicate_bugs):
+        raise SamplerError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta, options_, ...) without ys0 after "
+                           "draw_init_state_with_rotated_slice in the rotated branch: the arguments shift and Octave stops "
+                           "with an error (structure has no member 'nvx')")
+    return x, lp
 
 
 def multimodal_directions(theta, modes, r):
@@ -1567,8 +1585,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                         if istates is not None:
                             # slice_sampler.m: the states are drawn after the rotated part, and the coordinate part draws
                             # them again at its end
-                            x, lp, nev_i = istates.draw((False, 5), x, lp, r)
-                            nev[istates.index[0]] += nev_i
+                            x, lp = _draw_states_after_rotated(istates, logpost, x, lp, nev, slb, sub, r, rejpost, rej_pen,
+                                                               rep_bugs)
                         x, lp, nev2, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw,
                                                                       prior_flags[j], lp, log, init_states=istates,
                                                                       replicate_bugs=rep_bugs,
@@ -1578,21 +1596,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                         x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, V1, WR, r, rejection=rejpost,
                                                              rejection_penalty=rej_pen, init_states=istates)
                         if istates is not None:
-                            # slice_sampler.m after the rotated slice with estimated initial states: the initial states are drawn
-                            # from the smoother (draw_init_state_from_smoother), or by the rotated slice along the eigenvectors of
-                            # their prior (draw_init_state_with_rotated_slice)
-                            if istates.rotated_draws:
-                                x, lp, nev_r = istates.rotated_draw(logpost, x, slb, sub, r, rejection=rejpost, rejection_penalty=rej_pen)
-                                nev[istates.index[:len(nev_r)]] = nev_r
-                                # slice_sampler.m line 359 calls set_init_state(theta, varargin{3:end}) without ys0 (its result is not
-                                # used): the arguments shift and Octave stops in set_all_parameters.m
-                                if dynare_bug("slice-init-state-missing-ys0", rep_bugs):
-                                    raise SamplerError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta, options_, ...) without "
-                                                       "ys0 after draw_init_state_with_rotated_slice in the rotated branch: the "
-                                                       "arguments shift and Octave stops with an error (structure has no member 'nvx')")
-                            else:
-                                x, lp, nev_i = istates.draw((False, 5), x, lp, r)
-                                nev[istates.index[0]] += nev_i
+                            x, lp = _draw_states_after_rotated(istates, logpost, x, lp, nev, slb, sub, r, rejpost, rej_pen,
+                                                               rep_bugs)
                 else:
                     x, lp, nev, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw, prior_flags[j], lp,
                                                                  log, init_states=istates, replicate_bugs=rep_bugs,

@@ -1033,6 +1033,16 @@ class MethodOfMomentsMixin:
             self._mom_log(f"\nThe steady state file internally changed the values of the following estimated parameters:\n{names}\n"
                           "This will override the parameter values and may lead to wrong results.\nCheck whether this is really intended.")
             self._mom_warn("The steady state file internally changes the values of the estimated parameters.")
+        # parameters that are not estimated and that the steady state computes from the estimated ones: run.m does not look at them
+        # (dynare_estimation_init.m and identification do)
+        if k and not changed and est.method == "GMM" and self._mom_uses_analytic(est):
+            moved = self._mom_dependent_parameters(p0, np.asarray(p1, float), k, xs)
+            if moved and not dynare_bug("mom-analytic-se-steady-state-parameters", self._mom_rep, m):
+                self._mom_log("\nThe steady state computes the following parameters from the estimated ones:\n" + ", ".join(m.param_names[i] for i in moved)
+                              + "\nThe parameter-Jacobians of the dynamic model and of the steady-state will be computed numerically. Option "
+                              "'analytic_derivation_mode' reset to -2.")
+                self.set_options("analytic_derivation_mode", _F(-2.0))
+                est.mom["analytic_derivation_mode"] = -2
         # run.m switches to numerical derivatives for analytic_standard_errors only; analytic_jacobian needs them as well
         switch = changed and est.method == "GMM" and (est.mom["analytic_standard_errors"] or est.mom["analytic_jacobian"]
                                                       and not dynare_bug("mom-jacobian-numerical-switch", self._mom_rep, m))
@@ -1050,6 +1060,30 @@ class MethodOfMomentsMixin:
         if nan:
             self._mom_warn(f"Some of the parameters have no value ({', '.join(nan)}) when using method_of_moments. If these parameters are not "
                            "initialized in a steadystate file or a steady_state_model-block, Dynare may not be able to solve the model.")
+
+    def _mom_uses_analytic(self, est):
+        """Whether the run uses the analytic derivatives: for the standard errors, or for an optimiser that takes a gradient."""
+        if est.mom["analytic_standard_errors"]:
+            return True
+        o = self.options_
+        with_gradient = set(farr(o["mom"]["analytic_jacobian_optimizers"]).ravel())
+        return est.mom["analytic_jacobian"] and any(not isinstance(v, str) and float(v) in with_gradient for v in o["optimizer_vec"].items)
+
+    def _mom_dependent_parameters(self, p0, p1, estimated, xs):
+        """The parameters outside ``estimated`` whose value, as the steady state sets it, moves with the estimated ones.  These get small changes of
+        different relative size, so that a ratio of two of them moves too."""
+        from .steady import SteadyStateError, steady_state
+        m, others = self.model, np.setdiff1d(np.arange(len(p0)), estimated)
+        for size in (1e-4, -1e-4, 1e-6, -1e-6):
+            p2 = p0.copy()
+            for j, i in enumerate(estimated):
+                p2[i] += size * (1 + 0.6180339887498949 * j) / (1 + 0.6180339887498949 * len(estimated)) * (p2[i] or 1.0)
+            with contextlib.suppress(SteadyStateError), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                q2 = np.asarray(steady_state(m, params=p2, exo=xs)[1], float)
+                if np.isfinite(q2[others]).sum() >= np.isfinite(p1[others]).sum():
+                    return [int(i) for i in others if q2[i] != p1[i] and not (q2[i] != q2[i] and p1[i] != p1[i])]
+        return [int(i) for i in others if p1[i] != p0[i] and p1[i] == p1[i]]           # not solved nearby: every parameter it sets
 
     def _mom_initial_value(self, est, irfm):
         """"checks for objective function at initial parameters": the value with the identity weighting matrix (GMM, SMM)."""
@@ -1330,12 +1364,12 @@ class MethodOfMomentsMixin:
         return cov
 
     def _mom_se_method(self):
-        """``options_.mom_standard_errors_method`` (pydyn's own, for GMM and SMM in the default mode): ``''`` (default: Dynare's), ``'check'`` (Dynare's,
-        with a warning where ``se_tolx`` makes them unreliable) or ``'adaptive'`` (:func:`pydyn.mom.adaptive_standard_errors`)."""
+        """``options_.mom_standard_errors_method`` (pydyn's own, for GMM and SMM in the default mode): ``'check'`` (the default: Dynare's numbers, and a
+        warning where ``se_tolx`` makes them unreliable), ``'off'`` (no check) or ``'adaptive'`` (:func:`pydyn.mom.adaptive_standard_errors`)."""
         v = self.options_.get("mom_standard_errors_method")
-        v = "" if v is None or np.size(v) == 0 else v
-        if v not in ("", "check", "adaptive"):
-            self._mom_stop("options_.mom_standard_errors_method must be 'check' or 'adaptive'")
+        v = "check" if v is None or np.size(v) == 0 else v
+        if v not in ("off", "check", "adaptive"):
+            self._mom_stop("options_.mom_standard_errors_method must be 'check', 'off' or 'adaptive'")
         return v
 
     def _mom_jtest(self, est, theta, last):

@@ -51,16 +51,27 @@ def exact(request):
         yield request.param
 
 
-@pytest.fixture
-def corrected(monkeypatch):
-    return lambda *keys: monkeypatch.setattr(pf, "AS_DYNARE", pf.AS_DYNARE - set(keys))
-
-
-def estimation(models, case, **options):
+def estimation(models, case, replicate=False, **options):
+    """``replicate``: Dynare's behaviour (replicate_dynare_bugs), which every comparison with Octave needs."""
     m, data = models(case)
+    m._replicate_dynare_bugs = replicate
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return OccbinEstimation(m, data, occbin={**LINES.get(case, {}), FP + "number_of_particles": REF[case]["particles"], **options})
+
+
+def run(models, case, replicate=False, **options):
+    """``(PKFResult, the ppf bugs warned about)`` at the case's point."""
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        m, _ = models(case)
+        m.__dict__.pop("_dynare_bug_seen", None)
+        m._dynare_bug_seen = set()
+        r = estimation(models, case, replicate, **options)
+        warnings.simplefilter("always")
+        out = r.run_filter(point(case))
+    return out, {str(w.message).split("#dynare-bug-")[1].rstrip(".") for w in seen
+                 if issubclass(w.category, pydyn.DynareBugWarning) and "ppf-" in str(w.message)}
 
 
 def point(case):
@@ -98,10 +109,13 @@ def test_against_octave(models, exact, monkeypatch, case, name):
     if case == "m1" and name.startswith("gauss") and not exact:
         pytest.skip("signs of singular vectors not recorded for this run (see test_against_octave[m3-gauss])")
     monkeypatch.setattr(pf, "SIGNS", octave_signs(case))
-    est = estimation(models, case, **run["options"])
+    est = estimation(models, case, True, **run["options"])
     if run["error"]:
-        with pytest.raises(pf.ParticleFilterError):
-            est.log_posterior(point(case))
+        if name == "enkf":
+            with pytest.raises(pf.ParticleFilterError):
+                est.log_posterior(point(case))
+        else:                               # where Dynare stops pydyn goes on (noted bugs ppf-*)
+            assert np.isfinite(est.log_posterior(point(case)))
         return
     lp = est.log_posterior(point(case))
     if run["minus_inf"]:
@@ -118,11 +132,13 @@ def test_against_octave(models, exact, monkeypatch, case, name):
 
 @pytest.mark.parametrize("case,options", [
     ("m2", {}), ("m2", {FP + "state_importance_sampling.pkf_init": False}), ("m4", {}),
-    ("m1", {FP + "state_importance_sampling.slice_override_iteration": 3}), ("m3", {"likelihood.max_number_of_iterations": 1})])
-def test_kernel_is_the_python_code(models, monkeypatch, case, options):
+    ("m1", {FP + "state_importance_sampling.slice_override_iteration": 3}), ("m3", {"likelihood.max_number_of_iterations": 1}),
+    ("m5", {}), ("m3", {"likelihood.first_period_occbin_update": 5}), ("m7", {})])
+@pytest.mark.parametrize("replicate", [False, True], ids=["corrected", "dynare"])
+def test_kernel_is_the_python_code(models, monkeypatch, case, options, replicate):
     """The compiled update of the particles and slice sampler against numpy's (default mode)."""
     from pydyn import occbin_kernel as ok
-    est = estimation(models, case, **{FP + "status": True}, **options)
+    est = estimation(models, case, replicate, **{FP + "status": True}, **options)
     r1 = est.run_filter(point(case))
 
     def none(*a):
@@ -132,10 +148,31 @@ def test_kernel_is_the_python_code(models, monkeypatch, case, options):
     np.testing.assert_allclose([p["ppf"] for p in r1.particles], [p["ppf"] for p in r2.particles], rtol=1e-10, atol=1e-10)
 
 
-def test_kalman_filter_when_the_bound_is_not_reached(models):
-    a = estimation(models, "m7").run_filter(point("m7")).LIK
-    r = estimation(models, "m7", **{FP + "status": True}).run_filter(point("m7"))
-    assert r.LIK == pytest.approx(a, abs=1e-10) and r.use_pkf.all()
+@pytest.mark.parametrize("replicate", [False, True], ids=["corrected", "dynare"])
+@pytest.mark.parametrize("first", [1, 5, 12])
+def test_kalman_filter_when_the_bound_is_not_reached(models, replicate, first):
+    """From every start period.  Octave (Dynare 7.2 with ``StateVector=[];`` before the loop, so that a late start runs) gives the Kalman
+    filter's value too."""
+    o = {"likelihood.first_period_occbin_update": first}
+    a = estimation(models, "m7", replicate, **o).run_filter(point("m7")).LIK
+    r = estimation(models, "m7", replicate, **o, **{FP + "status": True}).run_filter(point("m7"))
+    assert r.LIK == pytest.approx(a, abs=1e-10) and r.use_pkf[first - 1:].all() and len(r.particles) == 40 - first + 1
+    x = point("m3")                     # the point of the Octave run
+    est = estimation(models, "m7", replicate, **o, **{FP + "status": True})
+    assert est.log_posterior(x) == pytest.approx(34.1517882382, abs=1e-9)
+
+
+#: minus the log posterior of m3 with 127 particles: Octave 8.4, Dynare 7.2 with the one line ``StateVector=[];`` before the loop of
+#: missing_observations_kalman_filter.m (without it Dynare stops for a start after period 1)
+LATE = {1: -27.3949553953, 2: -27.2801695624, 5: -27.3660969703, 12: -27.3305917073}
+
+
+@pytest.mark.parametrize("first", LATE)
+def test_late_start_is_dynare_with_its_state_initialised(models, exact, first):
+    o = {FP + "status": True, FP + "number_of_particles": 127, "likelihood.first_period_occbin_update": first}
+    est = estimation(models, "m3", True, **o)
+    assert est.log_posterior(point("m3")) == pytest.approx(-LATE[first], abs=1e-9)
+    assert [p["period"] for p in est.last_result.particles][0] == first
 
 
 def test_early_rejection(models):
@@ -148,37 +185,72 @@ def test_early_rejection(models):
 
 
 # ------------------------------------------------------------------------------------------ the corrected versions
-def test_corrected_state_draws_reach_the_kalman_filter(models, corrected):
-    """ppf_updated_state_is_a_mean: with the particles always kept and no bound, Dynare's particles lose all variance."""
-    th, keep = point("m7"), {FP + "status": True, FP + "use_pkf_updated_state_threshold": 2, FP + "number_of_particles": 2047}
-    kalman = estimation(models, "m7").run_filter(th)
-    wrong = estimation(models, "m7", **keep).run_filter(th)
-    corrected("ppf_updated_state_is_a_mean")
-    right = estimation(models, "m7", **keep).run_filter(th)
+def test_corrected_state_draws_reach_the_kalman_filter(models):
+    """ppf-updated-state-is-a-mean: with the particles always kept and no bound, Dynare's particles lose all variance."""
+    keep = {FP + "status": True, FP + "use_pkf_updated_state_threshold": 2, FP + "number_of_particles": 2047}
+    kalman, _ = run(models, "m7")
+    wrong, said = run(models, "m7", True, **keep)
+    right, said2 = run(models, "m7", **keep)
+    assert said == said2 == {"ppf-updated-state-is-a-mean"}
     tr = np.trace(kalman.P0[-1])
     assert np.trace(np.cov(wrong.states.Draws)) < 1e-6 * tr and abs(wrong.LIK - kalman.LIK) > 0.3
     assert np.trace(np.cov(right.states.Draws)) == pytest.approx(tr, rel=0.1) and abs(right.LIK - kalman.LIK) < 0.25
 
 
-def test_corrected_harmonic_mean(models, corrected):
-    th, o = point("m1"), {FP + "status": True, FP + "state_importance_sampling.logpost_crit_threshold": 1e9}
-    truth = estimation(models, "m1", **o, **{FP + "number_of_particles": 4001}).run_filter(th).particles[0]["ppf"]
+def test_corrected_harmonic_mean(models):
+    o = {FP + "status": True, FP + "state_importance_sampling.logpost_crit_threshold": 1e9}
+    truth = run(models, "m1", **o, **{FP + "number_of_particles": 4001})[0].particles[0]["ppf"]
     s = {**o, FP + "number_of_particles": 511, FP + "state_importance_sampling.slice_override_iteration": 3}
-    wrong = estimation(models, "m1", **s).run_filter(th).particles[0]
-    corrected("ppf_harmonic_mean_jacobian")
-    right = estimation(models, "m1", **s).run_filter(th).particles[0]
+    wrong, said = run(models, "m1", True, **s)
+    right, said2 = run(models, "m1", **s)
+    wrong, right = wrong.particles[0], right.particles[0]
+    assert "ppf-harmonic-mean-jacobian" in said & said2
     assert wrong["harmonic_mean"] and abs(wrong["ppf"] - truth) > 8 and abs(right["ppf"] - truth) < 1.5
 
 
-def test_other_corrected_versions(models, corrected):
+def test_redrawn_particles_are_reweighted(models):
+    o = {FP + "status": True, "likelihood.max_number_of_iterations": 1}
+    a, said = run(models, "m3", **o)
+    b, said2 = run(models, "m3", True, **o)
+    assert "ppf-redraw-keeps-weights" in said & said2 and a.LIK != b.LIK and np.isfinite(a.LIK)
+
+
+@pytest.mark.parametrize("replicate", [False, True], ids=["corrected", "dynare"])
+def test_where_dynare_stops_pydyn_goes_on(models, replicate):
+    """Noted bugs ppf-two-constraints-stop and (with no-state-uncertainty and first-period-update, below) the diagnostics stop: both
+    modes run."""
     on = {FP + "status": True}
-    corrected("ppf_two_constraints_stop", "ppf_first_period_update", "ppf_diagnostics_never_stop", "ppf_redraw_keeps_weights")
-    a = estimation(models, "m5", **on, **{FP + "number_of_particles": 200}).run_filter(point("m5")).LIK
-    b = estimation(models, "m5", **on, **{FP + "number_of_particles": 200, FP + "state_importance_sampling.pkf_init": False}).run_filter(point("m5")).LIK
+    two = {**on, FP + "number_of_particles": 200}
+    a = run(models, "m5", replicate, **two)[0].LIK
+    b = run(models, "m5", replicate, **two, **{FP + "state_importance_sampling.pkf_init": False})[0].LIK
     assert abs(a - b) < 0.3
-    assert np.isfinite(estimation(models, "m3", **on, **{"likelihood.first_period_occbin_update": 2}).run_filter(point("m3")).LIK)
-    assert np.isfinite(estimation(models, "m1", **on, **{FP + "diagnostics.status": True}).run_filter(point("m1")).LIK)
-    assert np.isfinite(estimation(models, "m3", **on, **{"likelihood.max_number_of_iterations": 1}).run_filter(point("m3")).LIK)
+
+
+def test_diagnostics_do_not_keep_the_particles_on(models):
+    """ppf-diagnostics-never-stop: Dynare keeps the particles on (and stops later: m1); the default switches them off as without
+    diagnostics."""
+    on = {FP + "status": True}
+    plain = run(models, "m1", **on)[0]
+    for name in ("diagnostics.status", "empirical_data_density.status"):
+        r, said = run(models, "m1", **on, **{FP + name: True})
+        assert "ppf-diagnostics-never-stop" in said
+        # the particles stop in the same period (the values differ by the random numbers that the diagnostics use)
+        assert len(r.particles) == len(plain.particles) and [p["use_pkf"] for p in r.particles] == [p["use_pkf"] for p in plain.particles]
+        d, said = run(models, "m1", True, **on, **{FP + name: True})        # Dynare stops in period 3: the same numbers
+        assert "ppf-diagnostics-never-stop" in said and d.LIK == pytest.approx(r.LIK, abs=1e-10)
+
+
+def test_no_state_uncertainty(models, monkeypatch):
+    """A state known exactly from the start (no initial uncertainty): Dynare asks for quasi-random numbers of dimension 0."""
+    original, seen = pf._Period.filter, []
+
+    def zero(self, S0):
+        if S0 is None:
+            self.P = np.zeros_like(self.P)
+            seen.append(self.t)
+        return original(self, S0)
+    monkeypatch.setattr(pf._Period, "filter", zero)
+    assert np.isfinite(run(models, "m1", **{FP + "status": True})[0].LIK) and seen == [1]
 
 
 # ------------------------------------------------------------------------------------------ options and messages
@@ -202,27 +274,30 @@ def dynare(tmp_path, text, name="t", **kw):
     return r, [str(w.message) for w in seen]
 
 
-def test_occbin_setup_does_nothing_and_lines_do(tmp_path, monkeypatch):
-    """occbin.setup does not copy the options (Octave: status 0, 127 particles after the statement); the corrected version does."""
+def test_occbin_setup_copies_the_particle_options(tmp_path):
+    """ppf-setup-not-copied: Dynare's occbin.setup does not copy them (Octave: status 0, 127 particles after the statement)."""
     head, tail = (DATA / "m2.mod").read_text().rsplit("estimation(", 1)
     setup = "occbin_setup(particle_filtering, filter_particle_number_of_particles=25);\n"
     ask = "lp = cli.evaluate.posterior_kernel(xx);\n"
     xx = "xx = [" + ";".join(repr(v) for v in REF["m2"]["xparam1"]) + "];\n"
     get = lambda r: float(np.ravel(r.workspace["lp"])[0]) if hasattr(r, "workspace") else float(np.ravel(r.I.base.vars["lp"])[0])   # noqa: E731
-    r, said = dynare(tmp_path, head + setup + "estimation(" + tail + xx + ask)
     pkf, ppf = (x["fval"] for x in REF["m2"]["runs"][:2])
-    assert get(r) == pytest.approx(pkf, abs=1e-9) and any("does not copy it" in s for s in said)
     lines = "options_.occbin.filter.particle.number_of_particles=25;\noptions_.occbin.filter.particle.status=true;\n"
-    r, _ = dynare(tmp_path, head + "estimation(" + tail + xx + lines + ask)
+    r, said = dynare(tmp_path, head + setup + "estimation(" + tail + xx + ask, replicate_dynare_bugs=True)
+    assert get(r) == pytest.approx(pkf, abs=1e-9) and any("does not copy it" in s for s in said)
+    assert any("#dynare-bug-ppf-setup-not-copied" in s and "REPRODUCING" in s for s in said)
+    r, _ = dynare(tmp_path, head + "estimation(" + tail + xx + lines + ask, replicate_dynare_bugs=True)
     assert get(r) == pytest.approx(ppf, abs=1e-9)
-    monkeypatch.setattr(pf, "AS_DYNARE", pf.AS_DYNARE - {"ppf_setup_not_copied"})
     r, said = dynare(tmp_path, head + setup + "estimation(" + tail + xx + ask)
-    assert get(r) == pytest.approx(ppf, abs=1e-9) and not any("does not copy" in s for s in said)
+    corrected = get(r)
+    assert not any("does not copy it" in s for s in said) and sum("#dynare-bug-ppf-setup-not-copied" in s for s in said) == 1
+    r, said = dynare(tmp_path, head + "estimation(" + tail + xx + lines + ask)
+    assert get(r) == pytest.approx(corrected, abs=1e-9) and not any("ppf-setup-not-copied" in s for s in said)
 
 
 def test_figures(models, tmp_path):
     """The QQ plots that Dynare draws under Octave: the plotted numbers, and the files."""
-    est = estimation(models, "m8", **{FP + "status": True, FP + "diagnostics.status": True, FP + "diagnostics.nograph": False,
+    est = estimation(models, "m8", True, **{FP + "status": True, FP + "diagnostics.status": True, FP + "diagnostics.nograph": False,
                                       FP + "diagnostics.graph_periods": [3, 16, 20]})
     est.run_filter(point("m8"))
     assert sorted(est.ppf_figures) == [(k, t) for k in ("predictive", "state") for t in (3, 16, 20)]

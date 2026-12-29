@@ -83,8 +83,64 @@ states `use_prior_draws` is refused (Dynare never finishes there), so this appli
 
 After an accepted draw, `draw_init_state_from_smoother.m` (line 314) sets the random-walk centre `alphahat0 = store_endo_initial_state.values -
 dr.ys` with no `loglinear` branch, while lines 216-220 (and `update_parameters_filter_initial_state`) treat `alphahat0` as a log deviation
-under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn uses `log(values) - log(dr.ys)`;
+under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn's corrected draw
+([`init-state-draw-no-proposal-density`](#dynare-bug-init-state-draw-no-proposal-density)) has no such centre and works in log deviations;
 `replicate_dynare_bugs=True` uses Dynare's level deviation. Found in the port of the option (16 Dec; JDyn, same id).
+
+<a id="dynare-bug-init-state-draw-no-proposal-density"></a>
+## Drawing the initial states from the smoother (`init-state-draw-no-proposal-density`)
+
+With `estimate_initial_states_endogenous_prior`, `draw_init_state_from_smoother.m` (the default way) proposes initial states from the smoother's normal
+distribution `N(m, V)`, independently of the current ones, and accepts them with the ratio of the posteriors alone. The ratio of the proposal densities is missing, and
+the function stops after five acceptances instead of a fixed number of proposals. In a linear model `N(m, V)` already is the right distribution; Dynare's draws
+have about 0.76 of its standard deviation. The manual promises "exactly the same" results as the usual approach there.
+
+**pydyn's draw** (`InitStates._draw_exact`) leaves the posterior of the initial states given the other parameters invariant. It makes a fixed number of
+Metropolis-Hastings steps: six where Dynare asks for five acceptances (`slice_sampler.m`, after each iteration), two where it asks for one (after a slice step
+that `set_init_state` had to project, also in `rotated_slice_sampler.m`). They alternate between a random walk and an independence proposal from `N(m, V)`,
+and the last one is independent. Branch by branch:
+
+- *Independence steps* are accepted with `p(x') q(x) / (p(x) q(x'))`. In a linear model this is 1: every one is accepted and the draw is an independent draw from the exact
+  distribution.
+- *Switch to a random walk.* Dynare switches once it has found a state better than the smoother's mean, so the kind of proposal depends on the chain's own past. Here the random-walk
+  steps have fixed places; their covariance is the smoother's or the prior's, each at three sizes, drawn at random. They are symmetric, so the posterior ratio is right.
+- *Shrinking the variance* after 20 rejections depends on those rejections and cannot be corrected cheaply: removed. The small random-walk steps do its work.
+- *Bounds.* An independence proposal is redrawn up to 10 times until it is inside the bounds. That multiplies its density by a number that does not depend on
+  the current states, so the ratio stands. A random-walk proposal outside counts as rejected. Nothing is moved to the bounds.
+- *States tied by exact relations* (singular covariance): proposals and densities are in the coordinates of the unconditional covariance's
+  eigenvectors above `set_init_state`'s tolerances. Every proposal then satisfies the relations and `set_init_state` has nothing to project.
+  A combination that the data nearly reveal keeps a small positive proposal variance.
+- *`loglinear`*: everything is in log deviations, the variable of the prior and the smoother. `draw-init-state-loglinear-rw-center` no longer arises.
+- *OccBin*: the smoother's distribution is an approximation, and the draw is exact all the same, since the proposal does not depend on the current states. Dynare
+  chooses between the OccBin and the linear smoother by comparing with the posterior at the current states; pydyn uses the
+  OccBin smoother whenever the likelihood without the estimated initial states exists and the smoother works.
+- *`fast_likelihood_evaluation_for_rejection`*: the threshold includes the density ratio. This is the one inexact branch: the filter's bound of the
+  likelihood is not a strict one while a constraint binds. Dynare's margin of 10 log points makes a wrong rejection very unlikely.
+- The first point of a chain (`init = true`) is a single draw without acceptance, as in Dynare. `+occbin/+ppf/mcmc_draws.m` does not use this function.
+
+**Checks** (`tests/test_init_state_draw.py`): linear, singular and `loglinear` models against the exact distribution; a
+lower-bound model against a grid (standard deviations within 1%; the rotated slice within 2%; Dynare 0.78 to 0.80). Outside the tests, 6000 draws of all parameters
+of the three models agreed with the usual estimation followed by draws from the smoother.
+Likelihood evaluations per draw: 6 (OccBin 7); Dynare 8.5 (9.8) in the same examples. `replicate_dynare_bugs=True` gives Dynare's draws. Ruling of 29 December.
+
+<a id="dynare-bug-smoother-redux-zero-variances"></a>
+## Variances with `smoother_redux` (`smoother-redux-zero-variances`)
+
+With `smoother_redux`, `DsgeSmoother.m` smooths the states and the observed variables only and rebuilds the others from them, but leaves some of
+their variances and covariances at zero: with OccBin all of them (`oo_.Smoother.Variance`, the variances several steps ahead, `State_uncertainty`, `Init_State_uncertainty`),
+without OccBin those of variables that depend on lagged states the current ones do not determine. The smoothed, updated and filtered values are right. pydyn gives the variances of the smoother over all variables, cross-covariances
+included. They equal Dynare's without `smoother_redux` to rounding (Octave 8.4: one and two constraints, missing data, measurement errors), and the one-step variances equal those computed from the
+states with the rules of each period's regime (`tests/test_smoother_redux_variances.py`). `replicate_dynare_bugs=True` keeps the zeros. Ruling of 29 December.
+
+<a id="dynare-bug-redux-heteroskedastic"></a>
+## `smoother_redux` with `heteroskedastic_filter` (`redux-heteroskedastic`)
+
+Without OccBin, the rebuilt variables take the shock variances of the first period in every period: their updated values (multivariate smoother) and their
+smoothed uncertainty, also that of the initial state. Their variances several steps ahead stay at zero. pydyn gives the results of the smoother over all variables,
+which uses the variances of period t+1 for every step ahead from period t (as Dynare; not a bug, ruling of 29 December). `Init_State` of the rebuilt
+variables is their steady state, as Dynare's with `smoother_redux` in general. `replicate_dynare_bugs=True` gives Dynare's numbers (Octave 8.4, `tests/data/redux_heteroskedastic`), and stops
+where Dynare does (correlated measurement errors in the univariate smoother); after a diffuse phase they are not ported and pydyn says so. When the first period's variances are not the usual ones, the smoothed values
+and the one-step variances of period 1 also differ: the smoother over all variables starts from the unconditional covariance with the usual variances.
 
 <a id="dynare-bug-mode-hessian-init-states"></a>
 ## Hessian at the mode with estimated initial states (`mode-hessian-init-states`)
@@ -1113,12 +1169,25 @@ parameters cannot be computed."); otherwise the search may still converge, to th
 another starting point. pydyn undoes the logged steady state first, as `estimation` does. `replicate_dynare_bugs=True` keeps the logged values
 as the starting point and the flag, as Dynare (checked against Octave 8.4: the same error, or the same steady state to the last bit).
 
+<a id="dynare-bug-slice-modes-rotated-initial-states"></a>
+## Slice sampler with several modes and `draw_init_state_with_rotated_slice` (`slice-modes-rotated-initial-states`, noted only)
+
+With several modes (`mode_files`) the rotated slice sampler moves along the lines between them. `slice_sampler.m` then draws the estimated
+initial states along directions of their own (`sampler_options.V1`) with the same function, but the modes are still set and
+`rotated_slice_sampler.m` prefers them to `V1`. With more lines between modes than directions of the states, Octave stops there
+("rthetaprior(3,_): out of bound 2"). Otherwise it moves the other parameters' modes' lines with the states' widths and bounds, and stops
+at the next statement (`slice-init-state-missing-ys0`: "structure has no member 'nvx'"), so Dynare 7.2 returns no draws in either case
+(2, 3 and 7 modes run with Octave 8.4). pydyn leaves the modes out of the two draws of the initial states and keeps them for the steps
+before and after. There is no switch; with `replicate_dynare_bugs=True` the run stops through `slice-init-state-missing-ys0` (with more
+lines than directions, where Dynare's message is the index one). Found by the audit of 29 December.
+
 <a id="dynare-bug-smoother-uncertainty-corr-me"></a>
 ## Smoothed state uncertainty with correlated measurement errors (`smoother-uncertainty-corr-me`, noted only)
 
 With correlated measurement errors and the univariate smoother (`kalman_algo` 2 or 4, or after a singular forecast-error covariance) `DsgeSmoother.m` adds the errors to the state
 vector and cuts them out of its results, except `state_uncertainty0` and `alphahat0`: with `smoothed_state_uncertainty`, `store_smoother_results.m` stops with
-"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes.
+"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes. This covers `kalman_algo=4`, the
+diffuse filter, as well as `kalman_algo=2`: pydyn's numbers there equal those of the multivariate smoother (`kalman_algo=3`) to about 1e-13.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
@@ -1244,6 +1313,16 @@ The warning that they are ignored is meant for either kind and needs both (`&&`)
 ## `analytic_standard_errors` with a steady state file that changes parameters (`mom-analytic-standard-errors-stop`)
 
 Dynare stops (`options_mom_` has no field `dynatol`). pydyn runs with numerical derivatives of the solution; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-mom-analytic-se-steady-state-parameters"></a>
+## Analytic derivatives in `method_of_moments` when the steady state sets other parameters (`mom-analytic-se-steady-state-parameters`)
+
+A `steady_state_model` block or steady-state file often computes a parameter from the estimated ones (the weight of leisure from a target for hours). The analytic
+derivatives hold it fixed. `dynare_estimation_init.m` and `identification` compare all parameters and switch to numerical derivatives of the model
+(`analytic_derivation_mode=-2`); `mom/run.m` looks at the estimated parameters only and says nothing. In a small RBC model Dynare's
+`analytic_standard_errors` give 2.45 for a parameter whose standard error is 174.6 (computed with 50 digits; the numerical ones agree), and with `analytic_jacobian`
+`mode_compute=4` stops at a distance of 4688, where the numerical gradient reaches 269. pydyn switches as the other two do, for GMM with either option (`analytic_jacobian`:
+with an optimiser that takes a gradient), and only when such a parameter moves with the estimated ones; `replicate_dynare_bugs=True` reproduces Dynare.
 
 <a id="dynare-bug-mom-irf-file-other-folder"></a>
 ## `irf_matching_file` in another folder (`mom-irf-file-other-folder`)
@@ -1660,6 +1739,22 @@ reaches `oo_.FilteredVariablesKStepAheadVariances` (also the posterior bands). O
 change. The warning fires only when `filter_covariance` is on and a later period's regime gives another shock term. The shock
 covariance stays that of the next period, as in Dynare.
 
+<a id="dynare-bug-occbin-posterior-periodic-regimes"></a>
+## OccBin posterior bands when the regimes cycle (`occbin-posterior-periodic-regimes`)
+
+**What Dynare does.** The OccBin smoother alternates between a guess of the regimes, the smoothed shocks under it and the regimes those
+shocks give. When this cycles (`warning_flag` 321) the last pass has the shocks and variables of guess A while its simulation has just
+given guess B, and `+occbin/DSGE_smoother.m` (lines 577 to 584) steps back from B to A. That step stands inside `if nargin==12`.
+`estimation/prior_posterior_statistics_core.m` calls the function with 10 arguments, so for posterior draws B is stored.
+
+**Effect.** Only `oo_.Smoother.Occbin_Regime` (the bands of the binding regimes) and their figure: they contradict the smoothed
+variables shown beside them. Smoothed variables, shocks and forecasts are not touched. In small models with a lower bound where most
+draws cycle, the share of draws at the bound is wrong by up to 0.5 to 0.85 in single quarters (300 draws).
+
+**What pydyn does.** The bands take regimes A, as Dynare does outside the posterior loop. This does not make a cycling draw right (no
+regime path is consistent with its shocks). `replicate_dynare_bugs=True` stores B. The warning fires only when the two differ in some
+draw. Found by the audit of 29 December.
+
 <a id="dynare-bug-occbin-posterior-duration2"></a>
 ## OccBin posterior bands, `duration2` (`occbin-posterior-duration2`)
 
@@ -1672,3 +1767,91 @@ to 8.2 quarters (posterior mean).
 
 **What pydyn does.** `duration2` is the duration, as `duration1` is, in the results and the figures. `replicate_dynare_bugs=True`
 gives the start. The warning fires only when the two differ in some draw and period.
+
+<a id="dynare-bug-ppf-updated-state-is-a-mean"></a>
+## OccBin particle filter: a particle keeps the mean of its state, not a draw (`ppf-updated-state-is-a-mean`)
+
+After the update with a period's data each particle holds the mean of the state given its state of the period before and the data. What
+the data leave open about the period's shocks is dropped, and if the particles are kept for several periods their variance goes to zero:
+with no bound in play, 40 periods and the particles always kept, the log likelihood is 34.82 where the Kalman filter has 34.15. With
+Dynare's default options the effect is 0.14 (bound binding 3% of the time) and 0.27 (18%) log points in root mean square, at most 0.58.
+pydyn draws the state from its normal distribution given the data (the symmetric square root of the covariance matrix, so that the
+draws do not depend on the signs of singular vectors). The draw uses random numbers of its own, so every value of the filter differs
+from Dynare's by Monte Carlo noise as well.
+
+<a id="dynare-bug-ppf-harmonic-mean-jacobian"></a>
+## OccBin particle filter: the harmonic mean after the slice sampler (`ppf-harmonic-mean-jacobian`)
+
+When the slice sampler draws the state, `state_importance_sampling.m` samples in the units of standard normal draws and takes the
+modified harmonic mean of these draws without the change of variables: the period's -2 log likelihood is too low by the log determinant of
+the state's covariance matrix (-27.0 instead of -8.3 in the model of `tests/data/occbin_ppf/m1.mod`). pydyn adds it.
+
+<a id="dynare-bug-ppf-redraw-keeps-weights"></a>
+## OccBin particle filter: a particle drawn again keeps the old weight terms (`ppf-redraw-keeps-weights`)
+
+A particle whose update fails is drawn again, but its prior and proposal densities stay those of the first draw. pydyn takes those of the
+new draw. It happens only when an update fails.
+
+<a id="dynare-bug-ppf-setup-not-copied"></a>
+## `occbin_setup` does not copy the particle filter's options (`ppf-setup-not-copied`)
+
+`occbin.setup` copies neither the options of the particle filter nor those of the posterior importance sampling into `options_.occbin`, so
+`occbin_setup(particle_filtering, ...)` does nothing and the piecewise Kalman filter is used (checked with Octave 8.4: `status` 0 and 127
+particles after the statement). pydyn copies them: the likelihood is then the particle filter's. With `replicate_dynare_bugs=True` the
+statement is ignored with a message that names the MATLAB line to write instead.
+
+<a id="dynare-bug-ppf-diagnostics-never-stop"></a>
+## OccBin particle filter: diagnostics keep the particles on (`ppf-diagnostics-never-stop`)
+
+The particles are switched off once the data determine the state, but not with `diagnostics.status` or `empirical_data_density.status`,
+which are only meant to show or compute something more. With the state known exactly the next period then asks for quasi-random numbers of
+dimension 0 and Dynare stops. pydyn switches the particles off as without diagnostics. With `replicate_dynare_bugs=True` they stay on as
+long as Dynare runs and are switched off where Dynare would stop.
+
+<a id="dynare-bug-ppf-two-constraints-stop"></a>
+## OccBin particle filter with two constraints (`ppf-two-constraints-stop`, noted only)
+
+With `state_importance_sampling.pkf_init=true` (the default) `state_importance_sampling.m` sorts the particles by regime with misplaced
+arguments of `find` and `ismember` and stops ("operator +: nonconformant arguments"). pydyn sorts them by the two constraints, in both
+modes. The result agrees with that of `pkf_init=false`, which runs in Dynare, within 0.3 log points (model m5, 200 particles).
+
+<a id="dynare-bug-ppf-no-state-uncertainty-stops"></a>
+## OccBin particle filter with a state known exactly (`ppf-no-state-uncertainty-stops`, noted only)
+
+`qmc_scrambled` is called with dimension 0: "qmc_sequence:: First input (dimension) has to be a positive integer". pydyn goes on with all
+particles at that state, in both modes.
+
+<a id="dynare-bug-ppf-first-period-update"></a>
+## OccBin particle filter with a late start (`ppf-first-period-update`, noted only)
+
+With `likelihood.first_period_occbin_update` above 1 Dynare stops: "'StateVector' undefined". This is a slip and not a limit of the method.
+The engine starts its particles from the mean and variance it is given whenever `StateVector` is empty;
+`missing_observations_kalman_filter.m` passes `[]` only in period 1. A copy of Dynare 7.2 with the one line `StateVector=[];` before the
+loop runs under Octave 8.4, and where the bound is never reached it gives the Kalman filter's value from every start (periods 1, 2, 5, 12).
+pydyn starts the particles in that period, in both modes; with the particle filter's other bugs reproduced it gives the values of that
+copy of Dynare to all ten digits printed (`tests/test_occbin_ppf.py`).
+
+<a id="dynare-bug-smc-smoother-overwritten"></a>
+## The smoother after `hssmc` and `dsmh` overwrites the posterior averages (`smc-smoother-overwritten`)
+
+`dynare_estimation_1.m` runs the classical smoother when `mh_replic` is 0, and the SMC samplers leave it at 0. With `smoother` the
+posterior smoother fills `oo_` with means and bands over the particles, and the smoother at the single vector then replaces
+`oo_.SmoothedShocks`, `SmoothedVariables`, `FilteredVariables` and the like with plain series (and computes a forecast at that
+vector). pydyn keeps the posterior results, as after Metropolis-Hastings: `oo_.SmoothedShocks.Mean.<name>` and the other bands, and
+`oo_.MeanForecast` with `forecast`. A script that reads `oo_.SmoothedShocks.<name>` as a series needs `.Mean` in front of the name, or
+`replicate_dynare_bugs=True`.
+
+<a id="dynare-bug-dsmh-no-subsample"></a>
+## Posterior analyses after `dsmh` (`dsmh-no-subsample`, noted only)
+
+`get_posterior_subsample.m` draws parameter vectors for `hssmc`, DIME and Metropolis-Hastings, but has no branch for `dsmh`: Dynare
+stops with "'pdraws' undefined" (with smoother or forecast unless `sub_draws` equals the number of particles), and
+`posterior_analysis.m` stops before that for `moments_varendo` ("case should not happen"). pydyn draws from the
+final particles with replacement, as for `hssmc`, in both modes (the particles of both samplers are equally weighted).
+
+<a id="dynare-bug-hssmc-posterior-function-stops"></a>
+## `posterior_function` after `hssmc` and `dsmh` (`hssmc-posterior-function-stops`, noted only)
+
+`execute_prior_posterior_function.m` calls `CutSample` for every sampler but DIME, and the SMC samplers write no Metropolis-Hastings
+files: Dynare stops ("I cannot find any mh-history file"). pydyn draws `sampling_draws` vectors from the final particles with
+replacement, in both modes.

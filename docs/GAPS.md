@@ -81,13 +81,19 @@ It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a f
 
 `oo_.dr.fuu` does not exist with `k_order_solver`, as in Dynare.
 
-- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with `heteroskedastic_filter`, `filter_decomposition`, OccBin, or a diffuse phase together with correlated measurement errors.
+- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with `filter_decomposition`, or a diffuse phase together with correlated measurement errors.
 
 ## 3. Numerical differences that are expected
 
 - **Steady states.** Under `pydyn.dynare()` every internal steady-state solve starts from the live `oo_.steady_state` with `options_.solve_algo`, as Dynare's `resol`/`evaluate_steady_state` does, so a point that already satisfies Dynare's tolerance is kept and `oo_.dr.ys` equals `oo_.steady_state`. The plain API polishes to about 1e-12, so it can differ from Dynare at the 1e-5 level on badly scaled models.
 - **Optimisers.** The optimisers are ported and follow Dynare's path until rounding noise separates them (in Octave mode the traced runs agree call for call; see `docs/WRONGS_NOTES.md`, round 6). On flat likelihoods or chaotic paths the stopping points can still differ; in the current Octave-mode sweep no file is `wrong` or `partial` (`docs/ACCEPTANCE.md`). The tests state each tolerance and its cause.
 - **Ill-conditioned models.** For example, on `nk_baseline` the decision rules agree to about 2e-9, not 1e-12.
+
+- **Shock variances that change, and forecasts (as Dynare).** With `heteroskedastic_filter`, the filter's forecasts several periods ahead keep the
+  variances of the next period over the whole horizon. `estimation(..., forecast=)` uses the standard deviations of the `shocks` block (or their estimates),
+  not those of the last period of the sample: a shock switched off with `heteroskedastic_shocks` comes back in the forecast. pydyn says so once per
+  run (`HeteroskedasticForecastNote`). For a shock that is active only in the first segment, set its standard deviation to 0 in `shocks`
+  and give the first segment in `heteroskedastic_shocks`: it then stays off.
 
 ## 4. Dynare 7.2 defects found
 
@@ -97,9 +103,11 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
 - **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
-  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`.
-- **Estimation**: `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
+  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`,
+  `smoother-redux-zero-variances`, `redux-heteroskedastic`.
+- **Estimation**: `init-state-draw-no-proposal-density`, `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
+- **Method of moments**: `mom-analytic-se-steady-state-parameters` and the others in `docs/METHOD_OF_MOMENTS.md`, "Differences from Dynare".
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
 - **Particle filters**: `particle-resampling-threshold`, `particle-sis-generic-no-resampling`, `particle-stratified-resampling`, `particle-apf-student-weights`,
   `particle-iterate-law-of-motion`, `particle-auxiliary-pruning`, `particle-smooth-resampling`, `particle-pruned-initial-state`,
@@ -151,7 +159,8 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
   variances). Fixed.
 - The k-step covariances beyond one step take each period's own shock impact matrix
   ([`occbin-k-step-variance-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-k-step-variance-regimes)). The shock covariance is still that
-  of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used.
+  of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used. (Ruling of 29 December 2026: not a bug. It depends on whether
+  the forecaster takes the changed variance to last; the manual says that the variances change "unexpectedly".)
 - With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
   (which runs that one univariate) returns results.
 - When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
@@ -163,10 +172,11 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
 work after MCMC, checked against Octave (`tests/test_occbin_posterior_bands.py`). With `smoothed_state_uncertainty` the initial
 state of each draw is drawn at random, with Dynare's random numbers.
 
-Kept as Dynare, for the owner's ruling:
+Corrected (ruling 29 December): for a draw whose regimes are periodic the bands take the regimes the smoothed path belongs to, where
+Dynare stores the last ones tried ([`occbin-posterior-periodic-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-posterior-periodic-regimes)).
 
-- A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
-  (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
+Dynare's OccBin particle filter (ppf): its eight suspected bugs are ruled, corrected or passed by default ([OCCBIN_PPF.md](OCCBIN_PPF.md#dynares-bugs)).  Comparisons with
+Dynare need `replicate_dynare_bugs=True`.
 
 ## Shock decomposition figures: type, realtime, dates, the annual squeeze (25 Dec 2026)
 

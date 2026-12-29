@@ -18,8 +18,9 @@ After an evaluation, `est.last_result.particles` lists for every period both lik
 density), the effective sample, the number of rounds and the regimes of the particles. `use_pkf` says where the piecewise Kalman
 filter's distribution was kept.
 
-**`occbin_setup(particle_filtering, ...)` does nothing**, in Dynare and here: `occbin.setup` does not copy these options. pydyn says so
-and names the line to write instead.
+**`occbin_setup(particle_filtering, ...)` works** in pydyn. In Dynare it does nothing, because `occbin.setup` does not copy these options
+([`ppf-setup-not-copied`](DYNARE_BUGS.md#dynare-bug-ppf-setup-not-copied)); with `replicate_dynare_bugs=True` pydyn ignores it too and
+names the line to write instead.
 
 `cli.evaluate.posterior_kernel(x)` gives the posterior kernel with the options as they stand.
 
@@ -135,7 +136,7 @@ true value is -8.2. Particle by particle Dynare has -1.8 where the truth is abou
 a small part of the shocks leads there, and the density is not cut accordingly. The piecewise Kalman filter makes the same approximation. It is
 part of the method, not a slip in the code.
 
-**The particles lose their uncertainty** (`ppf_updated_state_is_a_mean`). After the update a particle holds the *mean* of the state given the
+**The particles lose their uncertainty in Dynare** (`ppf-updated-state-is-a-mean`). After the update a particle holds the *mean* of the state given the
 data. What the data leave open about the period's shocks is dropped. If the particles are kept for many periods their variance goes to zero, and the likelihood
 does not reach the Kalman filter's even in a linear model: 34.82 against 34.15 in Octave, 40 periods. With the default options the effect
 is small, because the filter goes back to the Kalman filter's distribution as soon as the particles agree:
@@ -149,24 +150,25 @@ It is zero while the bound is not in play. Drawing the state instead leaves the 
 as it was, and halves the error in differences where the bound binds often. The effect would grow with longer spells at the bound and with
 `use_pkf_updated_state_threshold` above 1.
 
-**Which to use.** To estimate a model with one constraint and measurement error: pydyn's own. To reproduce Dynare, or without measurement
+**Which to use.** To estimate a model with one constraint and measurement error: pydyn's own. To reproduce Dynare (`replicate_dynare_bugs=True`), or without measurement
 error: ppf. One model was studied; sizes will differ in others.
 
 **The start.** With the default `pkf_init=true` Dynare's filter does not start blind: with 12 observed series and the bound out of the way it equals the
-Kalman filter, also if 8 of the series begin 20 periods late. With `pkf_init=false`, the only setting that runs with two constraints, it does: in the same model the first
+Kalman filter, also if 8 of the series begin 20 periods late. With `pkf_init=false` (in Dynare the only setting that runs with two constraints) it does: in the same model the first
 period is too low by 37, 26 and 15 log points with 127, 511 and 2,047 particles.
 
-## Behaviour of Dynare that looks wrong
+## Dynare's bugs
 
-pydyn does as Dynare in both modes until the owner rules. The names are in `AS_DYNARE` in `pydyn/occbin_ppf.py`; without a name the default mode
-takes the corrected version, which is tested.
+The table above ("Noise and time", "Bound binding") was made with Dynare's behaviour (`replicate_dynare_bugs=True`) unless it says "corrected".
+By default pydyn corrects the following; the sections are in [DYNARE_BUGS.md](DYNARE_BUGS.md).
 
-| Name | Dynare | Corrected |
-|---|---|---|
-| `ppf_updated_state_is_a_mean` | see above | Draw the state from its distribution given the data |
-| `ppf_harmonic_mean_jacobian` | When the slice sampler is used, the period's -2 log likelihood is too low by the log determinant of the state's covariance matrix (-27.0 instead of -8.3) | Add it back |
-| `ppf_setup_not_copied` | `occbin_setup(particle_filtering, ...)` has no effect | Copy the options |
-| `ppf_two_constraints_stop` | Stops with two constraints unless `pkf_init=false` | Sort the particles by the two constraints |
-| `ppf_redraw_keeps_weights` | A particle drawn again after a failed update keeps the weight terms of the first draw | Use its own |
-| `ppf_diagnostics_never_stop`, `ppf_no_state_uncertainty_stops` | With `diagnostics.status` the run stops once the data determine the state | Switch the particles off, as without diagnostics |
-| `ppf_first_period_update` | Stops with `first_period_occbin_update` above 1 | Start in that period |
+| Id | Dynare | pydyn by default | With `replicate_dynare_bugs=True` |
+|---|---|---|---|
+| `ppf-updated-state-is-a-mean` | see above | Draws the state from its distribution given the data | Dynare's |
+| `ppf-harmonic-mean-jacobian` | After the slice sampler the period's -2 log likelihood is too low by the log determinant of the state's covariance matrix | Adds it | Dynare's |
+| `ppf-redraw-keeps-weights` | A particle drawn again after a failed update keeps the weight terms of the first draw | Uses its own | Dynare's |
+| `ppf-setup-not-copied` | `occbin_setup(particle_filtering, ...)` has no effect | Copies the options | Dynare's |
+| `ppf-diagnostics-never-stop` | With diagnostics the particles stay on, and the run stops once the state is known | Switches them off as without diagnostics | Dynare's until it would stop, then off |
+| `ppf-two-constraints-stop` | Stops with two constraints unless `pkf_init=false` | Runs | Runs |
+| `ppf-no-state-uncertainty-stops` | Stops when the state is known exactly | Runs | Runs |
+| `ppf-first-period-update` | Stops with `first_period_occbin_update` above 1 | Runs | Runs |

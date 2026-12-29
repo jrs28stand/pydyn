@@ -66,9 +66,11 @@ def test_analytic_hessian_value_is_checked(tmp_path):
 
 
 def test_occbin_particle_settings_of_occbin_setup():
-    """occbin_setup: Dynare does not copy the particle filter's options into options_.occbin, so the statement changes nothing."""
+    """occbin_setup: Dynare does not copy the particle filter's options into options_.occbin, so there the statement changes nothing
+    (ppf-setup-not-copied); pydyn copies them unless the bug is reproduced."""
     from pydyn import option_policy as p
     o = {"filter.particle.number_of_particles": "500"}
     assert p.check_statement("occbin_setup", o) is None
-    (msg,) = p.no_effect("occbin_setup", o)
+    assert p.no_effect("occbin_setup", o) == []
+    (msg,) = p.no_effect("occbin_setup", o, replicate=True)
     assert "options_.occbin.filter.particle.number_of_particles = " in msg
