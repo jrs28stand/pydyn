@@ -2478,7 +2478,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                rt = realtime_shock_decomposition(self.model, epilogue=augment, **kw)
+                qz = self.opt("qz_criterium", None)                   # (check and stoch_simul leave it empty)
+                rt = realtime_shock_decomposition(self.model, epilogue=augment,
+                                                  _qz_unset=qz is None or np.size(qz) == 0, **kw)
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 

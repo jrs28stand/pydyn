@@ -201,8 +201,8 @@ SPECS = {
     'realtime_shock_decomposition': dict(
         honoured=frozenset({
             'datafile', 'first_obs', 'nobs', 'parameter_set', 'plot_shock_decomp.use_shock_groups',
-            'shock_decomp.fast_realtime', 'shock_decomp.forecast', 'shock_decomp.presample',
-            'shock_decomp.save_realtime', 'shock_decomp.with_epilogue'
+            'shock_decomp.fast_realtime', 'shock_decomp.forecast', 'shock_decomp.forecast_params',
+            'shock_decomp.presample', 'shock_decomp.save_realtime', 'shock_decomp.with_epilogue'
         }),
         harmless=frozenset({
             'no_graph.shock_decomposition', 'plot_shock_decomp.colormap'

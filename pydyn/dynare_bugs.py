@@ -746,6 +746,12 @@ _LIST = [
        "report: a graph added without any option cannot be written"),
     _b("report-latex-page-path",
        "report: a latex page is \\input with the directory in front, so that compiling fails unless the directory is '.'"),
+    _b("realtime-decomp-forecast-params",
+       "realtime_shock_decomposition with forecast_params and a forecast stops: it takes the parameter vector that "
+       "dynare_resolve returns sixth for the decision rules"),
+    _b("realtime-decomp-backward-model",
+       "realtime_shock_decomposition with forecast_params stops in a model without forward-looking variables: "
+       "options_.qz_criterium is empty"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

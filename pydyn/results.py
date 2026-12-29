@@ -293,7 +293,8 @@ def _copy_tree(s):
 #: columns (``[1;2]``).  Every other numeric list (``option_vec_value``: ``[0 1]``) is written as a row; the JSON does not tell them apart
 _VEC_INT = {"additional_optimizer_steps", "bandpass.passband", "conditional_variance_decomposition", "convergence.geweke.taper_steps",
             "filter.particle.diagnostics.graph_periods", "filter_step_ahead", "first_obs", "ms.equations", "nobs",
-            "shock_decomp.fast_realtime", "shock_decomp.save_realtime", "write_regimes.periods"}
+            "shock_decomp.fast_realtime", "shock_decomp.forecast_params", "shock_decomp.save_realtime",
+            "write_regimes.periods"}
 _DATE_OPTION = re.compile(r"\s*dates\(\s*'[^']*'\s*\)\s*")
 
 

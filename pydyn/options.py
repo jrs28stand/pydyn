@@ -285,9 +285,6 @@ UNREAD_OPTIONS = (
     ('noeffect', "Dynare's MS-SBVAR toolbox sets it itself before it reads it, or reads it nowhere (docs/MS_SBVAR.md)",
      "ms.VAR_parameters_file ms.banact ms.eq_cms ms.eq_ms ms.free_param_file ms.indxgdls ms.log_var ms.mh_file ms.ncms "
      "ms.noptions_.ms.nlags ms.percent_var ms.tlindx ms.tlnumber ms.varlist ms.vlist"),
-    ('refused', 'Dynare 7.2 stops with it too: realtime_shock_decomposition.m takes the parameter vector that dynare_resolve returns '
-     'sixth for the decision rules',
-     "shock_decomp.forecast_params"),
     ('refused', "an optimiser setting that pydyn's port does not read",
      "cmaes.Resume "
      "saopt.maximizer_indicator "

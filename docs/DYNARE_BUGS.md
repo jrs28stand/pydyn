@@ -2122,3 +2122,18 @@ It passes `column_names` to `addTable`, which has no such option. pydyn passes t
 ## A `latex` page does not compile outside `.` (`report-latex-page-path`)
 
 `@page/write.m` writes `\input` of the file with `directory` in front, but LaTeX is run inside `directory`. pydyn gives the path relative to it. (With `directory` `.` nothing differs.) `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-realtime-decomp-forecast-params"></a>
+## `forecast_params` of the realtime decomposition (`realtime-decomp-forecast-params`)
+
+With `options_.shock_decomp.forecast_params` (a value for every parameter) and a forecast,
+`realtime_shock_decomposition.m` takes the sixth output of `dynare_resolve`, the parameters, for the decision rules and
+stops (`matrix cannot be indexed with .`). pydyn uses the decision rules at those parameters in the forecast periods; the
+data periods are unchanged. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-realtime-decomp-backward-model"></a>
+## `forecast_params` in a backward model (`realtime-decomp-backward-model`)
+
+The same call stops earlier in a model without forward-looking variables when `options_.qz_criterium` is empty (`check` and
+`stoch_simul` do not leave it set): `stochastic_solvers.m` compares the eigenvalues with an empty number
+(`nonconformant arguments`). pydyn runs it. `replicate_dynare_bugs=True` stops as Dynare does.
