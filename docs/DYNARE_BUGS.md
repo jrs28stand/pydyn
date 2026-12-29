@@ -1566,3 +1566,23 @@ change. `replicate_dynare_bugs=True` gives Dynare's numbers. The warning fires o
 
 The finite-sample variances of the endogenous prior (a pydyn feature) already used the complete autocovariances.
 
+
+<a id="dynare-bug-smc-estimated-params-bounds"></a>
+## `estimated_params` bounds in `hssmc`, `dsmh` and `dime` (`smc-estimated-params-bounds`)
+
+**What Dynare does.** The manual says the lower and upper bounds of the `estimated_params` block act only during mode finding.
+`estimation/dynare_estimation_1.m` resets them to the support of the priors (line 435) only `if ~issmc(options_)` (line 433).
+So `hssmc.m`, `dsmh.m` and `dime.m` receive the bounds cut by `estimated_params` (`mh_bounds`), and the posterior is truncated there.
+`dime.m` also builds its change of variables from them. It is the fault of `mcmc-estimated-params-bounds` in the other samplers.
+
+**Example.** `y = rho*y(-1) + e` with uniform priors on `rho` over (0, 0.999) and on the standard deviation of `e` over (0.001, 0.1),
+and bounds (0.45, 0.65) and (0.019, 0.022) in `estimated_params`. Log marginal data density:
+
+| sampler | Dynare | pydyn (the bounds play no part) |
+|---|---|---|
+| `hssmc` | 145.75 | 141.96 |
+| `dsmh` | 145.74 | 142.02 |
+
+**What pydyn does.** The posterior of these samplers is truncated at the priors' support only (`prior_trunc` applies), so bounds
+given in `estimated_params` change nothing. `replicate_dynare_bugs=True` truncates as Dynare does. The warning fires when a
+parameter vector falls between the two bounds (`dime`: when the two differ). The online filter is not affected.

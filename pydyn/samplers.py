@@ -42,8 +42,8 @@ support (``prior_trunc`` applied) as bounds, but the samplers check their propos
 search, the prior support intersected with the bounds of the ``estimated_params`` block (``sampler_options.bounds``
 set in ``check_posterior_sampler_options.m``), and the slice sampler steps out within those. The manual says the
 ``estimated_params`` bounds have no consequence for the MCMC; Dynare's code does otherwise, and pydyn follows the code.
-``hssmc`` and ``dsmh`` do not get the reset bounds at all (``if ~issmc`` in dynare_estimation_1.m): their posterior kernel is
-truncated at the ``estimated_params`` bounds, in pydyn too (``AS_DYNARE``).
+``hssmc``, ``dsmh`` and ``dime`` do not get the reset bounds in Dynare (``if ~issmc`` in dynare_estimation_1.m); pydyn gives them the
+prior's support (``smc-estimated-params-bounds``, :func:`_smc_kernel_bounds`).
 
 Random numbers: ``rng='octave'`` reproduces Dynare under Octave (:mod:`pydyn.octave_rng`): chain ``j`` uses Octave's
 ``rand``/``randn`` seeded as Dynare seeds it, the starting points of several chains come from the global seed, so a
@@ -1777,34 +1777,29 @@ def kitagawa(weights, noise, m=None):
     return out
 
 
-#: places where Dynare 7.2 looks wrong and no ruling has been given: pydyn does as Dynare in both modes (a key taken out of this
-#: set gives the default mode the corrected behaviour)
-AS_DYNARE = {
-    "smc_estimated_params_bounds",     # hssmc, dsmh: the estimated_params bounds truncate the posterior (not reset as for MCMC)
-}
-
-
-def _as_dynare(key, model):
-    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 def _smc_kernel_bounds(est):
-    """The bounds of the posterior kernel in hssmc.m and dsmh.m (``mh_bounds``): dynare_estimation_1.m resets the mode search's
-    bounds (the prior's support intersected with the ``estimated_params`` bounds) only ``if ~issmc``, so the SMC posterior is
-    truncated at the ``estimated_params`` bounds."""
-    plb, pub = est.prior.bounds(est.options["prior_trunc"])
-    if _as_dynare("smc_estimated_params_bounds", est.model):
-        return np.asarray(est.lb, float), np.asarray(est.ub, float)
-    return plb, pub
+    """``(lb, ub, check)``: the bounds of the posterior kernel of ``hssmc``, ``dsmh`` and ``dime``, the prior's support.  hssmc.m,
+    dsmh.m and dime.m get ``mh_bounds``, which dynare_estimation_1.m resets from the mode search's bounds (the support cut by the
+    ``estimated_params`` bounds) only ``if ~issmc``, so Dynare truncates the posterior at the ``estimated_params`` bounds
+    (``smc-estimated-params-bounds``; ``replicate_dynare_bugs`` does as Dynare).  ``check(x)`` warns when a parameter vector falls
+    where the two differ."""
+    plb, pub = est.support
+    lb, ub = np.asarray(est.lb, float), np.asarray(est.ub, float)
+    replicate = bool(getattr(est.model, "_replicate_dynare_bugs", False))
+
+    def check(x):
+        if (np.any(x < lb) or np.any(x > ub)) and np.all(x >= plb) and np.all(x <= pub):
+            dynare_bug("smc-estimated-params-bounds", replicate, est.model)
+    return (*((plb, pub), (lb, ub))[replicate], check)
 
 
 def _smc_setup(est, rng, random, seed, n, name):
     trunc = est.options["prior_trunc"]
     lb, ub = est.prior.bounds(trunc)                  # the initial particles: draws from the priors (Prior.admissible)
-    kernel_bounds = _smc_kernel_bounds(est)
+    klb, kub, check = _smc_kernel_bounds(est)
 
-    def posterior(x, bounds=kernel_bounds):
+    def posterior(x, bounds=(klb, kub)):
+        check(x)
         return est.log_posterior(x, bounds=bounds)
 
     def tempered(x, lam):
@@ -1955,7 +1950,7 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
     a0, a1 = float(opts["alpha0"]), float(opts["alpha1"])
     npar = est.n
     lb, ub, tempered, r, gen = _smc_setup(est, rng, random, seed, N * G, "dsmh")
-    mlb, mub = _smc_kernel_bounds(est)                  # dsmh.m tests its proposals against mh_bounds
+    mlb, mub, check = _smc_kernel_bounds(est)           # dsmh.m tests its proposals against mh_bounds
     T = est.nobs
     lambda1 = 1 / (10 * npar * T)
     lam = np.exp((H - np.arange(1, H + 1)) / (H - 1) * math.log(lambda1))
@@ -1986,6 +1981,7 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
             for j in range(G):
                 for _ in range(K):
                     cand = p0[j] + math.sqrt(c) * (Oc @ np.atleast_1d(r.randn(npar)))
+                    check(cand)
                     if np.all(cand >= mlb) and np.all(cand <= mub):
                         tx, lx = tempered(cand, lam[i])
                         if np.isfinite(lx) and r.rand() < _exp(tx - t0[j]):
@@ -2021,6 +2017,7 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
                         p0[j], ti0[j], l0[j], tm0[j] = param[indx], tlp_i[indx], ll[indx], tlp_prev[indx]
                 else:
                     cand = p0[j] + math.sqrt(c) * (Oc @ np.atleast_1d(r.randn(npar)))
+                    check(cand)
                     if np.all(cand >= mlb) and np.all(cand <= mub):
                         tx, lx = tempered(cand, lam[i])
                         if np.isfinite(lx) and u2 < _exp(tx - ti0[j]):

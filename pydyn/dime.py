@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
 #: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
@@ -186,7 +187,12 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
         first = niter - tune
     log = print if verbose else (lambda *_: None)
 
-    mlb, mub = np.asarray(est.lb, float), np.asarray(est.ub, float)             # mh_bounds
+    # mh_bounds: the prior's support; Dynare's are cut by the estimated_params bounds, in the kernel and in the change of variables
+    plb_, pub_ = est.support
+    mlb, mub = np.asarray(est.lb, float), np.asarray(est.ub, float)
+    if not (np.array_equal(mlb, plb_) and np.array_equal(mub, pub_)):
+        if not dynare_bug("smc-estimated-params-bounds", bool(getattr(model, "_replicate_dynare_bugs", False)), model):
+            mlb, mub = plb_, pub_
     plb, pub, tempered, r, gen = S._smc_setup(est, rng, random, seed, nchain, "dime")
 
     def kernel(x, bounds=(mlb, mub)):
