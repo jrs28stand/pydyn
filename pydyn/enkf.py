@@ -592,6 +592,30 @@ class EnKFResult:
         return -self.LIK
 
 
+class _Lean(EnKFResult):
+    """The result of a run for the likelihood only: the means of the carried state come from a second run when they are asked for."""
+    _again = _means = None
+
+    def _get(self, k):
+        if self._means is None:
+            res = self._again()
+            self._means = res.predicted, res.filtered
+        return self._means[k]
+
+    predicted = property(lambda self: self._get(0), lambda self, v: None)
+    filtered = property(lambda self: self._get(1), lambda self, v: None)
+
+    def __reduce__(self):                                # (the second run needs the transition, which cannot be pickled in general)
+        d = {k: v for k, v in self.__dict__.items() if k not in ("_again", "_means")}
+        return _restored, (d, self.predicted, self.filtered)
+
+
+def _restored(d, predicted, filtered):
+    res = EnKFResult(d["LIK"], d["lik"], predicted, filtered)
+    res.__dict__.update(d)
+    return res
+
+
 _LOG2PI = float(np.log(2 * np.pi))
 
 
@@ -619,13 +643,14 @@ def _unbiased_logpdf(v, W, N):
 
 
 def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample=0, store=False, injected=None,
-                obs_rows=None, singular_tol=1e-13, path=None):
+                obs_rows=None, singular_tol=1e-13, path=None, means=True):
     """The ensemble Kalman filter.
 
     ``Y`` (p, T): data in deviations, NaN = missing.  ``H`` (p, p): measurement-error covariance (may be zero).
     ``s``: :func:`settings`.  ``presample``: periods left out of the likelihood.  ``injected``: dict ``initial``
     (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests).  ``path``:
-    ``[(trans, Sigma_e)]`` of every period (heteroskedastic_filter); the initial ensemble is that of ``trans``."""
+    ``[(trans, Sigma_e)]`` of every period (heteroskedastic_filter); the initial ensemble is that of ``trans``.  ``means=False``: the
+    likelihood is enough (``predicted`` and ``filtered`` are then computed when they are read)."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -634,6 +659,13 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rootQ, rootH = sym_root(Sigma_e), sym_root(H)
     n_exo = rootQ.shape[0]
+    if (isinstance(trans, EngineTransition) and path is None and not injected and singular_tol == 1e-13 and s["update"] == "sqrt"
+            and s["density"] == "gaussian" and not s["clip"] > 0 and not s["unbiased"] and not s["rotation"]):
+        res = _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means)
+        if res is not None:
+            if type(res) is _Lean:
+                res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows)
+            return res
     X = np.array(injected["initial"], float) if "initial" in injected else trans.initial(draws)
     N = X.shape[1]
     max_failed = int(np.floor(s["max_failures"] * N + 1e-9))
@@ -773,6 +805,31 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         raise EnKFError("the likelihood is NaN or Inf", "not_finite")
     res.binding_share = share if share.shape[1] else None
     res.store = st
+    return res
+
+
+def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):
+    """``enkf_filter`` through ``enkf_kernel``, or None."""
+    from . import enkf_kernel as _ek
+    first = trans.dim - trans.n                          # the observed rows are rows of the total
+    if not _rl.regroup() or rows.min(initial=first) < first:
+        return None
+    trans.max_failed = int(np.floor(s["max_failures"] * draws.N + 1e-9))
+    got = _ek.run(trans, Y, H, rootQ, s, draws, rows - first, means or store, store)
+    if got is None:
+        return None
+    low, maha = got["stats"].T
+    lik, seen = got["lik"], np.isfinite(low)
+    res = EnKFResult(0.0, lik, got["predicted"], got["filtered"]) if means or store else _Lean(0.0, lik, None, None)
+    res.LIK = float(lik[presample:].sum())
+    if not np.isfinite(res.LIK):
+        raise EnKFError("the likelihood is NaN or Inf", "not_finite")
+    res.failed_periods, res.failed_members, res.last_error = got["failed"], sum(k for _, k in got["failed"]), got["last_error"]
+    res.min_eig, res.max_mahalanobis = float(low[seen].min(initial=np.inf)), float(maha[seen].max(initial=0.0))
+    res.near_singular = (np.flatnonzero(low < 1e-8) + 1).tolist()
+    res.binding_share = got["share"] if got["share"].shape[1] else None
+    if store:
+        res.store = {k: got[k] for k in ("initial", "prior", "post", "shocks_prior", "shocks")}
     return res
 
 

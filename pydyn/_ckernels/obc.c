@@ -241,8 +241,30 @@ static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_
 }
 
 /* HigherOrderRegime._guess_verify_many for one point and one or more constraints (at most 8): q = (pa (nb T), condition variables (N k)).
- * jb: the constraint of every block */
-static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, double *w, const fac_t **f_)
+ * jb: the constraint of every block.  z: NULL, or the inputs of the wedge equations are not in q yet and are computed there when a guess needs them */
+typedef struct { const double *G, *c, *x; int m; key_t_ have; } lazy_t;      /* row i: c[i] + G(i, :) x, G by rows (m columns) */
+
+CLONES
+static double dotp(int n, const double *a, const double *b)
+{
+    double s[8] = {0.0}, t = 0.0;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) for (int j = 0; j < 8; j++) s[j] += a[i + j] * b[i + j];
+    for (; i < n; i++) t += a[i] * b[i];
+    return ((s[0] + s[4]) + (s[1] + s[5])) + ((s[2] + s[6]) + (s[3] + s[7])) + t;
+}
+
+static void need(lazy_t *z, double *q, int n, const int *ix)
+{
+    for (int j = 0; j < n; j++) {
+        const int i = ix[j];
+        if (z->have.w[i >> 6] >> (i & 63) & 1) continue;
+        z->have.w[i >> 6] |= 1ull << (i & 63);
+        q[i] = z->c[i] + dotp(z->m, z->G + (size_t)i * (size_t)z->m, z->x);
+    }
+}
+
+static int regime_solve_(lcp_t *o, const int *jb, double *q, lazy_t *lz, int maxit, double *w, const fac_t **f_)
 {
     const int T = o->T, N = o->N, nb = o->nb, k = o->k, ns = o->ns;
     uint8_t Z[4 * 64 * WORDS + 1], bi[4 * 64 * WORDS + 1], re[4 * 64 * WORDS + 1];
@@ -262,6 +284,7 @@ static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, dou
         if (n) {
             f = factor(o, &K, n, ix);
             if (!f->kind) goto end;
+            if (lz) need(lz, q, n, ix);
             for (int i = 0; i < n; i++) b[i] = q[ix[i]];
             apply(o, f, 1, b, x);
         }
@@ -283,6 +306,11 @@ static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, dou
 end:
     free(seen);
     return ok;
+}
+
+static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, double *w, const fac_t **f_)
+{
+    return regime_solve_(o, jb, (double *)q, NULL, maxit, w, f_);
 }
 
 /* the wedges of R columns: Q (nr x R, by rows), W (ns x R, by rows), ok (R).  jb: NULL for the LCP */
@@ -835,4 +863,492 @@ int pydyn_obc_first_order(lcp_t *l, int n, int m, int nx, const int *st, const d
     }
     free(x);
     return t;
+}
+
+/* ================================================================================================= the ensemble filter
+ * enkf.enkf_filter for an EngineTransition of order 1 or 2 without cubature, square-root update, Gaussian density.  Carried: the state variables s of
+ * the total (ns x N, by rows), at order 2 also those of the first-order component x1; the rows of the result (all blocks of all variables) only
+ * when asked for.  Every matrix by rows. */
+enum { Row = 101, NoT = 111, Tr = 112 };
+typedef void (*gemm_t)(int, int, int, bint, bint, bint, double, const double *, bint, const double *, bint, double, double *, bint);
+typedef void (*syevd_t)(const char *, const char *, bint *, double *, bint *, double *, double *, bint *, bint *, bint *, bint *);
+typedef void (*gesdd_t)(const char *, bint *, bint *, double *, bint *, double *, double *, bint *, double *, bint *, double *, bint *, bint *, bint *);
+static gemm_t c_gemm;
+static syevd_t f_syevd;
+static gesdd_t f_gesdd;
+void pydyn_enkf_set(void *gemm, void *syevd, void *gesdd) { c_gemm = (gemm_t)gemm; f_syevd = (syevd_t)syevd; f_gesdd = (gesdd_t)gesdd; }
+
+static void mul(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc)
+{
+    if (m && n && k) c_gemm(Row, ta ? Tr : NoT, tb ? Tr : NoT, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+    else if (be == 0.0) for (int i = 0; i < m; i++) for (int j = 0; j < n; j++) C[(size_t)i * (size_t)ldc + (size_t)j] = 0.0;
+}
+
+/* eigenvalues w (ascending) and vectors of the symmetric A (n x n), vectors in the ROWS of A */
+static int eigh(int n, double *A, double *w)
+{
+    bint N = n, lw = 1 + 6 * (bint)n + 2 * (bint)n * n, li = 3 + 5 * (bint)n, info = 0;
+    double *wk = (double *)xmalloc(sizeof(double) * (size_t)lw);
+    bint *iw = (bint *)xmalloc(sizeof(bint) * (size_t)li);
+    f_syevd("V", "L", &N, A, &N, w, wk, &lw, iw, &li, &info);
+    free(wk); free(iw);
+    return (int)info;
+}
+
+typedef struct {
+    int N, T, p, ns, nx, nt, order, nq, ngt, nxx, nws, nc, nb, len, orth, n, dim, npc;
+    const double *Z;                                     /* T x nx x N: the standard normals */
+    const double *rootQ, *H, *Y;                         /* nx x nx, p x p, T x p (NaN: missing) */
+    const double *B, *Qd, *c2;                           /* total before the wedges, rows nt (first the ns states, then the p series): B [s; u] + Qd z2 + c2 */
+    const double *Fs;                                    /* order 2: x1 = Fs [x1; u] */
+    const int *qa, *qb;                                  /* z2: products of two rows of [x1; u] */
+    const int *gt, *xa, *xb;                             /* the solver's inputs: rows of the total before the wedges, products of the new x1, then s and u */
+    const double *G, *Gt, *q0;                           /* nr x nz (nz = ngt + nxx + ns + nx); Gt: its transpose */
+    const double *V0t;                                   /* nws x nt */
+    const int *jb, *row0;
+    double *s, *x1, *U, *Uz;                             /* ns x N, ns x N, nx x N; x1 of the period before (ns x N) */
+    double *lik;                                         /* T: minus the log density */
+    double *share;                                       /* T x nc */
+    double *stats;                                       /* T x 2: smallest eigenvalue (NaN: nothing observed), v' S^-1 v / number observed */
+    /* members without a solution of the fast solver, handed over */
+    int *open; double *wopen; uint8_t *fopen_, *failed;  /* N; N x nws; N x nc; N */
+    int nopen, t, phase, code, where;
+    double info;
+    /* everything of the result (dim > 0): X (dim x N) = y1, [y2], o, total */
+    double *X;
+    const double *ghx, *ghu, *Qf, *c2f, *P, *V0;         /* n x ns, n x nx, n x nq, n, n x npc, nws x n */
+    const int *ist, *ov, *pc;
+    double *predicted, *filtered;                        /* T x dim */
+    double *prior, *post, *shp, *shs;                    /* NULL or T x dim x N, T x nx x N */
+    void *work;
+} enkf_t;
+
+typedef struct { double *tp, *z2, *Zq, *Q, *W, *su, *mean, *A, *K, *R, *ZL, *C, *D, *z; } wk_t;
+
+/* sums of rows */
+CLONES
+static double rowsum(int n, const double *x) { double s[4] = {0.0}, t = 0.0; int i = 0; for (; i + 4 <= n; i += 4) for (int j = 0; j < 4; j++) s[j] += x[i + j]; for (; i < n; i++) t += x[i]; return (s[0] + s[1]) + (s[2] + s[3]) + t; }
+CLONES
+static void shift(int n, double *restrict x, double c) { for (int i = 0; i < n; i++) x[i] += c; }
+CLONES
+static void times(int n, const double *a, const double *b, double *restrict c) { for (int i = 0; i < n; i++) c[i] = a[i] * b[i]; }
+CLONES
+static void scaled(int n, double f, const double *a, double m, double *restrict c) { for (int i = 0; i < n; i++) c[i] = (a[i] - m) * f; }
+
+/* x = K^-1 x for the Cholesky factor L (r x r, by rows) and m right-hand sides (r x m by rows) */
+static void chsolve(int r, const double *L, int m, double *x)
+{
+    for (int i = 0; i < r; i++) {
+        double *a = x + i * m;
+        for (int j = 0; j < i; j++) { const double t = L[i * r + j], *b = x + j * m; for (int c = 0; c < m; c++) a[c] -= t * b[c]; }
+        for (int c = 0; c < m; c++) a[c] /= L[i * r + i];
+    }
+    for (int i = r - 1; i >= 0; i--) {
+        double *a = x + i * m;
+        for (int j = i + 1; j < r; j++) { const double t = L[j * r + i], *b = x + j * m; for (int c = 0; c < m; c++) a[c] -= t * b[c]; }
+        for (int c = 0; c < m; c++) a[c] /= L[i * r + i];
+    }
+}
+
+/* enkf._basis and the projections of enkf._orthogonalise: z (k x N, centred rows) without the directions of A (m x N, centred rows, overwritten).
+ * A direction of relative variance w (largest: w0) keeps the share (c^2 / (w^2 + c^2))^2 with c = 1e-7 w0.  Where every direction is either well
+ * determined (w > 1e-5 w0) or an exact linear combination of the others, that is the projection on the complement plus c^4 (A'A)^-4 z, from the
+ * normal equations applied twice; else by the singular value decomposition as in Python.  Returns the number of directions, -1: LAPACK failed */
+static int project(int m, int k, int N, double *A, double *z, int k_left)
+{
+    double *sd = (double *)xmalloc(sizeof(double) * (size_t)(m + 1)), mx = 0.0;
+    int m1 = 0, r = 0, out = 0;
+    for (int i = 0; i < m; i++) { const double *a = A + (size_t)i * (size_t)N; sd[i] = sqrt(dotp(N, a, a)); if (sd[i] > mx) mx = sd[i]; }
+    for (int i = 0; i < m; i++) if (sd[i] > 1e-12 * (mx > 1.0 ? mx : 1.0)) {
+        scaled(N, 1.0 / sd[i], A + (size_t)i * (size_t)N, 0.0, A + (size_t)m1 * (size_t)N); m1++;
+    }
+    free(sd);
+    if (!m1) return 0;
+    m = m1;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *K = (double *)xmalloc(sizeof(double) * (8 * mm + (size_t)(6 * m + 1) + 4 * (size_t)m * (size_t)(m + k) + (size_t)(2 * m + k) * (size_t)N));
+    double *L = K + mm, *d = L + mm, *Kr = d + 2 * m, *Ki = Kr + mm, *Tm = Ki + mm, *LT = Tm + mm, *Cf = LT + mm, *v = Cf + 2 * mm, *u = v + m, *y = u + m,
+           *y2 = y + (size_t)m * (size_t)(m + k), *Ar = y2 + (size_t)m * (size_t)(m + k), *zz = Ar + (size_t)m * (size_t)N;
+    int *pv = (int *)xmalloc(sizeof(int) * (size_t)m), good;
+    mul(0, 1, m, m, N, 1.0, A, N, A, N, 0.0, K, m);
+    /* pivoted Cholesky factorisation: the directions that are not combinations of the others */
+    for (int i = 0; i < m; i++) { pv[i] = i; d[i] = K[i * m + i]; }
+    memset(L, 0, sizeof(double) * mm);
+    for (; r < m; r++) {
+        int b = r;
+        for (int i = r + 1; i < m; i++) if (d[pv[i]] > d[pv[b]]) b = i;
+        if (!(d[pv[b]] > 1e-12)) break;
+        int t = pv[b]; pv[b] = pv[r]; pv[r] = t;
+        const double q = sqrt(d[t]);
+        L[t * m + r] = q;
+        for (int i = r + 1; i < m; i++) {
+            const int a = pv[i];
+            double e = K[a * m + t];
+            for (int j = 0; j < r; j++) e -= L[a * m + j] * L[t * m + j];
+            L[a * m + r] = e / q; d[a] -= L[a * m + r] * L[a * m + r];
+        }
+    }
+    const int e = m - r;                                  /* rows to be checked: combinations of the others */
+    double nrm = 0.0, w0 = 0.0;
+    for (int i = 0; i < r; i++) for (int j = 0; j < r; j++) { Kr[i * r + j] = j <= i ? L[pv[i] * m + j] : 0.0; Ki[i * r + j] = i == j; }
+    chsolve(r, Kr, r, Ki);
+    for (int i = 0; i < r * r; i++) nrm += Ki[i] * Ki[i];
+    nrm = sqrt(nrm);                                      /* 1 / nrm: a lower bound of the smallest relative variance */
+    for (int i = 0; i < m; i++) w0 += K[i * m + i];       /* (an upper bound of the largest) */
+    good = isfinite(nrm) != 0;
+    if (good && nrm * w0 > 3e3) {                         /* the largest one by the power method */
+        double old = 0.0;
+        for (int i = 0; i < m; i++) v[i] = 1.0 + 0.01 * i;
+        for (int it = 0; it < 100; it++) {
+            double t = 0.0, l = 0.0;
+            for (int i = 0; i < m; i++) { u[i] = dotp(m, K + i * m, v); t += u[i] * u[i]; }
+            t = sqrt(t);
+            for (int i = 0; i < m; i++) { l += u[i] * v[i]; v[i] = u[i] / t; }
+            if (it) w0 = l;
+            if (it > 3 && fabs(l - old) < 1e-7 * l) break;
+            old = l;
+        }
+        good = nrm * w0 < 1e5;
+    }
+    if (good) {
+        for (int i = 0; i < r; i++) memcpy(Ar + (size_t)i * (size_t)N, A + (size_t)pv[i] * (size_t)N, sizeof(double) * (size_t)N);
+        memcpy(zz, z, sizeof(double) * (size_t)k * (size_t)N);
+        for (int i = 0; i < e; i++) memcpy(zz + (size_t)(k + i) * (size_t)N, A + (size_t)pv[r + i] * (size_t)N, sizeof(double) * (size_t)N);
+        const int c = k + e;
+        for (int it = 0; it < 2; it++) {
+            double *yy = it ? y2 : y;
+            mul(0, 1, r, c, N, 1.0, Ar, N, zz, N, 0.0, yy, c);
+            chsolve(r, Kr, c, yy);
+            mul(1, 0, c, N, r, -1.0, yy, c, Ar, N, 1.0, zz, N);
+        }
+        for (int i = 0; i < e && good; i++) { const double *a = zz + (size_t)(k + i) * (size_t)N; good = dotp(N, a, a) < 1e-26; }
+        const double c4 = pow(1e-7 * w0 * nrm, 4.0);
+        if (good && c4 > 1e-14) {                         /* what the damping leaves of the weakest directions */
+            /* A = [1; Cf'] Ar, so A'A = Ar' T Ar with T = 1 + Cf Cf'; its inverse on the span: coefficients y -> Kr^-1 T^-1 y */
+            for (int i = 0; i < r; i++) for (int j = 0; j <= i; j++) {
+                double t = i == j ? 1.0 : 0.0;
+                for (int l = 0; l < e; l++) t += (y[i * c + k + l] + y2[i * c + k + l]) * (y[j * c + k + l] + y2[j * c + k + l]);
+                Tm[i * r + j] = t;
+            }
+            for (int j = 0; j < r; j++) for (int i = j; i < r; i++) {
+                double t = Tm[i * r + j];
+                for (int l = 0; l < j; l++) t -= LT[i * r + l] * LT[j * r + l];
+                LT[i * r + j] = i == j ? sqrt(t) : t / LT[j * r + j];
+            }
+            for (int i = 0; i < r; i++) for (int j = 0; j < k; j++) y2[i * k + j] = (y[i * c + j] + y2[i * c + j]) * pow(1e-7 * w0, 4.0);
+            for (int it = 0; it < 4; it++) { chsolve(r, LT, k, y2); chsolve(r, Kr, k, y2); }
+            mul(1, 0, k, N, r, 1.0, y2, k, Ar, N, 1.0, zz, N);
+        }
+        if (good && N > k_left + r + 1) memcpy(z, zz, sizeof(double) * (size_t)k * (size_t)N);
+        out = r;
+    }
+    free(pv); free(K);
+    if (good) return out;
+    /* numpy.linalg.svd of A */
+    bint M = N, n = m, lw = -1, info = 0;
+    double q;
+    double *s = (double *)xmalloc(sizeof(double) * (mm + (size_t)m + (size_t)m * (size_t)k * 2 + (size_t)m * (size_t)N)), *Vt = s + m, *c1 = Vt + mm, *Un = c1 + 2 * m * k;
+    bint *iw = (bint *)xmalloc(sizeof(bint) * 8 * (size_t)m);
+    f_gesdd("S", &M, &n, A, &M, s, Un, &M, Vt, &n, &q, &lw, iw, &info);
+    lw = (bint)q;
+    double *w = (double *)xmalloc(sizeof(double) * (size_t)lw);
+    f_gesdd("S", &M, &n, A, &M, s, Un, &M, Vt, &n, w, &lw, iw, &info);
+    out = 0;
+    for (int i = 0; i < m && !info; i++) {
+        const double a = s[i] * s[i], c = 1e-7 * s[0] * s[0], f = a * a / (a * a + c * c);
+        if (!(f > 1e-12)) continue;
+        if (out != i) memcpy(Un + (size_t)out * (size_t)N, Un + (size_t)i * (size_t)N, sizeof(double) * (size_t)N);
+        for (int j = 0; j < N; j++) Un[(size_t)out * (size_t)N + (size_t)j] *= sqrt(f);
+        out++;
+    }
+    if (!info && N > k_left + out + 1) for (int it = 0; it < 2; it++) {
+        mul(0, 1, k, out, N, 1.0, z, N, Un, N, 0.0, c1, out);
+        mul(0, 0, k, N, out, -1.0, c1, out, Un, N, 1.0, z, N);
+    }
+    free(w); free(iw); free(s);
+    return info ? -1 : out;
+}
+
+/* the period's shocks U = rootQ z, with z orthogonal to the state variables and to last period's shocks */
+static int shocks_of(enkf_t *h, wk_t *k, int t)
+{
+    const int N = h->N, nx = h->nx, ns = h->ns, m = ns + nx;
+    const double *Z = h->Z + (size_t)t * (size_t)nx * (size_t)N, *st = h->order == 2 ? h->x1 : h->s;
+    double *z = k->z;
+    const size_t nn = (size_t)N;
+    if (!h->orth || !nx || N <= nx + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
+    for (int i = 0; i < m; i++) { const double *a = i < ns ? st + (size_t)i * nn : h->U + (size_t)(i - ns) * nn; scaled(N, 1.0, a, rowsum(N, a) / N, k->A + (size_t)i * nn); }
+    for (int i = 0; i < nx; i++) { const double *a = Z + (size_t)i * nn; scaled(N, 1.0, a, rowsum(N, a) / N, z + (size_t)i * nn); }
+    const int r = project(m, nx, N, k->A, z, nx);
+    if (r < 0) return -1;
+    if (N <= nx + r + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
+    double *S = k->K, *w = S + nx * nx, *R = w + nx, *R2 = R + nx * nx;
+    mul(0, 1, nx, nx, N, 1.0 / (N - 1), z, N, z, N, 0.0, S, nx);
+    if (eigh(nx, S, w)) return -1;
+    if (w[0] <= 1e-10 * w[nx - 1]) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, z, N, 0.0, h->U, N); return 0; }
+    for (int i = 0; i < nx; i++) for (int j = 0; j < nx; j++) { double a = 0.0; for (int l = 0; l < nx; l++) a += S[l * nx + i] * S[l * nx + j] / sqrt(w[l]); R[i * nx + j] = a; }
+    mul(0, 0, nx, nx, nx, 1.0, h->rootQ, nx, R, nx, 0.0, R2, nx);
+    mul(0, 0, nx, N, nx, 1.0, R2, nx, z, N, 0.0, h->U, N);
+    return 0;
+}
+
+static void products(int N, int nq, const int *a, const int *b, const double *x1, int ns, const double *u, double *out)
+{
+    const size_t nn = (size_t)N;
+    for (int i = 0; i < nq; i++)
+        times(N, a[i] < ns ? x1 + (size_t)a[i] * nn : u + (size_t)(a[i] - ns) * nn, b[i] < ns ? x1 + (size_t)b[i] * nn : u + (size_t)(b[i] - ns) * nn, out + (size_t)i * nn);
+}
+
+/* the members' next period up to the wedges, and the wedges */
+static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
+{
+    const int N = h->N, ns = h->ns, nx = h->nx, nt = h->nt, nz = h->ngt + h->nxx + ns + nx, m1 = h->ngt + h->nxx, nw = h->nws, nr = l->nr, lo = l->regime ? nw : 0;
+    const size_t nn = (size_t)N;
+    /* [s; u] and, at order 2, [x1; u] */
+    memcpy(k->su, h->s, sizeof(double) * (size_t)ns * nn); memcpy(k->su + (size_t)ns * nn, h->U, sizeof(double) * (size_t)nx * nn);
+    mul(0, 0, nt, N, ns + nx, 1.0, h->B, ns + nx, k->su, N, 0.0, k->tp, N);
+    if (h->order == 2) {
+        if (h->nq) {
+            products(N, h->nq, h->qa, h->qb, h->x1, ns, h->U, k->z2);
+            mul(0, 0, nt, N, h->nq, 1.0, h->Qd, h->nq, k->z2, N, 1.0, k->tp, N);
+        }
+        for (int i = 0; i < nt; i++) if (h->c2[i] != 0.0) shift(N, k->tp + (size_t)i * nn, h->c2[i]);
+        memcpy(k->R, h->x1, sizeof(double) * (size_t)ns * nn); memcpy(k->R + (size_t)ns * nn, h->U, sizeof(double) * (size_t)nx * nn);
+        mul(0, 0, ns, N, ns + nx, 1.0, h->Fs, ns + nx, k->R, N, 0.0, h->x1, N);
+    }
+    /* the solver's inputs, one member after the other */
+    for (int j = 0; j < h->ngt; j++) { const double *a = k->tp + (size_t)h->gt[j] * nn; for (int i = 0; i < N; i++) k->Zq[(size_t)i * (size_t)nz + (size_t)j] = a[i]; }
+    for (int j = 0; j < h->nxx; j++) {
+        const double *a = h->x1 + (size_t)h->xa[j] * nn, *b = h->x1 + (size_t)h->xb[j] * nn;
+        for (int i = 0; i < N; i++) k->Zq[(size_t)i * (size_t)nz + (size_t)(h->ngt + j)] = a[i] * b[i];
+    }
+    for (int j = 0; j < ns + nx; j++) { const double *a = k->su + (size_t)j * nn; for (int i = 0; i < N; i++) k->Zq[(size_t)i * (size_t)nz + (size_t)(m1 + j)] = a[i]; }
+    mul(0, 0, N, nr - lo, m1, 1.0, k->Zq, nz, h->Gt + lo, nr, 0.0, k->Q + lo, nr);
+    h->nopen = 0;
+    memset(h->failed, 0, nn);
+    double *sh = h->share + (size_t)t * (size_t)h->nc;
+    for (int c = 0; c < h->nc; c++) sh[c] = 0.0;
+    double *w = k->D, *dv = w + nw;
+    if (h->dim) memset(k->W, 0, sizeof(double) * nn * (size_t)nw);
+    for (int i = 0; i < N; i++) {
+        double *q = k->Q + (size_t)i * (size_t)nr;
+        const double *x = k->Zq + (size_t)i * (size_t)nz;
+        const fac_t *f;
+        for (int j = lo; j < nr; j++) q[j] += h->q0[j];
+        int ok;
+        if (l->regime) {
+            lazy_t z = {h->G, h->q0, x, nz, {{0}}};
+            ok = regime_solve_(l, h->jb, q, &z, 60, w, &f);
+        } else {
+            for (int c = 0; c < h->nc; c++) q[h->row0[c]] += dotp(ns + nx, h->G + (size_t)h->row0[c] * (size_t)nz + m1, x + m1);
+            ok = lcp_solve(l, q, 60, w, &f);
+        }
+        if (!ok) { h->open[h->nopen++] = i; continue; }
+        if (!f) continue;
+        const double wm = absmax(nw, w), tol = 1e-9 * (wm > 1.0 ? wm : 1.0);
+        unsigned on = 0;
+        for (int b = 0; b < h->nb; b++) if (l->regime ? fabs(w[b * h->len]) > tol : w[b * h->len] > tol) on |= 1u << h->jb[b];
+        for (int c = 0; c < h->nc; c++) sh[c] += on >> c & 1;
+        for (int j = 0; j < nt; j++) dv[j] = 0.0;
+        for (int j = 0; j < f->n; j++) { const double a = w[f->ix[j]], *v = h->V0t + (size_t)f->ix[j] * (size_t)nt; for (int c = 0; c < nt; c++) dv[c] += v[c] * a; }
+        for (int j = 0; j < nt; j++) k->tp[(size_t)j * nn + (size_t)i] += dv[j];
+        if (h->dim) memcpy(k->W + (size_t)i * (size_t)nw, w, sizeof(double) * (size_t)nw);
+    }
+}
+
+/* the solutions of the members that were handed over; members without one are replaced by others */
+static void settle(enkf_t *h, wk_t *k, int t)
+{
+    const int N = h->N, nt = h->nt, nw = h->nws;
+    const size_t nn = (size_t)N;
+    double *sh = h->share + (size_t)t * (size_t)h->nc;
+    for (int i = 0; i < h->nopen; i++) {
+        const int m = h->open[i];
+        const double *w = h->wopen + (size_t)i * (size_t)nw;
+        if (h->failed[m]) continue;
+        for (int c = 0; c < h->nc; c++) sh[c] += h->fopen_[(size_t)i * (size_t)h->nc + (size_t)c] != 0;
+        for (int j = 0; j < nw; j++) if (w[j] != 0.0) { const double *v = h->V0t + (size_t)j * (size_t)nt; for (int c = 0; c < nt; c++) k->tp[(size_t)c * nn + (size_t)m] += v[c] * w[j]; }
+        if (h->dim) memcpy(k->W + (size_t)m * (size_t)nw, w, sizeof(double) * (size_t)nw);
+    }
+    for (int c = 0; c < h->nc; c++) sh[c] /= N;
+}
+
+static void replace(int N, const uint8_t *failed, int rows, double *X)
+{
+    int g = -1;
+    for (int b = 0; b < N; b++) {
+        if (!failed[b]) continue;
+        do g = (g + 1) % N; while (failed[g]);            /* the members with a solution in turn */
+        for (int i = 0; i < rows; i++) X[(size_t)i * (size_t)N + (size_t)b] = X[(size_t)i * (size_t)N + (size_t)g];
+    }
+}
+
+/* all rows of the result before the update */
+static void complete(enkf_t *h, wk_t *k, const double *x1_old)
+{
+    const int N = h->N, n = h->n, ns = h->ns, nx = h->nx, bl = h->dim / n;
+    const size_t nn = (size_t)N, b = (size_t)n * nn;
+    double *X = h->X, *y1 = X, *y2 = X + b, *o = X + (size_t)(bl - 2) * b, *tot = o + b, *t = k->R;
+    if (h->order == 1) for (int i = 0; i < ns; i++) memcpy(t + (size_t)i * nn, y1 + (size_t)h->ist[i] * nn, sizeof(double) * nn);
+    else memcpy(t, x1_old, sizeof(double) * (size_t)ns * nn);
+    if (h->order == 2) {
+        double *v = t + (size_t)ns * nn;
+        for (int i = 0; i < ns; i++) memcpy(v + (size_t)i * nn, y2 + (size_t)h->ist[i] * nn, sizeof(double) * nn);
+        mul(0, 0, n, N, ns, 1.0, h->ghx, ns, v, N, 0.0, y2, N);
+        if (h->nq) mul(0, 0, n, N, h->nq, 1.0, h->Qf, h->nq, k->z2, N, 1.0, y2, N);
+        for (int i = 0; i < n; i++) shift(N, y2 + (size_t)i * nn, h->c2f[i]);
+    }
+    mul(0, 0, n, N, ns, 1.0, h->ghx, ns, t, N, 0.0, y1, N);
+    mul(0, 0, n, N, nx, 1.0, h->ghu, nx, h->U, N, 1.0, y1, N);
+    for (int i = 0; i < h->npc; i++) memcpy(t + (size_t)i * nn, o + (size_t)h->pc[i] * nn, sizeof(double) * nn);
+    mul(0, 0, n, N, h->npc, 1.0, h->P, h->npc, t, N, 0.0, o, N);
+    mul(1, 1, n, N, h->nws, 1.0, h->V0, n, k->W, h->nws, 1.0, o, N);
+    for (int i = 0; i < n; i++) {
+        double *a = tot + (size_t)h->ov[i] * nn;
+        const double *c = o + (size_t)h->ov[i] * nn, *d = y1 + (size_t)i * nn, *e = y2 + (size_t)i * nn;
+        if (h->order == 2) for (int j = 0; j < N; j++) a[j] = d[j] + e[j] + c[j];
+        else for (int j = 0; j < N; j++) a[j] = d[j] + c[j];
+    }
+}
+
+/* X (rows x N) -> mean + X' (ZL' a / (N - 1)) + X' + X' ZL' K ZL / (N - 1), X' the deviations from the mean: the square-root update */
+static void update(enkf_t *h, wk_t *k, int rows, double *X, int q, const double *K, const double *a, double *mean_out)
+{
+    const int N = h->N;
+    const size_t nn = (size_t)N;
+    double *mean = k->mean, *C = k->C, *D = C + (size_t)rows * (size_t)q;
+    for (int i = 0; i < rows; i++) { double *x = X + (size_t)i * nn; mean[i] = rowsum(N, x) / N; shift(N, x, -mean[i]); }
+    mul(0, 1, rows, q, N, 1.0 / (N - 1), X, N, k->ZL, N, 0.0, C, q);
+    mul(0, 0, rows, q, q, 1.0, C, q, K, q, 0.0, D, q);
+    mul(0, 0, rows, N, q, 1.0, D, q, k->ZL, N, 1.0, X, N);
+    for (int i = 0; i < rows; i++) { const double m = mean[i] + dotp(q, C + (size_t)i * (size_t)q, a); shift(N, X + (size_t)i * nn, m); if (mean_out) mean_out[i] = m; }
+}
+
+/* likelihood and update with the period's data */
+static int observe(enkf_t *h, wk_t *k, int t)
+{
+    const int N = h->N, p = h->p, ns = h->ns, nx = h->nx;
+    const size_t nn = (size_t)N;
+    const double *y = h->Y + (size_t)t * (size_t)p;
+    int *o = (int *)xmalloc(sizeof(int) * (size_t)(p + 1)), q = 0, code = 0;
+    for (int i = 0; i < p; i++) if (isfinite(y[i])) o[q++] = i;
+    const size_t qq = (size_t)q * (size_t)q;
+    double *b = (double *)xmalloc(sizeof(double) * (6 * qq + 6 * (size_t)q + 1)), *S = b, *Li = S + qq, *LH = Li + qq, *E = LH + qq, *K = E + qq, *Ho = K + qq, *ym = Ho + qq,
+           *v = ym + q, *d = v + q, *w = d + q, *a = w + q, *e = a + q, *Z = k->A;
+    if (!q) goto end;
+    for (int i = 0; i < q; i++) {
+        const double *x = k->tp + (size_t)(ns + o[i]) * nn;
+        ym[i] = rowsum(N, x) / N; v[i] = y[o[i]] - ym[i];
+        scaled(N, 1.0, x, ym[i], Z + (size_t)i * nn);
+        for (int j = 0; j < q; j++) Ho[i * q + j] = h->H[o[i] * p + o[j]];
+    }
+    mul(0, 1, q, q, N, 1.0 / (N - 1), Z, N, Z, N, 0.0, S, q);
+    double low = INFINITY;
+    for (int i = 0; i < (int)qq; i++) S[i] += Ho[i];
+    for (int i = 0; i < q; i++) {
+        d[i] = sqrt(S[i * q + i]);
+        const double r = d[i] / (fabs(ym[i]) > 1.0 ? fabs(ym[i]) : 1.0);
+        if (r < low) { low = r; h->where = o[i] + 1; }
+    }
+    if (low <= 1e-13) { code = 2; goto end; }
+    for (int i = 0; i < q; i++) for (int j = 0; j < q; j++) S[i * q + j] /= d[i] * d[j];
+    if (eigh(q, S, w)) { code = 9; goto end; }
+    h->stats[2 * t] = w[0];
+    if (!(w[0] >= 1e-13)) { code = 3; h->info = w[0]; goto end; }
+    double maha = 0.0, ld = 0.0;
+    for (int i = 0; i < q; i++) { a[i] = 0.0; for (int j = 0; j < q; j++) { Li[i * q + j] = S[i * q + j] / sqrt(w[i]) / d[j]; a[i] += Li[i * q + j] * v[j]; } }
+    for (int i = 0; i < q; i++) { maha += a[i] * a[i]; ld += log(w[i]) + 2.0 * log(d[i]); }
+    h->stats[2 * t + 1] = maha / q;
+    h->lik[t] = 0.5 * (q * 1.8378770664093454836 + ld + maha);
+    /* the variance of the whitened anomalies is 1 - Li H Li': their square root of what the data leave, c / s^2 = -1 / (1 + sqrt(1 - s^2)) */
+    mul(0, 0, q, q, q, 1.0, Li, q, Ho, q, 0.0, LH, q);
+    mul(0, 1, q, q, q, 1.0, LH, q, Li, q, 0.0, E, q);
+    if (eigh(q, E, e)) { code = 9; goto end; }
+    for (int i = 0; i < q; i++) for (int j = 0; j < q; j++) {
+        double s = 0.0;
+        for (int l = 0; l < q; l++) s -= E[l * q + i] * E[l * q + j] / (e[l] < 1e-12 ? 1.0 - e[l] : 1.0 + sqrt(e[l]));
+        K[i * q + j] = s;
+    }
+    mul(0, 0, q, N, q, 1.0, Li, q, Z, N, 0.0, k->ZL, N);
+    update(h, k, ns, h->s, q, K, a, NULL);
+    if (h->order == 2) update(h, k, ns, h->x1, q, K, a, NULL);
+    update(h, k, nx, h->U, q, K, a, NULL);
+    if (h->dim) update(h, k, h->dim, h->X, q, K, a, h->filtered + (size_t)t * (size_t)h->dim);
+end:
+    if (!q && h->dim) memcpy(h->filtered + (size_t)t * (size_t)h->dim, h->predicted + (size_t)t * (size_t)h->dim, sizeof(double) * (size_t)h->dim);
+    free(o); free(b);
+    return code;
+}
+
+/* Periods from h->t on.  0: done; 1: members h->open[0 .. nopen-1] of period t need the complete search (their wedges into wopen, binding constraints
+ * into fopen_, failed), then call again; 2: a series without spread (h->where); 3: singular forecast covariance (h->info); 4: not finite; 9: LAPACK */
+int pydyn_enkf_run(lcp_t *l, enkf_t *h)
+{
+    const int N = h->N, ns = h->ns, nx = h->nx, m = ns + nx, p = h->p, dim = h->dim;
+    const size_t nn = (size_t)N, nz = (size_t)(h->ngt + h->nxx + m), rows = (size_t)(dim > m ? dim : m);
+    if (!h->work) {
+        wk_t *k = (wk_t *)xmalloc(sizeof(wk_t));
+        const size_t a = (size_t)(m > p ? m : p) * nn;
+        k->tp = (double *)xmalloc(sizeof(double) * (size_t)h->nt * nn);
+        k->z2 = (double *)xmalloc(sizeof(double) * (size_t)h->nq * nn);
+        k->Zq = (double *)xmalloc(sizeof(double) * nz * nn);
+        k->Q = (double *)xmalloc(sizeof(double) * (size_t)l->nr * nn);
+        k->W = (double *)xmalloc(sizeof(double) * (dim ? (size_t)h->nws * nn : 1));
+        k->su = (double *)xmalloc(sizeof(double) * (size_t)m * nn);
+        k->mean = (double *)xmalloc(sizeof(double) * rows);
+        k->A = (double *)xmalloc(sizeof(double) * a);
+        k->K = (double *)xmalloc(sizeof(double) * (size_t)(3 * nx * nx + nx + 1));
+        k->R = (double *)xmalloc(sizeof(double) * (size_t)(2 * m + h->npc) * nn);
+        k->ZL = (double *)xmalloc(sizeof(double) * (size_t)p * nn);
+        k->C = (double *)xmalloc(sizeof(double) * 2 * rows * (size_t)p);
+        k->D = (double *)xmalloc(sizeof(double) * (size_t)(h->nws + h->nt));
+        k->z = (double *)xmalloc(sizeof(double) * (size_t)nx * nn);
+        h->work = k;
+    }
+    wk_t *k = (wk_t *)h->work;
+    for (; h->t < h->T; h->t++) {
+        const int t = h->t;
+        if (!h->phase) {
+            if (shocks_of(h, k, t)) return 9;
+            if (h->shp) memcpy(h->shp + (size_t)t * (size_t)nx * nn, h->U, sizeof(double) * (size_t)nx * nn);
+            if (h->order == 2) memcpy(h->Uz, h->x1, sizeof(double) * (size_t)ns * nn);
+            transition(l, h, k, t);
+            h->phase = 1;
+            if (h->nopen) return 1;
+        }
+        settle(h, k, t);
+        if (dim) complete(h, k, h->Uz);
+        int bad = 0;
+        for (int i = 0; i < N; i++) bad |= h->failed[i];
+        if (bad) {
+            replace(N, h->failed, h->nt, k->tp);
+            if (h->order == 2) replace(N, h->failed, ns, h->x1);
+            if (dim) replace(N, h->failed, dim, h->X);
+        }
+        memcpy(h->s, k->tp, sizeof(double) * (size_t)ns * nn);
+        for (int i = 0; i < h->nt; i++) if (!isfinite(rowsum(N, k->tp + (size_t)i * nn))) return 4;
+        if (dim) {
+            double *a = h->predicted + (size_t)t * (size_t)dim;
+            for (int i = 0; i < dim; i++) { a[i] = rowsum(N, h->X + (size_t)i * nn) / N; if (!isfinite(a[i])) return 4; }
+            if (h->prior) memcpy(h->prior + (size_t)t * (size_t)dim * nn, h->X, sizeof(double) * (size_t)dim * nn);
+        }
+        const int code = observe(h, k, t);
+        if (code) return code;
+        if (h->post) {
+            memcpy(h->post + (size_t)t * (size_t)dim * nn, h->X, sizeof(double) * (size_t)dim * nn);
+            memcpy(h->shs + (size_t)t * (size_t)nx * nn, h->U, sizeof(double) * (size_t)nx * nn);
+        }
+        h->phase = 0;
+    }
+    return 0;
+}
+
+void pydyn_enkf_free(enkf_t *h)
+{
+    wk_t *k = (wk_t *)h->work;
+    if (!k) return;
+    double *a[] = {k->tp, k->z2, k->Zq, k->Q, k->W, k->su, k->mean, k->A, k->K, k->R, k->ZL, k->C, k->D, k->z};
+    for (size_t i = 0; i < sizeof a / sizeof *a; i++) free(a[i]);
+    free(k);
+    h->work = NULL;
 }

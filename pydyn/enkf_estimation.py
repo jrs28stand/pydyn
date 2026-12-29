@@ -78,9 +78,9 @@ def occbin_problem(est, theta):
     return trans, Y, H, Q, ob_t
 
 
-def run(est, theta, store=False):
+def run(est, theta, store=False, means=True):
     """The ensemble filter at ``theta``: an :class:`pydyn.enkf.EnKFResult` (with ``.transition`` and ``.occbin``).
-    Raises ``_Rejected`` where the likelihood is not defined."""
+    Raises ``_Rejected`` where the likelihood is not defined.  ``means=False``: see ``enkf_filter``."""
     from .obc import OBCError
     trans, Y, H, Q, ob = occbin_problem(est, theta)
     rows = trans.obs_rows_of(est._obs_decl)
@@ -88,7 +88,7 @@ def run(est, theta, store=False):
         if hasattr(trans, "eng"):
             trans.eng.reset_counts()
         res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
-                              presample=int(est.options["presample"]), store=store, obs_rows=rows)
+                              presample=int(est.options["presample"]), store=store, obs_rows=rows, means=means)
         if hasattr(trans, "eng"):
             trans.eng.check_drops()
     except _en.EnKFError as exc:
