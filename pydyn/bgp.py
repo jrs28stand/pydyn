@@ -19,14 +19,8 @@ import time
 import numpy as np
 
 from . import matlab as _ml
+from .dynare_bugs import dynare_bug
 from .matlab import MatlabError, Struct, Unsupported, _F
-
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "bgp_params_12_decimals",        # write.m prints the parameters with %16.12f: digits after the 12th decimal are lost
-}
-
 
 def _fmt_param(v, exact):
     v = float(v)
@@ -207,6 +201,13 @@ def bgpfun(model, z, params=None):
     return np.concatenate(F), np.vstack(J)
 
 
+def _rounded(params, model):
+    """True where Dynare's 12 decimals are to be used: ``replicate_dynare_bugs`` and at least one parameter loses digits."""
+    p = np.asarray(params, float).ravel()
+    lost = any(np.isfinite(v) and float(_fmt_param(v, False)) != v for v in p)
+    return not lost or dynare_bug("bgp-params-12-decimals", getattr(model, "_replicate_dynare_bugs", False), model)
+
+
 class BgpMixin:
     """``bgp.write`` and the function it writes, for the MATLAB code of .mod files."""
 
@@ -216,8 +217,8 @@ class BgpMixin:
     def fn_bgp_write(self, args, nargout):
         if len(args) != 1 or nargout or not isinstance(args[0], Struct):
             raise MatlabError("Invalid call to write")
-        exact = not ("bgp_params_12_decimals" in AS_DYNARE or getattr(self.model, "_replicate_dynare_bugs", False))
         try:
+            exact = not _rounded(args[0]["params"], self.model)          # (no digits lost: Dynare's text)
             text = bgpfun_text(args[0], exact_params=exact)
         except KeyError as exc:
             raise MatlabError(f"invalid use of undefined value (M_.{exc.args[0]})") from None
@@ -258,7 +259,7 @@ class BgpMixin:
         lli = np.asarray(M["lead_lag_incidence"])
         first = -1 if lli.shape[0] == 2 and not float(M["maximum_lag"]) else 0
         p = np.asarray(M["params"], float).ravel()
-        if "bgp_params_12_decimals" in AS_DYNARE or getattr(m, "_replicate_dynare_bugs", False):
+        if _rounded(p, m):
             p = np.array([float(_fmt_param(v, False)) for v in p])
         x = np.zeros(m.n_exo)
         out = []

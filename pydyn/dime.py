@@ -23,21 +23,6 @@ from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "dime_initial_lprob",            # the chains start with their log likelihood as the log posterior (the log prior is missing)
-    "dime_tune_off_by_one",          # tune+1 iterations are kept, and tune = niter stops with an index error
-    "dime_posterior_mean_divisor",   # GetPosteriorMeanVariance.m divides by the number of parameters, not of draws
-    "dime_logpost_index",            # get_posterior_subsample.m reads lprobs at indices that count only the kept iterations
-}
-
-
-def bug(key, model):
-    """True where pydyn has to do as Dynare does."""
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 @dataclass
 class DIMEResult:
     """``chains`` (niter, nchain, parameters) and ``lprobs`` (niter, nchain) as Dynare's ``dime/chains.mat``; ``tune``."""
@@ -178,12 +163,15 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     if tune > niter:
         raise S.SamplerError(f"dime: number of ensemble iterations to keep (tune={tune}) exceeds number of iterations "
                              f"(niter={niter})!")
-    if bug("dime_tune_off_by_one", model):
+    rep = getattr(model, "_replicate_dynare_bugs", False)
+    if dynare_bug("dime-tune-one-more", rep, model):
         if tune >= niter:
             raise S.SamplerError(f"dime: tune={tune} with niter={niter}: Dynare 7.2 keeps the iterations niter-tune to niter and "
                                  "stops with an index out of bound (GetAllPosteriorDraws.m); use tune < niter")
         first = niter - tune - 1
     else:
+        if tune < 1:
+            raise S.SamplerError(f"dime: tune={tune}: tune is the number of iterations to keep and has to be at least 1")
         first = niter - tune
     log = print if verbose else (lambda *_: None)
 
@@ -209,8 +197,9 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     parts, lprior, ll = S._smc_init(est, nchain, plb, pub, start, gen, seed, rng, initial)
     x = ptransform(parts, lb, ub, True)
     lprob = np.array(ll, float)
-    if not bug("dime_initial_lprob", model):
-        lprob = lprob + lprior                                     # the log posterior kernel, as at every later point
+    start_lp = lprob + lprior                                      # the log posterior kernel, as at every later point
+    if np.any(start_lp != lprob) and not dynare_bug("dime-initial-log-posterior", rep, model):
+        lprob = start_lp
 
     prop_cov = np.eye(ndim)
     prop_mean = np.zeros(ndim)

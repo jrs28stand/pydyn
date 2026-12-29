@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
+
 
 def _R_():
     from . import results
@@ -230,11 +232,10 @@ class FiguresMixin:
     def fig_online(self, res):
         """The trajectories figure of online_auxiliary_filter.m.  Dynare draws it whatever nograph says, on a grid of
         ceil(sqrt(n)) x floor(sqrt(n)) panels, too small for some n, where it stops (online_subplot_grid)."""
-        from .online import bug
         n, T = res.mean_trajectory.shape
         nr, nc = math.ceil(math.sqrt(n)), math.floor(math.sqrt(n))
         if nr * nc < n:
-            if bug("online_subplot_grid", self.model):
+            if dynare_bug("online-subplot-grid", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
                 raise _R_().ResultsError(f"estimation: subplot: INDEX value out of range. Dynare 7.2's figure of the online "
                                          f"sampler has a {nr}x{nc} grid for {n} parameters and stops (after the whole filter)")
             nc = math.ceil(n / nr)

@@ -676,6 +676,28 @@ _LIST = [
     _b("hssmc-posterior-function-stops",
        "posterior_function after hssmc or dsmh: execute_prior_posterior_function.m reads Metropolis-Hastings files, which these "
        "samplers do not write; noted only, pydyn draws from the particles", noted=True),
+    _b("bgp-params-12-decimals",
+       "bgp.write prints the parameters into bgpfun.m with 12 decimals, so the balanced growth check gets them rounded (a "
+       "parameter below 5e-13 as 0)"),
+    _b("dime-posterior-mean-divisor",
+       "DIME: oo_.posterior.metropolis.mean and .Variance, and the posterior mean used afterwards, are divided by the number of "
+       "parameters instead of the number of draws"),
+    _b("dime-initial-log-posterior",
+       "DIME: the chains start with their log likelihood as the log posterior (the log prior is missing until a chain moves)"),
+    _b("dime-logpost-index",
+       "DIME: a subsampled draw is given the log posterior of another draw (get_posterior_subsample.m indexes all iterations "
+       "with the number of a kept draw)"),
+    _b("dime-tune-one-more",
+       "DIME keeps tune+1 iterations instead of the last tune, and stops with tune=niter"),
+    _b("online-pruning-states-stuck",
+       "online sampler at order 2 with pruning: the pruned states are never moved forward"),
+    _b("online-student-weights",
+       "online sampler: the first-stage Student-t weights square the squared Mahalanobis distance again, with the density of one "
+       "variable and the measurement errors alone as scale"),
+    _b("online-percentile-index",
+       "online sampler with second_resampling: stops unless particles is a multiple of 40"),
+    _b("online-subplot-grid",
+       "online sampler: the grid of the trajectory figure is too small for 3, 7, 8, 13, ... parameters and the run stops"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

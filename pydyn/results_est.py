@@ -2962,11 +2962,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _set_metropolis_dime(self, est, mc):
         """GetPosteriorMeanVariance.m for isdime.  It divides by size(chains,1), which is the number of parameters after its
-        transpose, not the number of draws (dime_posterior_mean_divisor)."""
-        from .dime import bug
+        transpose, not the number of draws (dime-posterior-mean-divisor)."""
         R = _R()
         P = mc.dime.kept().T
-        n = P.shape[0] if bug("dime_posterior_mean_divisor", self.model) else P.shape[1]
+        n = P.shape[1]
+        if P.shape[0] != n and dynare_bug("dime-posterior-mean-divisor",
+                                          getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            n = P.shape[0]
         mean = np.add.accumulate(P, axis=1)[:, -1] / n
         dm = P - mean[:, None]
         post = self.oo_.get("posterior")
@@ -2988,13 +2990,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _dime_subsample(self, mc, B):
         """get_posterior_subsample.m for isdime: ``ceil(rand(B,1)*draws)``, with replacement."""
-        from .dime import bug
         res = mc.dime
         kept = res.kept()
         idx = np.ceil(self.rng.u.uniforms(B) * len(kept)).astype(int) - 1
         # posterior.lprobs(DrawNumbers): an index into all iterations, while DrawNumbers counts the kept ones
-        lp = res.lprobs if bug("dime_logpost_index", self.model) else res.lprobs[res.first:]
-        self._subsample_logpost = np.array(lp.ravel(order="F")[idx], float)
+        lp = res.lprobs[res.first:].ravel(order="F")[idx]
+        theirs = res.lprobs.ravel(order="F")[idx]
+        if not np.array_equal(lp, theirs) and dynare_bug("dime-logpost-index",
+                                                         getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            lp = theirs
+        self._subsample_logpost = np.array(lp, float)
         return np.array(kept[idx], float)
 
     # ------------------------------------------------------------------ mode_compute = a user function

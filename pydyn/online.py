@@ -20,18 +20,16 @@ import numpy as np
 
 from . import nonlinear_filters as nlf
 from . import nonlinear_options as nlo
+from .nonlinear_filters_corrected import _first_stage_scale, student_log_density
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "online_student_weights",              # the first-stage Student weights square the quadratic form a second time
-    "online_neff_sample_size",             # the proposal covariance is frozen by comparing neff with threshold*T, not threshold*N
-    "online_pruning_state_not_updated",    # order 2 with pruning: the pruned states are never moved forward
-    "online_percentile_index",             # second_resampling: 0.025*particles has to be an integer
-    "online_subplot_grid",                 # the trajectory figure's grid is too small for 3, 7, 8, 13, ... parameters
-}
+#: Kept as Dynare 7.2 does in both modes: the proposal covariance is frozen once the effective number of particles is below
+#: ``threshold`` times the number of PERIODS.  Comparing with the number of particles instead freezes it in the first periods,
+#: at about the prior's spread, and the posterior standard deviations stay too large (docs/ONLINE.md, "When the proposal
+#: covariance stops moving").
+AS_DYNARE = {"online_neff_sample_size"}
 
 #: default_option_values.m (posterior_sampler_options.online)
 DEFAULTS = dict(particles=5000, liu_west_delta=0.99, liu_west_max_resampling_tries=5000, second_resampling=False)
@@ -295,6 +293,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     if pruning and order > 3:
         raise OnlineError("Pruning is not available for orders > 3")
     N = int(o["particles"])
+    rep = bool(getattr(model, "_replicate_dynare_bugs", False))
     delta = float(o["liu_west_delta"])
     tries = int(o["liu_west_max_resampling_tries"])
     second = bool(o["second_resampling"])
@@ -358,20 +357,27 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
         if update:
             chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
         fore = ((1 - a) * m_bar)[:, None] + a * xparam
-        tau = np.zeros(N)
+        squared = dynare_bug("online-student-weights", rep, model)
+        tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
         for i in range(N):
             rf = solve(fore[:, i], t)
             if rf is None:
                 continue
             y, _ = _move(rf, X[:, i], None if X_ is None else X_[:, i], np.zeros(q), pruning and order == 2)
             e = solve.observed(rf, Y[t], t) - y[rf.mf1]
-            z = _quad(rf.H, e)
-            if bug("online_student_weights", model):
+            if squared:
+                z = _quad(rf.H, e)
                 s2 = 1 + (z * z) / 3
                 dens = cst / (math.sqrt(3 * math.pi) * (s2 * s2))
-            else:                                    # the Student density with 3 degrees of freedom in nobs dimensions
-                dens = math.pow(1 + z / 3, -(3 + nobs) / 2)
-            tau[i] = weights[i] * (dens + 1e-99)
+                tau[i] = weights[i] * (dens + 1e-99)
+            elif weights[i] > 0:          # as the corrected auxiliary particle filter: Student in nobs dimensions, scale ghu Q ghu' + H
+                scale = _first_stage_scale(rf, rf.H)
+                tau[i] = math.log(weights[i]) + float(student_log_density(e[:, None], scale, 3.0)[0])
+        if not squared:
+            top = np.max(tau)
+            if not np.isfinite(top):
+                raise OnlineError(f"online: period {t + 1}: the model cannot be solved at any particle of the first stage")
+            tau = np.exp(tau - top)
         tau = tau / _seqsum(tau)
         idx = _kitagawa(tau, float(r.rand()))
         X = X[:, idx]
@@ -394,7 +400,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                         eps = _mt(solve.shock_root(rf), np.asarray(r.randn(q), float).reshape(-1, 1)).ravel()
                         y, y_ = _move(rf, X[:, i], None if X_ is None else X_[:, i], eps, pruning and order == 2)
                         X[:, i] = y[rf.mf0]
-                        if X_ is not None and not bug("online_pruning_state_not_updated", model):
+                        if X_ is not None and not dynare_bug("online-pruning-states-stuck", rep, model):
                             X_[:, i] = y_[rf.mf0]
                         e = solve.observed(rf, Y[t], t) - y[rf.mf1]
                         det = nlf._octave_det(rf.H)
@@ -425,11 +431,10 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
             pos = []
             for p in (0.025, 0.5, 0.975):
                 k = p * N
-                if bug("online_percentile_index", model):
-                    if k != math.floor(k):
-                        raise OnlineError(f"online: index ({k:g}): subscripts must be integers. Dynare 7.2 with "
-                                          "second_resampling needs particles to be a multiple of 40")
-                pos.append(max(int(math.ceil(k)), 1) - 1)
+                if k != math.floor(k) and dynare_bug("online-percentile-index", rep, model):
+                    raise OnlineError(f"online: index ({k:g}): subscripts must be integers. Dynare 7.2 with "
+                                      "second_resampling needs particles to be a multiple of 40")
+                pos.append(max(int(math.ceil(k - 1e-9)), 1) - 1)          # the first order statistic at or above p*N
             srt = np.sort(xparam, axis=1)
             lo_t[:, t], med_t[:, t], up_t[:, t] = (srt[:, k] for k in pos)
         else:
