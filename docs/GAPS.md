@@ -174,6 +174,9 @@ state of each draw is drawn at random, with Dynare's random numbers.
 Corrected (ruling 29 December): for a draw whose regimes are periodic the bands take the regimes the smoothed path belongs to, where
 Dynare stores the last ones tried ([`occbin-posterior-periodic-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-posterior-periodic-regimes)).
 
+Dynare's OccBin particle filter (ppf): its eight suspected bugs are ruled, corrected or passed by default ([OCCBIN_PPF.md](OCCBIN_PPF.md#dynares-bugs)).  Comparisons with
+Dynare need `replicate_dynare_bugs=True`.
+
 ## Shock decomposition figures: type, realtime, dates, the annual squeeze (25 Dec 2026)
 
 `pydyn.dynare()` now draws `plot_shock_decomposition` with `type` (qoq, yoy, aoa), `realtime`, `vintage`, `plot_init_date`,

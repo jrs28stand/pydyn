@@ -33,18 +33,6 @@ def _R():
     from . import results
     return results
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
-    "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
-}
-
-
-def _as_dynare(key, model):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 def R_empty():
     return np.zeros((0, 0))
 
@@ -781,10 +769,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
         if smc and self.opt_flag("dsge_var"):
             raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
-        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dsmh" and self.opt_flag("moments_varendo"):
-            raise R.ResultsError("estimation: Dynare 7.2 stops here: posterior_analysis.m has no branch for dsmh, so "
-                                 "moments_varendo does not work with it",
-                                 matlab_message="check_posterior_analysis_data:: case should not happen. Please contact the developers")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -1017,9 +1001,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        # an SMC sampler leaves mh_replic=0, so the classical smoother (and forecasts.run) follow the posterior one and overwrite
-        bayes_smoother = (mc is not None and self.opt_flag("smoother") and not dime
-                          and not (smc and _as_dynare("smc_smoother_overwritten", self.model)))
+        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
+        # overwrites its results
+        if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 self.model):
+            bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
@@ -1289,11 +1276,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if getattr(mc, "dime", None) is not None:
             return self._dime_subsample(mc, B)
         if hasattr(mc, "log_marginal_density"):
-            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh
-            if mc.method == "dsmh" and _as_dynare("dsmh_no_subsample", self.model):
-                raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for dsmh "
-                                        "('pdraws' undefined). bayesian_irf does not work with it, and smoother / forecast only "
-                                        "with sub_draws equal to the number of particles")
+            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh (Dynare stops:
+            # dsmh-no-subsample).  Both samplers end with equally weighted particles.
             k = np.ceil(self.rng.u.uniforms(B) * per_chain).astype(int) - 1
             self._subsample_logpost = np.array(mc.log_posterior[k], float)
             return np.array(mc.particles[k], float)

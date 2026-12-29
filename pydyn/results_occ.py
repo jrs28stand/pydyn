@@ -195,7 +195,7 @@ class OccbinMixin:
         that setup.m copies, and the shocks of M_.surprise_shocks.  Returns the options_ and the names written."""
         from .occbin_filter import setup_copied
         R = _R()
-        copied = setup_copied(self.model)
+        copied = setup_copied(self.model, given)
         new = {k: v for k, v in given.items() if k in copied}
         parts = _ml.sa_parts(M.get("surprise_shocks")) if "surprise_shocks" in M else None
         if parts and parts[1]:
