@@ -474,7 +474,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["decomp"] = R.empty()
         lin["alphahat0"] = R.col(d["lin_alphahat0"])
         lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
-        occ["linear_smoother"] = lin
+        # DSGE_smoother.m: the linear smoother's results with options_.occbin.smoother.linear_smoother only, the piecewise
+        # smoother's variables, shocks and matrices with .store_results only
+        if self.opt("occbin.smoother.linear_smoother", None) is None or self.opt_flag("occbin.smoother.linear_smoother"):
+            occ["linear_smoother"] = lin
         sm_ = R.rstruct("oo_.occbin.smoother")
         sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
         sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
@@ -484,7 +487,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                       grids[0].fields)
         sm_["error_flag"] = _F(float(sm.error_flag))
         sm_["warning_flag"] = _F(float(sm.warning_flag))
-        if sm.error_flag == 0:
+        store = self.opt("occbin.smoother.store_results", None) is None or self.opt_flag("occbin.smoother.store_results")
+        if sm.error_flag == 0 and store:
             for fld, src, dst in (("SmoothedVariables", res.SmoothedVariables, m.endo_names),
                                   ("UpdatedVariables", res.UpdatedVariables, m.endo_names),
                                   ("SmoothedShocks", res.SmoothedShocks, m.exo_names)):
