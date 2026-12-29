@@ -705,7 +705,7 @@ _LIST = [
     _b("ms-mdd-negative",
        "ms_compute_mdd reads a negative log marginal data density as -1"),
     _b("ms-oo-replaced",
-       "every MS-SBVAR command replaces oo_.ms by the four matrices: the log densities and maxparams are lost"),
+       "an MS-SBVAR command replaces oo_.ms by the four matrices: stored log densities are lost"),
     _b("ms-mean-center-ignored",
        "ms_compute_mdd(use_mean_center) has no effect: the C program knows the flag by another name"),
     _b("ms-simulation-tag-ignored",

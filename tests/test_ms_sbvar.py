@@ -372,24 +372,25 @@ def test_labels_follow_the_data(tmp_path):
 
 @needs_programs
 def test_mdd(tmp_path):
-    """Data times 100: the log density is negative (Dynare: -1); it and maxparams stay in oo_.ms; the output tag; the mean as centre."""
+    """Data times 100: the log density is negative (Dynare: -1); it and maxparams stay in oo_.ms, with a warning only for a density; the output tag; the mean as centre."""
     sim = EST.replace("msdata", "ms100") + "ms_simulation(mh_replic=250,adaptive_mh_draws=300);\n"
     mdd = "ms_compute_mdd(proposal_draws=500);\n"
     r, ids = warned(lambda: run(tmp_path, MODEL + sim + mdd, replicate_dynare_bugs=True))
-    assert float(r.oo_["ms"]["mueller_log_mdd"]) == -1 and "maxparams" not in r.oo_["ms"] and {"ms-mdd-negative", "ms-oo-replaced"} <= ids
+    assert float(r.oo_["ms"]["mueller_log_mdd"]) == -1 and "maxparams" not in r.oo_["ms"] and "ms-mdd-negative" in ids and "ms-oo-replaced" not in ids       # no density to lose yet
     file = commands.log_densities((tmp_path / "mdd_t3_m.out").read_text())
     assert file[0] < -100 and file[1] < -100
     _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, use_mean_center=True))
     assert commands.log_densities((tmp_path / "mdd_t3_m.out").read_text()) == file and "ms-mean-center-ignored" in ids
     rep(r, True)
     _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new"))
-    assert not (tmp_path / "mdd_t3_new.out").exists() and "mueller_log_mdd" not in r.oo_["ms"] and "ms-mdd-output-tag" in ids
+    assert not (tmp_path / "mdd_t3_new.out").exists() and "mueller_log_mdd" not in r.oo_["ms"] and {"ms-mdd-output-tag", "ms-oo-replaced"} <= ids
     rep(r, False)
     _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new"))
     assert {"ms-mdd-output-tag", "ms-mdd-negative"} <= ids
     assert commands.log_densities((tmp_path / "mdd_t3_new.out").read_text()) == file
     assert (float(r.oo_["ms"]["mueller_log_mdd"]), float(r.oo_["ms"]["bridged_log_mdd"])) == file
-    r.ms_command("ms_compute_probabilities")
+    _, ids = warned(lambda: r.ms_command("ms_compute_probabilities"))
+    assert "ms-oo-replaced" in ids
     assert float(r.oo_["ms"]["mueller_log_mdd"]) == file[0] and np.size(r.oo_["ms"]["maxparams"]) > 10
     r.ms_command("ms_compute_mdd", proposal_draws=500, use_mean_center=True)
     mean = float(r.oo_["ms"]["mueller_log_mdd"])

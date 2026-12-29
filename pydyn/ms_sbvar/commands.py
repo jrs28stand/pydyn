@@ -159,9 +159,12 @@ class Toolbox:
         from scipy.io import loadmat
         d = loadmat(str(folder / mat))
         fields = {k: ret(np.array(d[k], float)) for k in ("A0", "Aplus", "Zeta", "Q")}
-        if dynare_bug("ms-oo-replaced", self.rep, self.s.model):          # maxparams is always lost in Dynare
-
-            self.s.set_oo("ms", R.rstruct("oo_.ms", **fields))
+        ms = self.s.oo_["ms"] if "ms" in self.s.oo_ else {}
+        replicate = self.rep
+        if "mueller_log_mdd" in ms or "bridged_log_mdd" in ms:       # Dynare would lose a stored log density
+            replicate = dynare_bug("ms-oo-replaced", self.rep, self.s.model)
+        if replicate:
+            self.s.set_oo("ms", R.rstruct("oo_.ms", **fields))       # also drops maxparams
         else:
             for k, v in {"maxparams": R.col(params), **fields}.items():
                 self.s.set_oo("ms." + k, v)
