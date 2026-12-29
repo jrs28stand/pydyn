@@ -18,6 +18,8 @@ from scipy.io import loadmat
 import pydyn
 from pydyn import replay
 
+pytestmark = pytest.mark.usefixtures("dynare_density_grid")            # references with densities (tests/conftest.py)
+
 REF = Path(__file__).resolve().parent.parent / "reference" / "prior"
 
 
