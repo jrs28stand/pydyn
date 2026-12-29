@@ -241,20 +241,83 @@ estimation(order=2, filter_algorithm=apf, heteroskedastic_filter, ...);
 NonlinearEstimation(model, filter_algorithm="apf", heteroskedastic_filter=True, heteroskedastic_expectations="permanent")
 ```
 
+<a id="endogenous-prior"></a>
 ### `endogenous_prior`
 
-The prior of Christiano, Trabandt and Walentin compares the variances of the observed series with those of the model. The setting `endogenous_prior_variances` says which variances the model has.
+This section holds for the Kalman filter (order 1) and for the nonlinear filters. Code: `pydyn/endogenous_prior.py`, `pydyn/pruned_moments.py`. Tests: `tests/test_endogenous_prior.py`,
+`tests/test_endogenous_prior_settings.py`.
 
-| Value | Meaning |
-|---|---|
-| `solution` (default) | The variances at the order of the solution, from the pruned state space (the formulas of the method of moments). Orders 2 and 3. |
-| `first_order` | The variances of the linear solution, as in Dynare at order 1. Any order. |
+The prior of Christiano, Trabandt and Walentin (2011) compares the variances of the observed series with those of the model. The difference is weighed with the sampling uncertainty of the
+variances, which is estimated from the data (Newey-West, two lags). The variances are not forced to match: parameters whose variances are far from the data get a penalty.
 
-- Above order 3 there is no formula. pydyn then refuses `solution`.
-- The variances are those of the pruned model, also when the filter itself does not prune.
-- Models with a unit root are refused, as in the linear case.
-- With missing data the sample variances use the periods after the last gap, as in the linear case. At least 10 complete periods are needed.
-- Order 3 needs large matrices: about 0.3 s per evaluation with 8 states and 4 shocks, and memory grows with the sixth power of the number of states. Use `first_order` in larger models.
+| Setting | Values | Meaning |
+|---|---|---|
+| `endogenous_prior_observations` | `all` (default), `after_last_gap` | Which observations count when some are missing. |
+| `endogenous_prior_finite_sample` | `false` (default), `true` | Compare with the variance to expect in a sample of this length, not with the variance of the model. |
+| `endogenous_prior_lags` | `2` (default), a number, `andrews` | Lags of the Newey-West estimate. `andrews` chooses the number by the rule of Andrews (1991) for Bartlett weights. |
+| `endogenous_prior_variances` | `solution` (default), `first_order` | Nonlinear filters only: the variances at the order of the solution (orders 2 and 3), or those of the linear solution (any order). |
+
+```
+options_.endogenous_prior_finite_sample = true;     // before estimation
+options_.endogenous_prior_lags = 'andrews';
+options_.particle.endogenous_prior_variances = 'first_order';
+estimation(..., endogenous_prior);
+```
+
+```python
+Estimation(model, endogenous_prior=True, endogenous_prior_finite_sample=True, endogenous_prior_lags=12)
+```
+
+Dynare has none of these settings. With `replicate_dynare_bugs=True` any other value than Dynare's is refused.
+
+**Missing observations.** Dynare uses only the periods after the last missing observation. If 2020 is missing, everything before 2021 is lost. It stops if fewer than about ten periods are left.
+pydyn uses every observation:
+
+- The variance of a series is taken over the periods in which it is observed. Each series needs at least 10 observations.
+- The sampling uncertainty takes only pairs of periods that are both observed.
+- A note says once per run how many observations are used and how many Dynare would use.
+- With complete data the numbers are Dynare's.
+- `after_last_gap` goes back to Dynare's way. It is the default in Octave mode and with `replicate_dynare_bugs`. pydyn then says so if more than a quarter of the sample is lost, and names the series.
+- Lags are periods of the model. A quarterly series in a monthly model has no neighbours within two periods, so its autocorrelation is not seen. Choose more lags; the note names such series.
+
+**Finite samples.** The variance of a sample is taken around the mean of the sample. For a persistent series it is far below the variance of the model: an AR(1) with coefficient 0.99 and 120 periods
+has 31 percent of it on average. The prior then pulls towards less persistence although nothing is wrong. With `endogenous_prior_finite_sample` the target is the expected variance of a sample with exactly
+the observed periods. It is computed from the autocovariances of the model, not simulated. pydyn recommends the setting once per run when the ratio is below 0.7 for a series.
+
+- Random walks are allowed with this setting: the expected variance of a sample is finite although the variance of the model is not. Use `diffuse_filter`, or `nonlinear_filter_initialization=3`, for the filter.
+- Refused is what has no value: a second unit root, a seasonal unit root, and (orders 2 and 3) a random walk that has a drift from the higher-order terms or that enters these terms.
+- The setting corrects the target. It does not correct the uncertainty of the prior, which stays too small for very persistent series: a normal distribution with a few lags of autocorrelation.
+  More lags help.
+
+Penalty at the **true** parameters, an AR(1) with 120 periods, 4000 samples: median, and in brackets the value that one sample in ten exceeds. The right values for a correct normal distribution are 0.2 and 1.4.
+
+| Coefficient | Sample variance / variance | Dynare | finite sample | finite sample, 12 lags | finite sample, `andrews` |
+|---|---|---|---|---|---|
+| 0.5 | 0.98 | 0.3 (2) | 0.3 (2) | 0.3 (2) | 0.3 (2) |
+| 0.9 | 0.85 | 1.6 (19) | 1.0 (9) | 0.5 (7) | 0.5 (7) |
+| 0.95 | 0.73 | 5.7 (59) | 1.9 (20) | 0.8 (12) | 0.8 (12) |
+| 0.99 | 0.31 | 183 (1328) | 5.3 (68) | 1.9 (34) | 1.6 (34) |
+
+The same with 103 quarters of which the four of 2020 are missing (19 quarters are left after them):
+
+| Coefficient | after the gap (Dynare) | all observations | no gap |
+|---|---|---|---|
+| 0.5 | 0.8 (10) | 0.3 (3) | 0.3 (3) |
+| 0.8 | 4.0 (62) | 0.7 (7) | 0.7 (7) |
+| 0.9 | 19 (221) | 1.8 (22) | 1.8 (22) |
+
+**The rest.**
+
+- Several series: the covariance matrix of the sample variances can fail to be positive definite, because Dynare divides the lag terms by the number of periods minus the lag. pydyn then divides all terms by
+  the number of periods, which always gives a valid matrix, and says so. If that matrix is singular (a constant series, two identical series), pydyn stops. With `replicate_dynare_bugs` Dynare's matrix is
+  used, and a negative determinant stops the run with Dynare's message.
+- Above order 3 there is no formula for the variances. pydyn then refuses `solution`.
+- The variances are those of the pruned model, also when the filter itself does not prune. With OccBin constraints they are those of the linear model without the constraint.
+- Without the finite-sample setting, models with a unit root are refused, as in Dynare.
+- `analytic_derivation` is refused, as in Dynare. With `dsge_var` and with OccBin's inversion filter Dynare ignores the prior; pydyn adds it and says so.
+- Trends (`observation_trends`) are removed first. Measurement errors count as part of the model's variance. With `heteroskedastic_filter` the normal variances of the shocks are used.
+- Cost per evaluation: order 2 about 0.5 ms with 9 states and 3 shocks, order 3 about 7 ms (18 ms with 12 states and 5 shocks).
+  The finite-sample setting adds about 0.1 ms at order 1, and about 8 ms at order 3 in a small model with 120 periods.
 - Online sampler: the first cloud of parameters comes from the declared prior and is weighted by the endogenous one.
 
 ### Forecasts and smoothing
@@ -271,6 +334,8 @@ trend; the trend is in `.trend`.
   At order 2, an independent particle filter 272.01 (0.08): `sis` 271.88 (0.09), `apf` 271.85 (0.10), `cpf` 271.84 (0.05), `gf` with draws 271.96 (0.04), `nlkf` 271.70, `gf` and `gmf` with sigma points 272.85.
 - `permanent` with changed variances in the whole sample equals the estimation of the model with these variances (orders 2, 3, 4; same initial distribution imposed).
 - The endogenous prior at order 2 equals the linear one in a linear model. In a curved model the variances agree with a long pruned simulation.
+- Expected sample variances at orders 1, 2 and 3, three series with different gaps, with and without a random walk: within 1.4 standard errors of the mean of 240,000 simulated samples (order 1 without unit root: 20,000).
+- Octave mode: `endogenous_prior.m` bit for bit in 40 random cases, `dsge_likelihood.m` with the option bit for bit in 16 (complete data, gaps, measurement errors).
 - Cost: with two sets of variances the time per likelihood does not change measurably with `normal`; `permanent` adds one solution of the model per different set. Without the options nothing changes, bit for bit.
 
 ## Temporal aggregates (mixed frequencies)

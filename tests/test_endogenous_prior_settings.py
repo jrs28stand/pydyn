@@ -470,3 +470,23 @@ def test_where_dynare_ignores_the_option(model):                 # noqa: F811
     with pytest.warns(EndogenousPriorNote, match="ignored here too"):
         c = Estimation(m, columns(Y), endogenous_prior=True, **kw)
     assert c.log_posterior(th) == b.log_posterior(th)
+
+
+def test_occbin(tmp_path):
+    """The variances are those of the linear model without the constraint; Dynare's inversion filter ignores the prior."""
+    import shutil
+    from test_obc_estimation import REF, loadmat
+    from pydyn.occbin_estimation import OccbinEstimation
+    shutil.copy(REF / "occest_nkms.mod", tmp_path)
+    m, r = pydyn.Model(pydyn.run_preprocessor(tmp_path / "occest_nkms.mod")), loadmat(REF / "occest_nkms_lik.mat", squeeze_me=True)
+    Y = np.atleast_2d(r["data"].T).T
+    d, x = {v: Y[:, i] for i, v in enumerate(m.varobs)}, r["X"][:, 0]
+    values = set()
+    for occbin in ({}, {"likelihood.inversion_filter": True}):
+        for replicate in (False, True):
+            m._replicate_dynare_bugs = replicate
+            a, b = (OccbinEstimation(m, data=d, occbin=occbin, endogenous_prior=k) for k in (True, False))
+            assert a.log_posterior(x) == pytest.approx(b.log_posterior(x) + a._endogenous_prior(x), abs=1e-8)
+            assert (a._endogenous_prior(x) == 0) == (replicate and bool(occbin))
+            values.add(a._endogenous_prior(x))
+    assert len(values) == 2                                              # zero, and the same prior for both filters

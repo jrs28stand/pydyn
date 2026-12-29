@@ -15,7 +15,7 @@ the third (non_linear_dsge_likelihood.m never calls endogenous_prior.m); the onl
   ``permanent``, the rules of period ``t`` are solved with ``Q_t``, as if the agents expected these variances for ever;
 * the endogenous prior compares the sample variances with the model's.  Setting ``endogenous_prior_variances``: ``solution`` (default),
   the variances of the pruned state space at the order of the solution; ``first_order``, those of the linear solution
-  (:func:`model_variances` is the only place that knows).
+  (:func:`model_variances` is the only place that knows).  Its other settings: :mod:`pydyn.endogenous_prior`.
 
 The settings are keywords of :class:`~pydyn.nonlinear_estimation.NonlinearEstimation` or ``options_.particle.<name>`` in a .mod file.
 See docs/NONLINEAR_FILTERS.md."""
