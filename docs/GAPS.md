@@ -112,7 +112,6 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 - **Optimal policy**: `korder-welfare-index-order` (`evaluate_planner_objective` at order 2; all of Dynare's tests have one shock, so it is unconfirmed there).
 
 Reproduced by default, without a switch, because they are intended or the owner has not decided (`AGENT_REPORT.md`, "needs the owner's decision"):
-- `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
 - `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,

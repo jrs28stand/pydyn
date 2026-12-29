@@ -37,13 +37,10 @@ Refused: ``use_prior_draws`` with estimated initial states (Dynare does not fini
     modes and ``draw_init_state_from_smoother`` without estimated initial states (Dynare stops), ``maximize`` with
     ``mode_compute=5`` and estimated initial states.
 
-Bounds, as Dynare 7.2 does it (verified against Dynare's chains): the posterior kernel is evaluated with the prior
-support (``prior_trunc`` applied) as bounds, but the samplers check their proposals against the bounds of the mode
-search, the prior support intersected with the bounds of the ``estimated_params`` block (``sampler_options.bounds``
-set in ``check_posterior_sampler_options.m``), and the slice sampler steps out within those. The manual says the
-``estimated_params`` bounds have no consequence for the MCMC; Dynare's code does otherwise, and pydyn follows the code.
-``hssmc``, ``dsmh`` and ``dime`` do not get the reset bounds in Dynare (``if ~issmc`` in dynare_estimation_1.m); pydyn gives them the
-prior's support (``smc-estimated-params-bounds``, :func:`_smc_kernel_bounds`).
+Bounds: the manual says the ``estimated_params`` bounds act only during mode finding. Dynare 7.2's samplers nevertheless test
+their proposals against the prior support cut by those bounds (``mcmc-estimated-params-bounds``), and ``hssmc``, ``dsmh`` and
+``dime`` truncate the posterior there (``smc-estimated-params-bounds``). pydyn uses the prior support (``prior_trunc`` applied);
+``replicate_dynare_bugs`` does as Dynare (verified against Dynare's chains).
 
 Random numbers: ``rng='octave'`` reproduces Dynare under Octave (:mod:`pydyn.octave_rng`): chain ``j`` uses Octave's
 ``rand``/``randn`` seeded as Dynare seeds it, the starting points of several chains come from the global seed, so a
