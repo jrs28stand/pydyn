@@ -356,3 +356,10 @@ def test_mat73_reads_what_matlab_wrote_for_chains():
     np.testing.assert_allclose(x[-1], r["LastParameters"][2], rtol=0)
     b = d.parents[1] / "bf_ppf" / "metropolis" / "bf_ppf_mh_history_0.mat"
     assert read_mat73(b, structs=True)["record"]["ProposalCovariance"].size == 0
+
+
+@pytest.mark.parametrize("pkf_init", [True, False])
+def test_the_kalman_distribution_is_kept_when_the_bound_is_out_of_reach(models, pkf_init):
+    """The agreement with the piecewise Kalman filter is tested on the particles' means, before states are drawn (found by JDyn)."""
+    r = estimation(models, "m7", **{FP + "status": True, FP + "state_importance_sampling.pkf_init": pkf_init}).run_filter(point("m7"))
+    assert np.all(r.use_pkf)

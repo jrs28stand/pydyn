@@ -434,7 +434,8 @@ class _Period:
         lik = sample.lik[sample.ok]
         w, ess = compute_weights(-lik / 2, 1, N, sample.ok)
         indx = _resample(w, self.rng)
-        X = self._updated(sample, indx)
+        # Dynare's test is made for the means of the particles (draws would fail it by chance in about 40 % of the periods): draws come after
+        X = sample.y11[:, indx]
         PKF, U, s = self._pkf_draws(1)
         mn = np.min(lik)
         liky = float(-_log(np.array([_sum(_exp(-lik / 2 + mn / 2)) / len(lik)]))[0] * 2 + mn)
@@ -448,6 +449,7 @@ class _Period:
         if same and self._pkf_share(sample, indx):
             S = States(PKF, self.alphahat[:, [1]], [self.Py], use_pkf_distribution=True)
         else:
+            X = self._updated(sample, indx)
             V = _cov(X)
             mean = _mean(X)[:, None]
             U1, s1 = _svd(0.5 * (V + V.T))
@@ -576,7 +578,8 @@ class _Period:
                         override = np.inf
         # updated state
         PKF, U, s = self._pkf_draws(-1)
-        X = self._updated(sample, indx)
+        # Dynare's test is made for the means of the particles (draws would fail it by chance in about 40 % of the periods): draws come after
+        X = sample.y11[:, indx]
         if mhm:
             liky = -log_ml * 2
             if not dynare_bug("ppf-harmonic-mean-jacobian", _replicate(self.ctx.ob.model), self.ctx.ob.model):
@@ -597,6 +600,7 @@ class _Period:
                 and self._pkf_share(sample, indx)):
             S = States(PKF, self.alphahat[:, [1]], [self.Py], use_pkf_distribution=True)
         else:
+            X = self._updated(sample, indx)
             if cases:
                 parts = [X[:, c] for c in cases]
                 p = np.array([len(c) for c in cases], float) / N
