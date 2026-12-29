@@ -1,6 +1,6 @@
 # Do the likelihood filters recover known parameters?  Three models with an occasionally binding bound
 
-**Finished 29 December 2026.**
+**Finished 29 December 2026.**  Re-checked with pydyn main 4b9a701 (PR #108): 492 stored likelihoods agree to 3e-6 or better (all but nkbase b to 2e-9), 2,352 impulse responses are identical, and the same estimates have no solution.
 
 ## In short
 1. **The two second-order filters (ensemble and particle) recover impulse responses best** on the nonlinear New Keynesian model, and agree
@@ -146,6 +146,38 @@ error of 5% of each series' variance, the filter is told 1%.  For e, "none" mean
 - **Tune the proposal on the filter that is used.**  With the curvature of the ensemble fit, b accepted only 2 to 7% of draws and its chains
   were not usable; tuned on its own draws (`bchain.py`) it samples well.
 - Three datasets of one model: a check of section 1, not evidence of its own.
+
+## 8. Can the piecewise filter's intervals be repaired?
+The piecewise filter's likelihood is misspecified here, so the usual standard errors are not valid even in large samples.  Two standard
+remedies, both tried on the main case (`sandwich.py`, `boot.py`, `boot_summary.py`; transformed parameters):
+
+- **Robust ("sandwich") standard errors** (Huber 1967, White 1982): curvature and variance of the scores estimated separately,
+  H^-1 G H^-1.  Mueller (Econometrica 2013) gives the Bayesian version: a normal posterior at the mode with this covariance.  The
+  likelihood of b has jumps, so H and the scores come from a quadratic fitted to a few hundred points around the estimate.
+- **Simulation:** 50 data sets from the nonlinear model at the estimate, each estimated again with the piecewise filter; gives a bias
+  correction and standard errors (indirect inference).
+
+Coverage of the 95% intervals (width relative to the spread of the estimates across datasets in brackets):
+
+| b, 20 datasets (sw: 8) | borrow | nkbase | sw |
+|---|---|---|---|
+| Outer product, as in section 1 | 0.72 (0.8) | 0.82 (0.7) | 0.92 (1.0) |
+| Sandwich, floor 0.05 | 0.94 (2.1) | 0.84 (0.95) | 0.93 (1.0) |
+| Sandwich, floor 0.2 | 0.85 (1.2) | 0.76 (0.6) | - |
+| Simulation, bias corrected | 0.71 (0.8) | - | - |
+| If the true spread were known | 0.86 | 0.91 | 0.93 |
+| ... and the true bias as well | 0.97 | 0.96 | 0.95 |
+
+(Section 1 has 0.69 for borrow: natural units there, transformed ones here.)
+
+- **The shortfall has two sources:** intervals that are too narrow, and estimates that are off-centre.  Only the first can be repaired by a wider
+  interval in a principled way.
+- **The sandwich is not robust here.**  At 11 of 20 estimates on borrow and 7 of 20 on nkbase the likelihood has no proper maximum in some direction
+  (H not positive definite), and the result depends on the smallest curvature allowed there ("floor", relative to the outer product).  With 0.05
+  the borrow intervals are twice as wide as they should be, which hides the bias.
+- **The simulated correction does not help the intervals.**  It finds the direction of the bias but only 15 to 50% of the larger ones; the mean error
+  of the estimates falls by 8%.  Its spread is too small: each search starts from the estimate, so it misses the jumps to other local maxima.
+- On sw nothing needs repairing.
 
 ## Read with care
 - The data come from the second-order solution, which d and e assume; a, b and c use a first-order one.  Part of their disadvantage on borrow
