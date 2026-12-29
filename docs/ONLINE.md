@@ -84,15 +84,20 @@ Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives
 | [`online-pruning-states-stuck`](DYNARE_BUGS.md#dynare-bug-online-pruning-states-stuck) | At order 2 with pruning the pruned states are never moved forward |
 | [`online-percentile-index`](DYNARE_BUGS.md#dynare-bug-online-percentile-index) | With `second_resampling` the run stops unless `particles` is a multiple of 40 |
 | [`online-subplot-grid`](DYNARE_BUGS.md#dynare-bug-online-subplot-grid) | The figure stops the run for 3, 7, 8, 13, ... parameters |
+| [`online-resampling-threshold`](DYNARE_BUGS.md#dynare-bug-online-resampling-threshold) | The kernel's variance is frozen |
 
-## When the proposal covariance stops moving
+## When the particles collapse
 
-The kernel's covariance is recomputed from the particles each period until the effective number of particles falls below
-`resampling threshold x number of PERIODS`; then it is frozen. A count of particles would be the natural comparison, but **pydyn keeps
-Dynare's rule**: freezing is the harmful step, and comparing with the number of particles does it in the first period or two, with the
-covariance still near the prior's. In the independent filter used for `online-student-weights` (exact posterior known) that rule gave
-posterior standard deviations twice too large, with 5000 as with 50000 particles; Liu and West (2001), who never freeze it, gave ratios
-of 1.04 and 0.99. The same harm can happen under Dynare's rule when the particles are few relative to the periods: a threshold of zero
-(never freeze) is not reachable from a .mod file, `pydyn.online.online_filter(..., threshold=0)` does it from Python.
+pydyn recomputes the variance of the Liu and West kernel from the particles in every period, as Liu and West do (Dynare freezes it:
+[`online-resampling-threshold`](DYNARE_BUGS.md#dynare-bug-online-resampling-threshold)); the option
+`options_.particle.resampling.threshold` therefore matters only with `replicate_dynare_bugs=True`. The price is that nothing keeps the
+cloud open. With very informative data (small measurement errors, many periods, sharply identified parameters) a few particles can take
+all the weight in one period; the variance of the cloud then goes to zero and does not come back. In the worst case the run stops
+("chol: input matrix must be positive definite ... the particles have collapsed"); it can also go on and report standard deviations that
+are far too small. Signs: a standard deviation that drops suddenly in the trajectory figure, and results that change from one seed to
+another by more than their standard deviations. `second_resampling` and few particles make it much more likely: on a test model of 30
+periods, 101 to 500 particles with `second_resampling` collapse in period 3, 2000 do not. More particles help. On such data use another sampler: random-walk Metropolis-Hastings
+(the default), the slice sampler, TaRB or `hssmc` for a linear model; for a model at order 2 or above, `mh` with a particle filter. The
+online sampler is of use where one pass through a long sample is all that can be afforded, with measurement errors that are not small.
 
 The run also stops when the last allowed resampling try succeeds. pydyn does the same.

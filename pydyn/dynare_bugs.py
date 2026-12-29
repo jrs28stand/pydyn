@@ -795,6 +795,12 @@ _LIST = [
     _b("dseries-onesided-hp-parameter-stops", "onesidedhptrend with the 'hpfilter' option stops"),
     _b("dseries-onesided-hp-start",
        "onesidedhpcycle with 'hpfilter' starts the filter from the first two values of the HP trend in reverse time order"),
+    _b("dime-missing-jacobian",
+       "DIME moves transformed parameters and leaves the Jacobian of the transformation out: the draws follow the posterior "
+       "divided by the distances to the bounds, not the posterior"),
+    _b("online-resampling-threshold",
+       "online sampler: the variance of the Liu and West kernel is frozen once the effective number of particles is below "
+       "resampling_threshold times the number of periods"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

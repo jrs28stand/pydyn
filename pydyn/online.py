@@ -25,18 +25,8 @@ from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
-#: Kept as Dynare 7.2 does in both modes: the proposal covariance is frozen once the effective number of particles is below
-#: ``threshold`` times the number of PERIODS.  Comparing with the number of particles instead freezes it in the first periods,
-#: at about the prior's spread, and the posterior standard deviations stay too large (docs/ONLINE.md, "When the proposal
-#: covariance stops moving").
-AS_DYNARE = {"online_neff_sample_size"}
-
 #: default_option_values.m (posterior_sampler_options.online)
 DEFAULTS = dict(particles=5000, liu_west_delta=0.99, liu_west_max_resampling_tries=5000, second_resampling=False)
-
-
-def bug(key, model):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
 class OnlineError(Exception):
@@ -56,7 +46,7 @@ class OnlineResult:
     upper_trajectory: np.ndarray
     history: list                    # xparam (parameters, particles) after each period
     weights: np.ndarray
-    frozen_at: int = 0               # the period after which the proposal covariance stopped moving (0: never)
+    frozen_at: int = 0               # replicate_dynare_bugs: the period after which the proposal covariance stopped moving
     final_rng: object = None
     method: str = "online"
 
@@ -355,7 +345,11 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
         temp = xparam - m_bar[:, None]
         sigma = _mt(weights[None, :] * temp, temp, tb=True)
         if update:
-            chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
+            try:
+                chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
+            except OnlineError as exc:
+                raise OnlineError(f"{exc}: in period {t + 1} the particles have collapsed to (almost) one point. Use more particles, "
+                                  "or another sampler (docs/ONLINE.md, \"When the particles collapse\")") from None
         fore = ((1 - a) * m_bar)[:, None] + a * xparam
         squared = dynare_bug("online-student-weights", rep, model)
         tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
@@ -415,8 +409,8 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                               "with the observation. Use more particles or larger measurement errors.")
         weights = wt / total
         ww = float(_mt(weights[None, :], weights[:, None])[0, 0])
-        size = T if bug("online_neff_sample_size", model) else N
-        if update and 1 / ww < threshold * size:
+        # Liu and West never freeze the kernel's variance; Dynare does, once neff is below threshold * periods
+        if update and t < T - 1 and 1 / ww < threshold * T and dynare_bug("online-resampling-threshold", rep, model):
             update, frozen = False, t + 1
         if second:
             idx = _kitagawa(weights, float(r.rand()))

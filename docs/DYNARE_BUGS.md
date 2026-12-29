@@ -2254,3 +2254,21 @@ Dynare stops when the variable put at the end has no operation history or an uns
 ## The start of the one-sided HP filter with `'hpfilter'` (`dseries-onesided-hp-start`)
 
 The state of the filter is (trend(t|t-1), trend(t-1)), so with the two-sided trend h the start is (h1, 2 h1 - h2); Dynare's (h1, h2) is in reverse time order (effect of about 1e-5, the initial variance being large). pydyn uses the right start in `onesidedhpcycle` and `onesidedhptrend`; `replicate_dynare_bugs=True` gives Dynare's `onesidedhpcycle`.
+
+<a id="dynare-bug-dime-missing-jacobian"></a>
+## DIME: the Jacobian of the transformation is left out (`dime-missing-jacobian`)
+
+`dime.m` moves the chains in `x`, with `theta = lb + (ub-lb)/(1+exp(-x))` between two bounds and `theta = lb + exp(x)` above one, and
+accepts and rejects with the posterior of `theta` alone. The density of `x` is that posterior times `|d theta / d x|`; without the factor
+the draws of `theta` follow the posterior divided by `(theta-lb)(ub-theta)` (by `theta-lb`), for each such parameter: they are pulled to
+the bounds, however long the chains. pydyn adds the log Jacobian to the acceptance ratio (differential and independence proposals) and
+to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode and the stored `lprobs` stay the log posterior of `theta`.
+`replicate_dynare_bugs=True` reproduces Dynare. Evidence in [DIME.md](DIME.md).
+
+<a id="dynare-bug-online-resampling-threshold"></a>
+## Online sampler: the kernel's variance is frozen (`online-resampling-threshold`)
+
+`online_auxiliary_filter.m` stops recomputing the variance of the Liu and West kernel once the effective number of particles is below
+`options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
+variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.

@@ -134,6 +134,21 @@ def ptransform(x, lb, ub, con2unc):
     return x
 
 
+def log_jacobian(x, lb, ub):
+    """``log |d theta / d x|`` of ``ptransform(x, lb, ub, False)``, for each row of ``x``."""
+    out = np.zeros(x.shape[0])
+    for j in range(x.shape[1]):
+        lo, hi = lb[j], ub[j]
+        if np.isinf(lo):
+            continue                                       # not transformed
+        if np.isinf(hi):
+            out += x[:, j]
+        else:
+            a = np.abs(x[:, j])
+            out += math.log(hi - lo) - a - 2 * np.log1p(np.exp(-a))
+    return out
+
+
 def _mean_cov(x):
     """Octave's ``mean(x)`` and ``cov(x)`` of the columns (sums from the first row on)."""
     n = x.shape[0]
@@ -201,6 +216,8 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     if np.any(start_lp != lprob) and not dynare_bug("dime-initial-log-posterior", rep, model):
         lprob = start_lp
 
+    # the chains move in x: their target there is the posterior times |d theta / d x| (dime.m leaves the factor out)
+    jacobian = bool(np.any(~np.isinf(lb))) and not dynare_bug("dime-missing-jacobian", rep, model)
     prop_cov = np.eye(ndim)
     prop_mean = np.zeros(ndim)
     fix = 1e-16 * np.eye(ndim)
@@ -254,6 +271,8 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
             newlp = np.array([kernel(v) for v in xc])
             with np.errstate(invalid="ignore"):
                 diff = factors + newlp - lprob[idcur]
+                if jacobian:
+                    diff = diff + log_jacobian(q, lb, ub) - log_jacobian(x[idcur], lb, ub)
             acc = diff > _log(np.atleast_1d(r.rand(cur)))
             naccepted += int(acc.sum())
             x[idcur[acc]] = q[acc]
@@ -261,7 +280,8 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
 
         chains[it] = ptransform(x, lb, ub, False)
         lprobs[it] = lprob
-        lw = logsumexp(lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
+        # (the weight of the ensemble in the proposal: the density of what is sampled, that of x)
+        lw = logsumexp(lprob + log_jacobian(x, lb, ub) if jacobian else lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
         nmean, ncov = _mean_cov(x)
         new = logsumexp([cumlw, lw])
         a, b = float(_exp([cumlw - new])[0]), float(_exp([lw - new])[0])

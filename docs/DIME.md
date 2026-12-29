@@ -53,14 +53,23 @@ Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives
 | [`dime-tune-one-more`](DYNARE_BUGS.md#dynare-bug-dime-tune-one-more) | `tune+1` iterations are kept; with `tune = niter` the run stops |
 | [`dime-posterior-mean-divisor`](DYNARE_BUGS.md#dynare-bug-dime-posterior-mean-divisor) | `oo_.posterior.metropolis.mean` and `.Variance` are divided by the number of parameters |
 | [`dime-logpost-index`](DYNARE_BUGS.md#dynare-bug-dime-logpost-index) | A subsampled draw is given the log posterior of another draw |
+| [`dime-missing-jacobian`](DYNARE_BUGS.md#dynare-bug-dime-missing-jacobian) | The Jacobian of the transformation is left out |
 
-## The draws do not follow the posterior (not yet ruled on)
+## The Jacobian of the transformation
 
-`dime.m` moves the chains in transformed coordinates (`log((x-lb)/(ub-x))` between two bounds, `log(x-lb)` with one) but evaluates the
-posterior without the Jacobian of the transformation. The chains therefore sample the posterior divided by `(x-lb)(ub-x)` (by `x-lb`),
-for each bounded parameter, which pulls the draws towards the bounds. **pydyn does the same in both modes.** On a small model with a
-standard deviation near its lower bound (four parameters, uniform priors) the posterior means of two standard deviations are 0.755 and
-0.389 (grid integration and random-walk Metropolis-Hastings), and 0.838 and 0.256 from DIME (40000 draws), which is what the grid gives
-for the divided density. The bias does not vanish with more iterations: check DIME results against another sampler.
+The chains move in transformed coordinates, and Dynare leaves the Jacobian of the transformation out
+([`dime-missing-jacobian`](DYNARE_BUGS.md#dynare-bug-dime-missing-jacobian)), so that its draws do not follow the posterior. pydyn
+includes it. The check of 29 December 2026, posterior means and standard deviations:
+
+- A small linear model with four parameters and uniform priors: grid integration gives means of two standard deviations of 0.755 and
+  0.389; pydyn's DIME (40000 draws, three seeds) is within 0.03 posterior standard deviations of the grid for all four parameters;
+  Dynare's gives 0.838 and 0.256.
+- The fs2000 model of Dynare's test, nine parameters with beta, normal, uniform, gamma and inverse gamma priors, against random-walk
+  Metropolis-Hastings (1.2 million draws): pydyn (135000 draws, two seeds) is within 0.02 posterior standard deviations in every mean and
+  within 2% in every standard deviation. Dynare's formula is off by up to 0.54 standard deviations in a mean (`del`) and gives that
+  parameter's standard deviation 15% too small.
+
+The bounds of the transformation are the prior's support, widened by 0.01 where the density does not vanish at the bound (as `dime.m`
+does); a draw outside the support has density zero.
 
 With `nchain = 6`, which Dynare's own check allows, the run stops in `randi` ("require IMIN <= IMAX"). pydyn stops too.

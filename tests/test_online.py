@@ -77,35 +77,53 @@ def test_pruned_states(tmp_path, monkeypatch, rep):
         return real(rf, x, x_, eps, pruning)
 
     monkeypatch.setattr(online, "_move", spy)
-    assert "online-pruning-states-stuck" in reached(setup(tmp_path, "l3"), rep)
+    edit = [] if rep else [(",'second_resampling',1", "")]     # 120 particles resampled twice collapse when never frozen
+    assert "online-pruning-states-stuck" in reached(setup(tmp_path, "l3", edit), rep)
     n = 2 * 120                                             # two moves of each particle a period
     first, later = set(seen[:n]), set(seen[-n:])
     assert (later <= first) == rep
     got = particles(tmp_path / "l3" / "online")
-    assert np.array_equal(got, particles(DATA / "l3")) == rep
+    if rep:
+        np.testing.assert_array_equal(got, particles(DATA / "l3"))
 
 
 @pytest.mark.parametrize("rep", [False, True])
 def test_student_weights(tmp_path, rep):
-    assert reached(setup(tmp_path, "l1"), rep) == {"online-student-weights"}
+    assert "online-student-weights" in reached(setup(tmp_path, "l1"), rep)
     assert np.array_equal(particles(tmp_path / "l1" / "online"), particles(DATA / "l1")) == rep
 
 
-def test_resampling_threshold_stays_as_dynare(tmp_path, monkeypatch):
-    """Not a registered bug: the number of periods in both modes; counting particles would change the result."""
-    path = setup(tmp_path, "l1")
-    run(path, replicate_dynare_bugs=False)
-    got = particles(tmp_path / "l1" / "online")
-    monkeypatch.setattr(online, "AS_DYNARE", set())
-    run(path, replicate_dynare_bugs=False)
-    assert not np.array_equal(got, particles(tmp_path / "l1" / "online"))
+@pytest.mark.parametrize("rep", [False, True])
+def test_the_kernel_variance_is_never_frozen(tmp_path, monkeypatch, rep):
+    seen, real = [], online._chol_lower
+
+    def spy(A, what):
+        if "parameter particles" in what:
+            seen.append(what)
+        return real(A, what)
+
+    monkeypatch.setattr(online, "_chol_lower", spy)
+    assert "online-resampling-threshold" in reached(setup(tmp_path, "l1"), rep)
+    assert (len(seen) < 30) == rep                                            # recomputed in each of the 30 periods, or not
+
+
+def test_collapsed_particles_say_what_to_do(tmp_path, monkeypatch):
+    real = online._chol_lower
+
+    def fail(A, what):
+        return real(-np.eye(len(A)) if "parameter particles" in what else A, what)
+
+    monkeypatch.setattr(online, "_chol_lower", fail)
+    with pytest.raises(pydyn.results.ResultsError, match="positive definite.*collapsed"):
+        run(setup(tmp_path, "l1"), replicate_dynare_bugs=False)
 
 
 def test_percentile_index(tmp_path):
     edit = [("'particles',120", "'particles',101,'second_resampling',1"), ("sub_draws=120", "sub_draws=101")]
     with pytest.raises(pydyn.results.ResultsError, match="multiple of 40"):
         run(setup(tmp_path, "l1", edit))
-    assert "online-percentile-index" in reached(tmp_path / "l1.mod", False)
+    edit = [("'particles',120", "'particles',2001,'second_resampling',1"), ("sub_draws=120", "sub_draws=2001")]
+    assert "online-percentile-index" in reached(setup(tmp_path, "l1", edit), False)
 
 
 def test_subplot_grid(tmp_path):
