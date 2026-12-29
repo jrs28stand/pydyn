@@ -1910,3 +1910,106 @@ final particles with replacement, as for `hssmc`, in both modes (the particles o
 `execute_prior_posterior_function.m` calls `CutSample` for every sampler but DIME, and the SMC samplers write no Metropolis-Hastings
 files: Dynare stops ("I cannot find any mh-history file"). pydyn draws `sampling_draws` vectors from the final particles with
 replacement, in both modes.
+
+<a id="dynare-bug-ms-restrictions-variable-order"></a>
+## `svar_identification`: restrictions numbered in another order than the data (`ms-restrictions-variable-order`)
+
+The exclusions and restrictions count the variables in the order of the `var` statement, the data are in the order of `varobs`: with different
+orders the wrong coefficients are restricted (Dynare's `test_exclusions.mod`, `var R Pie Y; varobs Y Pie R;`: "equation 1, Pie, Y" leaves out
+Pie and R and keeps Y). pydyn puts the columns of `Qi`, `Ri` in the order of the data; `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when this changes a restriction.
+
+<a id="dynare-bug-ms-labels-variable-order"></a>
+## MS-SBVAR figures: series named in another order (`ms-labels-variable-order`)
+
+The series of `ms_irf`, `ms_forecast` and `ms_variance_decomposition` are in the order of `varobs`, their names are taken in the order of the
+`var` statement. pydyn names them in the order of the data; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-mdd-negative"></a>
+## `ms_compute_mdd`: negative log density read as -1 (`ms-mdd-negative`)
+
+The regular expression of `ms_compute_mdd.m` knows no minus sign: `oo_.ms.mueller_log_mdd = -1` where the file says -7.16e+02. pydyn reads
+the number; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-oo-replaced"></a>
+## MS-SBVAR commands replace `oo_.ms` (`ms-oo-replaced`)
+
+Every command replaces `oo_.ms` by `A0`, `Aplus`, `Zeta`, `Q`: the log densities are gone after the next command, `maxparams` always. pydyn
+keeps them; `replicate_dynare_bugs=True` reproduces Dynare. Since `maxparams` is always lost in Dynare, every run with these commands warns.
+
+<a id="dynare-bug-ms-mean-center-ignored"></a>
+## `ms_compute_mdd(use_mean_center)` ignored (`ms-mean-center-ignored`)
+
+The option is passed as `-use_mean`; the program knows `-mean`. pydyn passes `-mean` too; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-simulation-tag-ignored"></a>
+## `simulation_file_tag` ignored (`ms-simulation-tag-ignored`)
+
+`ms_irf`, `ms_forecast`, `ms_variance_decomposition` with `parameter_uncertainty` check the file of `simulation_file_tag` and read the draws
+of `file_tag`. pydyn reads the draws asked for; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-mdd-output-tag"></a>
+## `ms_compute_mdd(output_file_tag)` (`ms-mdd-output-tag`)
+
+The program writes under the simulation tag, over that run's file, and `oo_` gets nothing. pydyn writes under the output tag;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-forecast-data-rows"></a>
+## `ms_forecast(data_obs_nbr)`: percentiles cut at the wrong rows (`ms-forecast-data-rows`)
+
+The program writes the data rows as well as the forecast, the m-file cuts the percentiles without counting them: `forecast.mat` and the figure
+mix percentiles (horizon 3, 2 data rows: row 1 of the second percentile is row 4 of the first). pydyn cuts after data and horizon;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-seed-zero"></a>
+## MS-SBVAR without `set_dynare_seed`: a random seed (`ms-seed-zero`)
+
+Dynare's seed 0 makes the C programs seed themselves at random: two runs of one file give other draws. pydyn passes 5489 (the default of
+`std::mt19937`); `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-regime-figures-overwritten"></a>
+## MS-SBVAR figures of all regimes have one name (`ms-regime-figures-overwritten`)
+
+With `regimes`, the forecast and variance decomposition figures of the regimes overwrite each other. pydyn adds `-regime-<k>` to the file
+name; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-forecast-figure-switch"></a>
+## `sbvar(indxgforehat)` not read (`ms-forecast-figure-switch`)
+
+The option (documented as `indxgforhat`, which is a syntax error) is stored as `ms.indxgforehat`; the m-files read `ms.indxgforhat`. pydyn
+follows the option; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-tex-begin-figure"></a>
+## MS-SBVAR `.tex` files without `\begin{figure}` (`ms-tex-begin-figure`)
+
+The files have `\end{figure}` only, and LaTeX stops on them. pydyn writes both; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-irf-variable-list"></a>
+## `ms_irf` with a list of variables stops (`ms-irf-variable-list`)
+
+`plot_ms_irf.m` uses `var_list`, which does not exist. pydyn shows the variables named; `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-ms-check-with-cholesky"></a>
+## `svar_global_identification_check` after a Cholesky identification (`ms-check-with-cholesky`)
+
+With `upper_cholesky` or `lower_cholesky` it stops (`matrix cannot be indexed with {`). pydyn says that the model is identified;
+`replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-ms-transition-restrictions"></a>
+## `markov_switching(restrictions=)` never reaches the programs (`ms-transition-restrictions`)
+
+Without restrictions a regime can only be followed by itself or by a neighbouring regime, up and down with equal probabilities. This is
+deliberate (Sims, Waggoner and Zha, FRB Atlanta Working Paper 2006-22, equation 2), although Dynare's manual does not say it: it is the matrix in
+both modes, with a note once per run for three regimes or more.
+
+The bug is that `restrictions=[[from,to,probability],...]` is ignored. pydyn uses them; the transitions not named are free (no longer tied to
+the neighbour rule), and the Dirichlet prior of staying is set for the number of moves left, so that the declared duration stays the prior mean.
+The C programs can fix a probability at 0 or 1 only: other values are refused. (The preprocessor of Dynare 7.2 accepts only values below 1, so in
+a `.mod` statement an absorbing regime is written with zeros: `[[3,1,0],[3,2,0]]`.) For a free matrix without any restriction, a line of pydyn's
+own after `markov_switching`: `options_.ms.ms_chain(1).restrictions = {};`. `replicate_dynare_bugs=True` ignores all of this, as Dynare does.
+
+<a id="dynare-bug-ms-variance-colours"></a>
+## `ms_variance_decomposition(no_error_bands)` with more than eight variables (`ms-variance-colours`)
+
+`plot_ms_variance_decomposition.m` has eight colours and stops with nine variables. pydyn keeps the eight and adds distinct ones for any number
+of variables (`pydyn.colours`, after Dynare's `distinguishable_colors.m`); `replicate_dynare_bugs=True` stops as Dynare does.

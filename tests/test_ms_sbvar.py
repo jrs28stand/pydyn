@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,9 @@ import pytest
 import pydyn
 from pydyn import ResultsError
 from pydyn import reflapack as rl
-from pydyn.ms_sbvar import bugs, commands, numerics, programs, sbvar, setup
+from pydyn import colours
+from pydyn.colours import series_colours
+from pydyn.ms_sbvar import commands, figures, numerics, programs, sbvar, setup
 from pydyn.octave_rng import OctaveRandom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -279,7 +282,6 @@ def test_files_of_others_are_kept(tmp_path):
     (EST + "ms_irf(regime=3);\n", "there are 2 regimes"),
     (EST + "ms_irf(error_band_percentiles=[0.5 1]);\n", "between 0 and 1"),
     (EST + "ms_irf(free_parameters=[1 2]);\n", "no code of Dynare 7.2 reads it"),
-    (EST + "ms_irf(shock_draws=20,horizon=2) Y;\n", "'var_list' undefined"),
     (EST + "ms_forecast(file_tag='a b');\n", "cannot be a tag"),
 ])
 def test_errors(tmp_path, tail, message):
@@ -316,64 +318,76 @@ def test_restrictions_of_markov_switching_in_options(tmp_path):
     assert np.ravel(r.vars["c"]).tolist() == [3, 1, 0.25] and float(r.vars["n"]) == 3 and np.shape(r.vars["q"]) == (2, 1)
 
 
-# ================================================================================================ places where Dynare looks wrong
-@pytest.fixture
-def corrected(monkeypatch):
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
+# ================================================================================================ Dynare bugs (docs/DYNARE_BUGS.md)
+def rep(r, value):
+    """The commands that follow on the session ``r`` in the other mode."""
+    r.model._replicate_dynare_bugs = value
+    r.model._dynare_bug_seen = set()
+
+
+def warned(fn):
+    """``(result, ids of the MS-SBVAR bugs warned about)``."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = fn()
+    ids = {str(x.message).split("#dynare-bug-")[1].rstrip(".") for x in w if issubclass(x.category, pydyn.DynareBugWarning)}
+    return out, {i for i in ids if i.startswith("ms-")}
 
 
 def _a0(folder, var, block, **kw):
     folder.mkdir()
     r = run(folder, f"var {var}; varobs Y Pie R;\nsvar_identification;\n{block}\nend;\n", **kw)
-    return r.sbvar(datafile="msdata", freq=4, initial_year=1959, nlags=1)["A0hat"]
+    return warned(lambda: r.sbvar(datafile="msdata", freq=4, initial_year=1959, nlags=1)["A0hat"])
 
 
 BLOCK = "exclusion lag 0; equation 1, Pie, Y; equation 2, Y;"
 
 
 @needs_lapack
-def test_restrictions_follow_the_names(tmp_path, monkeypatch):
+def test_restrictions_follow_the_names(tmp_path):
     """Equation 1 leaves out Pie and Y (rows 2 and 1 of the data); Dynare leaves out Pie and R when the var statement has another order."""
-    d = _a0(tmp_path / "a", "R Pie Y", BLOCK)
-    assert (np.abs(d[:, 0]) > 1e-12).tolist() == [True, False, False]
-    same = _a0(tmp_path / "b", "Y Pie R", BLOCK)
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    good = _a0(tmp_path / "c", "R Pie Y", BLOCK)
-    assert (np.abs(good[:, 0]) > 1e-12).tolist() == [False, False, True]
-    assert np.array_equal(good, same)                                                             # what Dynare gives in the order of the data
+    good, ids = _a0(tmp_path / "a", "R Pie Y", BLOCK)
+    assert (np.abs(good[:, 0]) > 1e-12).tolist() == [False, False, True] and "ms-restrictions-variable-order" in ids
+    same, ids = _a0(tmp_path / "b", "Y Pie R", BLOCK)
+    assert np.array_equal(good, same) and not ids                                               # what Dynare gives in the order of the data
     lag = "exclusion lag 0; equation 1, Pie, Y; equation 2, Y; exclusion lag 1; equation 3, R;"
-    assert np.array_equal(_a0(tmp_path / "d", "R Pie Y", lag), _a0(tmp_path / "e", "Y Pie R", lag))
-    assert (np.abs(_a0(tmp_path / "f", "R Pie Y", BLOCK, replicate_dynare_bugs=True)[:, 0]) > 1e-12).tolist() == [True, False, False]
+    assert np.array_equal(_a0(tmp_path / "d", "R Pie Y", lag)[0], _a0(tmp_path / "e", "Y Pie R", lag)[0])
+    theirs, ids = _a0(tmp_path / "f", "R Pie Y", BLOCK, replicate_dynare_bugs=True)
+    assert (np.abs(theirs[:, 0]) > 1e-12).tolist() == [True, False, False] and "ms-restrictions-variable-order" in ids
+
+
+def _titles(r):
+    return [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"]
 
 
 @needs_programs
-def test_labels_follow_the_data(tmp_path, monkeypatch):
+def test_labels_follow_the_data(tmp_path):
     m = MODEL.replace("var Y Pie R;", "var R Pie Y;", 1) + EST + "ms_irf(shock_draws=20,horizon=2,median);\n"
-    with pytest.warns(Warning, match="the names are wrong"):
-        r = run(tmp_path, m, nograph=False)
-    assert [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"] == ["R shock from R", "Pie shock from R", "Y shock from R"]
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    r = run(tmp_path, m, nograph=False)
-    assert [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"] == ["Y shock from Y", "Pie shock from Y", "R shock from Y"]
+    r, ids = warned(lambda: run(tmp_path, m, nograph=False))
+    assert _titles(r) == ["Y shock from Y", "Pie shock from Y", "R shock from Y"] and "ms-labels-variable-order" in ids
+    (tmp_path / "b").mkdir()
+    r = run(tmp_path / "b", m, nograph=False, replicate_dynare_bugs=True)
+    assert _titles(r) == ["R shock from R", "Pie shock from R", "Y shock from R"]
 
 
 @needs_programs
-def test_mdd_corrections(tmp_path, monkeypatch):
+def test_mdd(tmp_path):
     """Data times 100: the log density is negative (Dynare: -1); it and maxparams stay in oo_.ms; the output tag; the mean as centre."""
     sim = EST.replace("msdata", "ms100") + "ms_simulation(mh_replic=250,adaptive_mh_draws=300);\n"
     mdd = "ms_compute_mdd(proposal_draws=500);\n"
-    (tmp_path / "a").mkdir()
-    r = run(tmp_path / "a", MODEL + sim + mdd)
-    assert float(r.oo_["ms"]["mueller_log_mdd"]) == -1 and "maxparams" not in r.oo_["ms"]
-    file = commands.log_densities((tmp_path / "a/mdd_t3_m.out").read_text())
+    r, ids = warned(lambda: run(tmp_path, MODEL + sim + mdd, replicate_dynare_bugs=True))
+    assert float(r.oo_["ms"]["mueller_log_mdd"]) == -1 and "maxparams" not in r.oo_["ms"] and {"ms-mdd-negative", "ms-oo-replaced"} <= ids
+    file = commands.log_densities((tmp_path / "mdd_t3_m.out").read_text())
     assert file[0] < -100 and file[1] < -100
-    r.ms_command("ms_compute_mdd", proposal_draws=500, use_mean_center=True)
-    assert commands.log_densities((tmp_path / "a/mdd_t3_m.out").read_text()) == file              # Dynare: the option changes nothing
-    r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new")
-    assert not (tmp_path / "a/mdd_t3_new.out").exists() and "mueller_log_mdd" not in r.oo_["ms"]
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new")
-    assert commands.log_densities((tmp_path / "a/mdd_t3_new.out").read_text()) == file
+    _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, use_mean_center=True))
+    assert commands.log_densities((tmp_path / "mdd_t3_m.out").read_text()) == file and "ms-mean-center-ignored" in ids
+    rep(r, True)
+    _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new"))
+    assert not (tmp_path / "mdd_t3_new.out").exists() and "mueller_log_mdd" not in r.oo_["ms"] and "ms-mdd-output-tag" in ids
+    rep(r, False)
+    _, ids = warned(lambda: r.ms_command("ms_compute_mdd", proposal_draws=500, output_file_tag="new"))
+    assert {"ms-mdd-output-tag", "ms-mdd-negative"} <= ids
+    assert commands.log_densities((tmp_path / "mdd_t3_new.out").read_text()) == file
     assert (float(r.oo_["ms"]["mueller_log_mdd"]), float(r.oo_["ms"]["bridged_log_mdd"])) == file
     r.ms_command("ms_compute_probabilities")
     assert float(r.oo_["ms"]["mueller_log_mdd"]) == file[0] and np.size(r.oo_["ms"]["maxparams"]) > 10
@@ -383,55 +397,122 @@ def test_mdd_corrections(tmp_path, monkeypatch):
 
 
 @needs_programs
-def test_simulation_tag(tmp_path, monkeypatch):
+def test_simulation_tag(tmp_path):
     sims = "ms_simulation(mh_replic=40,adaptive_mh_draws=200);\nms_simulation(mh_replic=15,adaptive_mh_draws=200,output_file_tag=few);\n"
     r = run(tmp_path, MODEL + EST + sims)
 
-    def irf(**kw):
-        r.ms_command("ms_irf", horizon=2, parameter_uncertainty=True, median=1, **kw)
-        return (tmp_path / "m/IRF/ir_percentiles_ergodic_m.out").read_text()
-    plain = irf()
-    assert irf(simulation_file_tag="few") == plain                                                # as Dynare
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    few = irf(simulation_file_tag="few")
-    assert few != plain
+    def irf(value, **kw):
+        rep(r, value)
+        _, ids = warned(lambda: r.ms_command("ms_irf", horizon=2, parameter_uncertainty=True, median=1, **kw))
+        return (tmp_path / "m/IRF/ir_percentiles_ergodic_m.out").read_text(), "ms-simulation-tag-ignored" in ids
+    plain, w = irf(False)
+    assert not w
+    assert irf(True, simulation_file_tag="few") == (plain, True)                                  # as Dynare
+    few, w = irf(False, simulation_file_tag="few")
+    assert few != plain and w
     (tmp_path / "simulation_m.out").write_bytes((tmp_path / "simulation_few.out").read_bytes())
-    assert irf() == few
+    assert irf(False)[0] == few
 
 
 @needs_programs
-def test_forecast_after_data(tmp_path, monkeypatch):
+def test_forecast_after_data(tmp_path):
     r = run(tmp_path, MODEL + EST)
     f = tmp_path / "m/Forecast"
     from scipy.io import loadmat
 
-    def fc():
-        r.ms_command("ms_forecast", horizon=3, data_obs_nbr=2, shock_draws=100)
+    def fc(value):
+        rep(r, value)
+        _, ids = warned(lambda: r.ms_command("ms_forecast", horizon=3, data_obs_nbr=2, shock_draws=100))
+        assert "ms-forecast-data-rows" in ids
         return np.loadtxt(f / "forecasts_percentiles_m.out"), loadmat(f / "forecast.mat")["forecast_data"]
-    a, d = fc()
+    a, d = fc(True)
     assert a.shape == (15, 3) and np.array_equal(d[1], a[3:6])                                     # as Dynare: rows of two percentiles mixed
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    a, d = fc()
+    a, d = fc(False)
     assert d.shape == (3, 5, 3) and np.array_equal(d[1], a[5:10])
     assert np.array_equal(d[0, :2], d[2, :2]) and np.all(d[0, 2:] <= d[2, 2:])                    # the data, then ordered percentiles
 
 
 @needs_programs
-def test_other_corrections(tmp_path, monkeypatch, corrected):
-    r = run(tmp_path, MODEL.replace("svar(", "options_.TeX = 1;\nsvar(") + EST +
-            "ms_irf(shock_draws=20,horizon=2) Y;\nms_forecast(shock_draws=20,horizon=2,regimes);\nsvar_global_identification_check;\n", nograph=False)
-    assert [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"] == ["Y shock from Y"]
+def test_irf_list_regime_figures_tex_and_check(tmp_path):
+    text = (MODEL.replace("svar(", "options_.TeX = 1;\nsvar(") + EST +
+            "ms_irf(shock_draws=20,horizon=2) Y;\nms_forecast(shock_draws=20,horizon=2,regimes);\nsvar_global_identification_check;\n")
+    r, ids = warned(lambda: run(tmp_path, text, nograph=False))
+    assert _titles(r) == ["Y shock from Y"]
+    assert {"ms-irf-variable-list", "ms-regime-figures-overwritten", "ms-tex-begin-figure", "ms-check-with-cholesky"} <= ids
     out = tmp_path / "m/Output/Forecast"
     assert sorted(p.name for p in out.glob("*.tex")) == ["MS-forecast-1-regime-1.tex", "MS-forecast-1-regime-2.tex"]
     assert (out / "MS-forecast-1-regime-1.tex").read_text().startswith("\\begin{figure}\n")
+    rep(r, True)
+    with pytest.raises(Exception, match="'var_list' undefined"):
+        r.ms_command("ms_irf", ["Y"], shock_draws=20, horizon=2)
+    r.ms_command("ms_forecast", shock_draws=20, horizon=2, regimes=True)
+    assert (out / "MS-forecast-1.tex").read_text().startswith("\\psfrag") or (out / "MS-forecast-1.tex").read_text().startswith("\\centering")
+
+
+def _ms(tmp_path, regimes, option="", line="", tail="", **kw):
+    text = (VARS + "svar_identification; upper_cholesky; end;\n" +
+            f"markov_switching(chain=1,number_of_regimes={regimes},duration=3{option});\n" + line + CHAIN.split("\n", 1)[1] + EST + tail)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = run(tmp_path, text, **kw)
+    Q = np.round(np.asarray(r.oo_["ms"]["Q"]), 3)
+    ids = {str(x.message).split("#dynare-bug-")[1].rstrip(".") for x in w if issubclass(x.category, pydyn.DynareBugWarning)}
+    return Q, "ms-transition-restrictions" in ids, sum("This is deliberate" in str(x.message) for x in w)
+
+
+NEIGHBOURS = [[.8, .1, 0], [.2, .8, .2], [0, .1, .8]]          # (the start values of the free probabilities)
+TAIL = ("ms_simulation(mh_replic=250,adaptive_mh_draws=300);\nms_compute_mdd(proposal_draws=500);\nms_compute_probabilities;\n"
+        "ms_irf(shock_draws=10,horizon=2);\n")
 
 
 @needs_programs
-def test_transition_restrictions(tmp_path, corrected):
-    text = VARS + "svar_identification; upper_cholesky; end;\nmarkov_switching(chain=1,number_of_regimes=3,duration=3,restrictions=[[1,2,0]]);\n" \
-        + CHAIN.split("\n", 1)[1] + EST
-    Q = np.asarray(run(tmp_path, text).oo_["ms"]["Q"])
-    assert Q[1, 0] == 0 and Q[2, 0] > 0 and np.allclose(Q.sum(axis=0), 1) and Q[0, 2] != 0
+@pytest.mark.parametrize("replicate", [False, True])
+def test_transitions_without_restrictions(tmp_path, replicate):
+    """Dynare's matrix, deliberate, in both modes: one note for three regimes."""
+    Q, bug, notes = _ms(tmp_path, 3, tail=TAIL, replicate_dynare_bugs=replicate)
+    assert np.array_equal(Q, NEIGHBOURS) and not bug and notes == 1
+
+
+@needs_programs
+def test_manual_example(tmp_path):
+    """[[1,3,0],[3,1,0]]: no moves between regimes 1 and 3, everything else free; the declared duration stays (Q(i,j): from j to i)."""
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    option = ",restrictions=[[1,3,0],[3,1,0]]"
+    Q, bug, notes = _ms(tmp_path / "a", 3, option, tail=TAIL)
+    assert np.allclose(Q, [[.667, .167, 0], [.333, .667, .333], [0, .167, .667]]) and bug and not notes
+    Q, bug, _ = _ms(tmp_path / "b", 3, option, replicate_dynare_bugs=True)
+    assert np.array_equal(Q, NEIGHBOURS) and bug
+
+
+@needs_programs
+def test_one_direction_free_matrix_and_absorbing_regime(tmp_path):
+    for k in "abc":
+        (tmp_path / k).mkdir()
+    Q = _ms(tmp_path / "a", 3, ",restrictions=[[1,2,0]]")[0]                          # from 1 to 2: row 2 of column 1
+    assert Q[1, 0] == 0 and Q[0, 1] > 0 and Q[2, 0] > 0
+    Q, bug, notes = _ms(tmp_path / "b", 3, line="options_.ms.ms_chain(1).restrictions = {};\n")
+    assert np.all(Q > 0) and bug and not notes
+    Q = _ms(tmp_path / "c", 3, ",restrictions=[[3,1,0],[3,2,0]]", tail=TAIL)[0]
+    assert Q[:, 2].tolist() == [0, 0, 1] and np.all(Q[:, :2] > 0)
+
+
+@needs_programs
+def test_two_regimes(tmp_path):
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    Q, bug, notes = _ms(tmp_path / "a", 2)
+    assert np.allclose(Q, [[.667, .333], [.333, .667]]) and not bug and not notes
+    Q, bug, _ = _ms(tmp_path / "b", 2, ",restrictions=[[2,1,0]]", tail=TAIL)
+    assert Q[:, 1].tolist() == [0, 1] and bug
+
+
+@needs_programs
+def test_probabilities_the_programs_cannot_fix(tmp_path):
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    with pytest.raises(ResultsError, match="only at 0 or 1"):
+        _ms(tmp_path / "a", 3, ",restrictions=[[1,2,0.3]]")
+    assert np.array_equal(_ms(tmp_path / "b", 3, ",restrictions=[[1,2,0.3]]", replicate_dynare_bugs=True)[0], NEIGHBOURS)
+    with pytest.raises(ResultsError, match="numbered 1 to 3"):
+        _ms(tmp_path, 3, line="options_.ms.ms_chain(1).restrictions = {[4,1,0]};\n")
 
 
 @needs_programs
@@ -441,25 +522,47 @@ def test_seed_zero(tmp_path, monkeypatch):
     real = programs.run
     monkeypatch.setattr(programs, "run", lambda name, words, *a: (seeds.append(words[words.index("-seed") + 1]) if "-seed" in words else None,
                                                                  real(name, words, *a))[1])
-    with pytest.warns(Warning, match="take a random one"):
-        r = run(tmp_path, text)
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    r.ms_command("ms_forecast", horizon=2, shock_draws=10)
-    assert seeds == ["0", "5489"]
+    r, ids = warned(lambda: run(tmp_path, text, replicate_dynare_bugs=True))
+    assert "ms-seed-zero" in ids
+    rep(r, False)
+    _, ids = warned(lambda: r.ms_command("ms_forecast", horizon=2, shock_draws=10))
+    assert seeds == ["0", "5489"] and "ms-seed-zero" in ids
 
 
 @needs_lapack
-def test_check_and_figure_switch(tmp_path, monkeypatch, capsys):
+def test_check_and_figure_switch(tmp_path, capsys):
     text = VARS + "svar_identification; lower_cholesky; end;\n"
+    (tmp_path / "a").mkdir()
     with pytest.raises(ResultsError, match="cannot be indexed with {"):
-        run(tmp_path, text + "svar_global_identification_check;\n")
+        run(tmp_path / "a", text + "svar_global_identification_check;\n", replicate_dynare_bugs=True)
     sb = "sbvar(datafile=msdata,freq=4,initial_year=1959,nlags=1,indxgforehat=0);\n"
-    assert len(run(tmp_path, text + sb, nograph=False).gfx.figures) == 5
-    monkeypatch.setattr(bugs, "AS_DYNARE", set())
-    r = run(tmp_path, text + "svar_global_identification_check;\n" + sb, nograph=False)
+    r, ids = warned(lambda: run(tmp_path / "a", text + sb, nograph=False, replicate_dynare_bugs=True))
+    assert len(r.gfx.figures) == 5 and "ms-forecast-figure-switch" in ids
+    r, ids = warned(lambda: run(tmp_path, text + "svar_global_identification_check;\n" + sb, nograph=False))
+    assert {"ms-forecast-figure-switch", "ms-check-with-cholesky"} <= ids
     assert "always identified" in capsys.readouterr().out and len(r.gfx.figures) == 4
 
 
-def test_every_key_is_in_the_guide():
-    guide = (Path(__file__).resolve().parents[1] / "docs/MS_SBVAR.md").read_text()
-    assert all(f"`{k}`" in guide for k in bugs.AS_DYNARE)
+def test_colours():
+    for n in (8, 9, 12, 30):
+        c = series_colours(n, figures.COLOURS)
+        assert len(set(c)) == n and c[:8] == figures.COLOURS[:n]
+        lab = colours._lab(np.array([(1, 1, 1), *c]))
+        far = np.linalg.norm(lab[:, None] - lab[None], axis=2)[np.triu_indices(n + 1, 1)]
+        assert far.min() > 15                                     # no two alike, none white
+
+
+@pytest.mark.parametrize("n", [8, 9, 12, 30])
+def test_variance_decomposition_figure_of_many_variables(tmp_path, n):
+    r = run(tmp_path, VARS + "svar_identification; lower_cholesky; end;\n", nograph=False)
+    box = commands.Toolbox(r)
+    names = [f"v{i}" for i in range(n)]
+    box.names = lambda: names
+    data = np.full((3, n * n), 1 / n)
+    _, ids = warned(lambda: figures.variance_decomposition(box, data, "VD", "m"))
+    used = [c[1][2] for c in r.gfx.figures[-1].calls if c[0] == "fill"]
+    assert len({tuple(u) for u in used}) == n and ("ms-variance-colours" in ids) == (n > 8)
+    if n > 8:
+        rep(r, True)
+        with pytest.raises(Exception, match="out of bound 8"):
+            figures.variance_decomposition(box, data, "VD", "m")
