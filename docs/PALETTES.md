@@ -5,9 +5,9 @@ variants, also expanded and detail figures), the Markov-switching variance decom
 the shock decomposition of backward-looking models, the report builder's graphs and `plot_trace`.
 Impulse responses, forecasts and lines a `.mod` file draws itself with `plot` keep their colours.
 
-![The main lists at 20 categories](palettes.png)
+![The main lists at 25 categories](palettes.png)
 
-*`pydyn.palettes.show()` draws this picture; a list shorter than 20 ends early.*
+*`pydyn.palettes.show()` draws this picture; a list shorter than 25 ends early.*
 
 ## Choosing a list
 
@@ -42,7 +42,11 @@ Also every name of `matplotlib.color_sequences` and `matplotlib.colormaps` (olde
 its own `okabe_ito`), and any sequence of colours or hex codes, e.g. the objects of `palettable`, `colorcet`, `cmcrameri` or `seaborn`
 (none of them is needed).
 
-Lists that contain a grey (`tab10`, `Set1`, `Set2`, `Dark2`) can look like the grey of the initial values.
+In the decomposition figures, the greys of a named list (`tab10`, `tab20`, `Set1`, `Set2`, `Dark2`, `petroff` ...) are left to
+"Initial values", "All shocks" and "Others": the list then counts as that much shorter. A matrix or a list of your own is taken as it is.
+
+With more than 18 components the initial-condition decomposition shows, as in Dynare, the 16 largest of each variable, "Others" and
+"All shocks"; `plot_shock_decomposition(screen_shocks)` does the same for shocks.
 
 ## Own lists and fixed colours
 
@@ -68,8 +72,8 @@ the list, also when other shocks are left out.
 
 None of the figures listed at the top stops for want of colours or repeats them unnoticed.
 
-- No list chosen: up to eight categories the figures look as before. With more, pydyn goes on with further colours (hatched from the
-  13th in its own figures). The Dynare-style decomposition figures of a `.mod` file keep Dynare's colours up to 20 components and
+- No list chosen: up to eight categories the figures look as before. With more, pydyn goes on with further colours of moderate
+  strength (hatched from the 13th in its own figures). The Dynare-style decomposition figures of a `.mod` file keep Dynare's colours up to 20 components and
   get further, hatched colours beyond.
 - A chosen list that is too short: the colours start again, hatched, and a `PaletteWarning` says once per run how many colours the
   list has and how many are needed. The report builder's lines are dashed or dotted instead of hatched.

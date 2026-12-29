@@ -22,6 +22,7 @@ from functools import lru_cache
 import numpy as np
 
 __all__ = ["register", "pin", "unpin", "names", "colours", "show", "PaletteWarning", "distinguishable_colors", "series_colours",
+           "calm_colours",
            "PYDYN", "DEFAULT", "HATCHES", "Scheme"]
 
 
@@ -31,9 +32,12 @@ class PaletteWarning(UserWarning):
 
 #: pydyn's own eight (adjacent pairs checked for colour-vision-deficiency separation on the light surface)
 PYDYN = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-#: the list used when none is chosen: the eight, then twelve more (beyond twenty, :func:`distinguishable_colors`)
-DEFAULT = PYDYN + ["#7a4a12", "#66c7e3", "#8e1f63", "#a9c52f", "#123f73", "#f7a98c", "#00635a", "#bb9cf0", "#6b6b00", "#d93fd0",
-                   "#571818", "#f2d63d"]
+#: the first colours of the list used when none is chosen: the eight, then four more (beyond, :func:`calm_colours`)
+DEFAULT = PYDYN + ["#7a4a12", "#66c7e3", "#8e1f63", "#a9c52f"]
+#: the chroma (OKLab) no further default colour exceeds
+CHROMA_CAP = 0.125
+#: the greys of the decomposition figures ("Initial values"/"All shocks", "Others", the residual)
+_NEUTRALS = ("#a3a29d", "#d5d4cf", "#c4c3be")
 OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"]
 _LINES = ["#0072bd", "#d95319", "#edb120", "#7e2f8e", "#77ac30", "#4dbeee", "#a2142f"]          # MATLAB's "lines"
 _PARULA = ["#352a87", "#0363e1", "#1485d4", "#06a7c6", "#38b99e", "#92bf73", "#d9ba56", "#fcce2e", "#f9fb0e"]
@@ -104,9 +108,63 @@ def _distinguishable(n, taken):
     return tuple(out)
 
 
+def _linear(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def _oklab(rgb):
+    """sRGB (rows in [0, 1]) to OKLab."""
+    lms = np.cbrt(_linear(rgb) @ np.array([[0.4122214708, 0.2119034982, 0.0883024619], [0.5363325363, 0.6806995451, 0.2817188376],
+                                           [0.0514459929, 0.1073969566, 0.6299787005]]))
+    return lms @ np.array([[0.2104542553, 1.9779984951, 0.0259040371], [0.7936177850, -2.4285922050, 0.7827717662],
+                           [-0.0040720468, 0.4505937099, -0.8086757660]])
+
+
+@lru_cache(maxsize=1)
+def _calm_candidates():
+    """``(rgb, OKLab)`` of the colours of moderate chroma and lightness that sRGB can show."""
+    L, C, h = np.meshgrid(np.linspace(0.40, 0.84, 23), np.linspace(0.055, CHROMA_CAP, 8), np.radians(np.arange(0, 360, 4)),
+                          indexing="ij")
+    lab = np.column_stack([L.ravel(), (C * np.cos(h)).ravel(), (C * np.sin(h)).ravel()])
+    lms = (lab @ np.array([[1, 1, 1], [0.3963377774, -0.1055613458, -0.0894841775], [0.2158037573, -0.0638541728, -1.2914855480]])) ** 3
+    lin = lms @ np.array([[4.0767416621, -1.2684380046, -0.0041960863], [-3.3077115913, 2.6097574011, -0.7034186147],
+                          [0.2309699292, -0.3413193965, 1.7076147010]])
+    ok = np.all((lin >= 0) & (lin <= 1), axis=1)
+    rgb = np.where(lin[ok] <= 0.0031308, 12.92 * lin[ok], 1.055 * np.maximum(lin[ok], 0) ** (1 / 2.4) - 0.055)
+    return np.clip(rgb, 0, 1), lab[ok]
+
+
+@lru_cache(maxsize=64)
+def _calm(n, taken):
+    if n <= 0:
+        return ()
+    rgb, lab = _calm_candidates()
+    nearest = np.full(len(rgb), np.inf)
+    for c in _oklab(np.array([to_rgb(v) for v in _NEUTRALS] + list(taken))):
+        nearest = np.minimum(nearest, np.sum((lab - c) ** 2, axis=1))
+    out = []
+    for _ in range(n):
+        i = int(np.argmax(nearest))
+        out.append(tuple(float(v) for v in rgb[i]))
+        nearest = np.minimum(nearest, np.sum((lab - lab[i]) ** 2, axis=1))
+    return tuple(out)
+
+
+def calm_colours(n, taken=()):
+    """``n`` RGB triples of moderate chroma, each as far (in OKLab) as possible from the neutral greys, from the colours
+    ``taken`` and from those before it."""
+    return list(_calm(int(n), tuple(to_rgb(c) for c in taken)))
+
+
 def series_colours(n, first):
     """``n`` distinct colours that start with the list ``first``."""
-    return list(first[:n]) + distinguishable_colors(n - len(first), first)
+    return list(first[:n]) + calm_colours(n - len(first), first)
+
+
+def _greyish(rgb):
+    """Whether a colour can be taken for one of the neutral greys."""
+    L, a, b = _oklab(np.array([rgb]))[0]
+    return bool(np.hypot(a, b) < 0.03 and 0.45 < L < 0.92)
 
 
 # ------------------------------------------------------------------------------------------------ lists by name
@@ -247,15 +305,17 @@ class Scheme:
             seen.add(key or message)
         warnings.warn(message, PaletteWarning, stacklevel=3)
 
-    def assign(self, universe, shown=None, base=None, hatch_from=HATCH_FROM):
+    def assign(self, universe, shown=None, base=None, hatch_from=HATCH_FROM, neutral=False):
         """``{entity: (rgb, hatch)}`` for every entity of ``universe`` (all shocks, all groups ...).
 
         ``shown``: those the figure draws (for the warning).  ``base(n)``: the default colours of this kind of figure, ``n``
-        of them (default: :data:`DEFAULT`); ``hatch_from``: with the default list, entities from this place on are hatched."""
+        of them (default: :data:`DEFAULT`); ``hatch_from``: with the default list, entities from this place on are hatched.
+        ``neutral``: the figure has a grey band of its own, so the greys of a named categorical list are left out (colours
+        given by the user, as a matrix or a list of their own, are taken as they are)."""
         universe = [str(u) for u in universe]
         n = len(universe)
         shown = universe if shown is None else [str(s) for s in shown]
-        lst = None
+        lst, note = None, ""
         if self.palette is not None:
             try:
                 lst = colours(self.palette, n, self.own)
@@ -271,12 +331,18 @@ class Scheme:
             keep = [c for c in cands if np.sqrt(((taken - _lab(np.array([c]))) ** 2).sum(axis=1)).min() > 12]
             return keep or list(cands)
         if lst is not None:
+            name = self.palette.strip() if isinstance(self.palette, str) else None
+            # a named categorical list (a sampled one has as many colours as are asked for)
+            if neutral and name and name not in self.own and name not in _REGISTERED and len(colours(name, 997)) != 997:
+                kept = [c for c in lst if not _greyish(c)]
+                if kept and len(kept) < len(lst):
+                    lst, note = kept, " besides its greys"
             lst = free(lst)
         else:
             make = base or (lambda k: series_colours(k, [to_rgb(c) for c in DEFAULT]))
             seq = free([to_rgb(c) for c in make(n + len(self.pins))])
             if len(seq) < n:
-                seq += distinguishable_colors(n - len(seq), seq)
+                seq += calm_colours(n - len(seq), seq)
         out, repeated = {}, False
         for i, key in enumerate(universe):
             if key in self.pins:
@@ -290,7 +356,7 @@ class Scheme:
                 out[key] = (seq[i], hatch)
         if repeated:
             what = f"'{self.palette}'" if isinstance(self.palette, str) else "given"
-            self._warn(f"the colour list {what} has {len(lst)} colours and {n} are needed: colours repeat, hatched",
+            self._warn(f"the colour list {what} has {len(lst)} colours{note} and {n} are needed: colours repeat, hatched",
                        ("short", what, len(lst)))
         return out
 

@@ -433,10 +433,10 @@ class FiguresMixin:
                 ss = -ss
         shock_names = orig_endo_names if init_cond else [str(s) for s in self.M_["exo_names"].items]
         comp_nbr = z.shape[1] - 1
-        if init_cond and comp_nbr > 18:
-            raise R.ResultsError("initial_condition_decomposition: the screening of more than 18 components (screen_shocks) "
-                                 "is not supported by pydyn.dynare()")
-        fig_name_long = fig_name
+        # graph_decomp.m's screen_shocks (forced by initial_condition_decomposition.m): with more than 18 components, the 16
+        # largest of each variable, the sum of the rest ("Others") and the last one
+        screen = comp_nbr > 18 and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
+        fig_name_long = fig_name + (" SCREEN" if screen else "")
         stem_name = fig_name_long
         for a, b in ((" (given ", ""), ("(vintage ", ""), (" ", "_"), (".", ""), ("-", ""), (")", ""), ("(", "")):
             stem_name = stem_name.replace(a, b)
@@ -469,12 +469,22 @@ class FiguresMixin:
         if not draw:
             return
         g = self.gfx
-        colours = self._decomposition_fills(labels[:comp_nbr], init_cond)
+        colours = self._decomposition_fills(labels[:comp_nbr], init_cond, screen)
         for j in np.asarray(i_var, int).ravel():
             z1 = z[j - 1, :, :]
+            names, fills = labels[:comp_nbr], colours
+            if screen:
+                with np.errstate(invalid="ignore"):
+                    size = np.mean(np.abs(z1[:-2]), axis=1)
+                isort = np.argsort(-np.where(np.isnan(size), np.inf, size), kind="stable")
+                top = list(isort[:16])
+                z1 = np.vstack([z1[top], z1[isort[16:]].sum(axis=0), z1[comp_nbr - 1:]])
+                names = [labels[i] for i in top] + ["Others", names[-1]]
+                fills = [colours[i] for i in top] + [self._others_fill(), colours[-1]]
+            n_comp = len(names)
             xmin, xmax = x[0], x[-1] + 1 / freq
-            ymax = np.max(np.sum(np.where(z1[:comp_nbr, :] > 0, z1[:comp_nbr, :], 0), axis=0)) * 1.1
-            ymin = np.min(np.sum(np.where(z1[:comp_nbr, :] < 0, z1[:comp_nbr, :], 0), axis=0)) * 1.1
+            ymax = np.max(np.sum(np.where(z1[:n_comp, :] > 0, z1[:n_comp, :], 0), axis=0)) * 1.1
+            ymin = np.min(np.sum(np.where(z1[:n_comp, :] < 0, z1[:n_comp, :], 0), axis=0)) * 1.1
             if ymax - ymin < 1e-6:
                 continue
             g.figure(f"{preamble_txt}{fig_name_long}: {endo_names[j - 1]} ({pset_string}).")
@@ -482,10 +492,10 @@ class FiguresMixin:
             g.hold()
             for i in range(gend):
                 yp = ym = 0.0
-                for k in range(comp_nbr):
+                for k in range(n_comp):
                     zz = z1[k, i]
                     xs = np.array([x[i], x[i], x[i + 1], x[i + 1]]) + 1 / freq / 2
-                    colour, kw = colours[k]
+                    colour, kw = fills[k]
                     if zz > 0:
                         g.fill(xs, [yp, yp + zz, yp + zz, yp], colour, **kw)
                         yp += zz
@@ -503,43 +513,54 @@ class FiguresMixin:
             g.set_xlim([xmin, xmax])
             g.axes([0.75, 0.1, 0.2, 0.8])
             g.axis_off()
-            y1, height = 0.0, 1 / comp_nbr
-            for i in range(comp_nbr, 0, -1):
-                colour, kw = colours[i - 1]
+            y1, height = 0.0, 1 / n_comp
+            for i in range(n_comp, 0, -1):
+                colour, kw = fills[i - 1]
                 g.fill([0, 0, 0.2, 0.2], [y1, y1 + 0.7 * height, y1 + 0.7 * height, y1], colour, **kw)
-                g.text(0.3, y1 + 0.3 * height, labels[i - 1])
+                g.text(0.3, y1 + 0.3 * height, names[i - 1])
                 y1 += height
             self._fig_save(f"{self.name}/graphs/{self.name}{preamble_fig}{endo_names[j - 1]}{stem_name}",
                            self.opt("plot_shock_decomp.graph_format", "eps"))
 
-    def _decomposition_fills(self, labels, init_cond):
+    def _decomposition_fills(self, labels, init_cond, screen=False):
         """``[(colour, keywords)]`` of the components of graph_decomp.m's figures (the last one: the initial values, or "All
         shocks" in their decomposition).  By default the colour is the index k of ``fill(x, y, k)`` as in Dynare (twenty
-        colours), with colours of their own beyond; with a chosen list, or more than twenty components, the last one is grey."""
+        colours), with colours of their own beyond; with a chosen list, more than twenty components or screening, the last one is grey."""
         from . import palettes
         from .plotting import DECOMP_NEUTRAL
         keys = [str(k) for k in labels]
         scheme = self._palette_scheme(self.opt_raw("plot_shock_decomp.colormap"))
         if not init_cond:
             palettes.shock_group_hint(self.model, len(keys) - 1)
-        if not scheme.changed and len(keys) <= 20:
+        if not scheme.changed and not screen and len(keys) <= 20:
             return [(k + 1, {}) for k in range(len(keys))]
 
         def tab20(n):
             import matplotlib
-            return palettes.series_colours(n, list(matplotlib.colormaps["tab20"].colors))
-        neutral = scheme.palette is not None or len(keys) > 20      # (beyond Dynare's twenty colours)
-        got = scheme.assign(keys[:-1] if neutral else keys, base=tab20, hatch_from=20)
+            first = [palettes.to_rgb(c) for c in matplotlib.colormaps["tab20"].colors]
+            if neutral:              # tab20's two greys would pass for the initial values or "Others"
+                spare = iter(palettes.calm_colours(2, first))
+                first = [next(spare) if palettes._greyish(c) else c for c in first]
+            return palettes.series_colours(n, first)
+        neutral = screen or scheme.palette is not None or len(keys) > 20     # (screened, or beyond Dynare's colours)
+        got = scheme.assign(keys[:-1] if neutral else keys, base=tab20, hatch_from=20, neutral=neutral)
         out = []
         for k, key in enumerate(keys):
             if neutral and k == len(keys) - 1:
                 out.append((scheme.pins.get(key, palettes.to_rgb(DECOMP_NEUTRAL["initial"])), {}))
-            elif not scheme.changed and k < 20:
+            elif not scheme.changed and k < 20 and not (neutral and k in (14, 15)):     # (tab20's greys)
                 out.append((k + 1, {}))
             else:
                 colour, hatch = got[key]
                 out.append((colour, {"hatch": hatch} if hatch else {}))
         return out
+
+    def _others_fill(self):
+        """The fill of the screened figures' "Others": the light neutral grey, or the colour pinned to it."""
+        from . import palettes
+        from .plotting import DECOMP_NEUTRAL
+        pins = self._palette_scheme().pins
+        return pins.get("Others", palettes.to_rgb(DECOMP_NEUTRAL["others"])), {}
 
     def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
