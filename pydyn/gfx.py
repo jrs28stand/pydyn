@@ -11,9 +11,12 @@ writes nothing.  The figures are not meant to match Dynare's pixel for pixel."""
 from __future__ import annotations
 
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+
+from . import _parallel
 
 #: calls that carry data or text and are compared with Dynare's
 DATA_CALLS = ("subplot", "plot", "bar", "barh", "area", "fill", "title", "legend", "xlim", "ylim", "text", "xlabel",
@@ -48,34 +51,36 @@ def _place(kw):
 
 def _fill_runs(calls):
     """``calls`` with every run of ``fill`` calls (the bars of a decomposition: one per component and period) as one call
-    ``("fills", ((x, y, colour, keywords), ...), {})``, which is drawn as one collection.  Only four-cornered fills in a known colour
-    are joined, and none in a figure with a ``legend``, whose labels go to the single fills."""
-    from matplotlib.colors import is_color_like
+    ``("fills", {(colour, hatch): [(x, y), ...]}, {})``, which is drawn as one path per colour and hatching.  Only four-cornered
+    fills in a known colour are joined, and none in a figure with a ``legend``, whose labels go to the single fills."""
     if any(c[0] == "legend" for c in calls):
         return calls
-    out, run = [], []
-
-    def flush():
-        if len(run) > 1:
-            out.append(("fills", tuple((*a, kw) for _, a, kw in run), {}))
-        else:
-            out.extend(run)
-        run.clear()
+    from matplotlib import colormaps
+    from matplotlib.colors import is_color_like, to_rgba
+    index = colormaps["tab20"]
     known = {}
 
-    def plain(a, kw):
-        c = a[2]
-        if isinstance(c, (int, np.integer)):
-            good = True
+    def colour(c):
+        """As the figure shows it; None: not a colour."""
+        key = c.tobytes() if isinstance(c, np.ndarray) else tuple(c) if isinstance(c, list) else c
+        if key not in known:
+            known[key] = index((int(c) - 1) % 20) if isinstance(c, (int, np.integer)) else to_rgba(c) if is_color_like(c) else None
+        return known[key]
+    out, groups, first = [], {}, []
+
+    def flush():
+        if len(first) > 1:
+            out.append(("fills", dict(groups), {}))
         else:
-            key = c.tobytes() if isinstance(c, np.ndarray) else tuple(c) if isinstance(c, list) else c
-            good = known.get(key)
-            if good is None:
-                good = known[key] = is_color_like(c)
-        return good and a[0].shape == a[1].shape == (4,) and set(kw) <= {"hatch"}
+            out.extend(first)
+        groups.clear()
+        first.clear()
     for call in calls:
-        if call[0] == "fill" and plain(call[1], call[2]):
-            run.append(call)
+        kind, a, kw = call
+        if kind == "fill" and a[0].shape == a[1].shape == (4,) and not set(kw) - {"hatch"} and colour(a[2]) is not None:
+            groups.setdefault((colour(a[2]), kw.get("hatch") or ""), []).append(a[:2])
+            if len(first) < 2:
+                first.append(call)
         else:
             flush()
             out.append(call)
@@ -146,6 +151,8 @@ class Gfx:
         self.written: list[str] = []
         self._cur = None
         self._warned = False
+        self._waiting = None               # the figures to be drawn together (see together)
+        self._workers = 1
 
     # ---------------------------------------------------------------- recording
     def figure(self, name=None):
@@ -281,22 +288,83 @@ class Gfx:
             p = Path(stem)
             p = p if p.is_absolute() else self.root / p
             p.parent.mkdir(parents=True, exist_ok=True)
-            mfig = self._render(fig)
-            try:
-                for f in todo:
-                    path = f"{p}.{f}"
-                    if self.ledger is not None and not self.ledger.may_write(path):
-                        warnings.warn(f"{path} exists and was not written by pydyn.dynare(); it is not overwritten", stacklevel=2)
-                        continue
-                    mfig.savefig(path, format=f)
-                    if self.ledger is not None:
-                        self.ledger.record(path)
-                    out.append(path)
-            finally:
-                import matplotlib.pyplot as plt
-                plt.close(mfig)
+            paths = []
+            for f in todo:
+                path = f"{p}.{f}"
+                if self._waiting and any(path in q for _, q in self._waiting):       # the same file again: the last one stays
+                    self._flush()
+                if self.ledger is not None and not self.ledger.may_write(path):
+                    warnings.warn(f"{path} exists and was not written by pydyn.dynare(); it is not overwritten", stacklevel=2)
+                    continue
+                paths.append(path)
+            if self._waiting is not None:
+                if paths:
+                    self._waiting.append((fig, paths))
+            else:
+                self._write_files(fig, paths, self._written_file)
+            out = paths
         self.written += out
         return out
+
+    def _write_files(self, fig, paths, then=lambda path: None):
+        """Draws ``fig`` once and saves it as each of ``paths`` (the format is the extension); ``then(path)`` after each."""
+        import matplotlib.pyplot as plt
+        from ._mplfast import ticks_once
+        if not paths:
+            return
+        mfig = self._render(fig)
+        try:
+            for path in paths:
+                with ticks_once(mfig):
+                    mfig.savefig(path, format=path.rpartition(".")[2])
+                then(path)
+        finally:
+            plt.close(mfig)
+
+    def _written_file(self, path):
+        if self.ledger is not None:
+            self.ledger.record(path)
+
+    @contextmanager
+    def together(self, workers):
+        """The figures saved while it is open are drawn when it closes, in up to ``workers`` forked processes (``None`` or 1, or
+        where processes cannot be forked: each is drawn at once, as outside).  The files, their order in ``written`` and in the
+        ledger, warnings and errors are those of drawing them one after the other."""
+        if not self.enabled or self._waiting is not None or not workers or int(workers) < 2 or not _parallel.available():
+            yield
+            return
+        self._workers, self._waiting = min(int(workers), _parallel.cpu_count()), []
+        try:
+            yield
+        finally:
+            try:
+                self._flush()
+            finally:
+                self._waiting = None
+
+    def _flush(self):
+        jobs, self._waiting = self._waiting, []
+        if len(jobs) > 1 and self._workers > 1:
+            import matplotlib.pyplot  # noqa: F401 - loaded once, before forking
+            from . import _mplfast  # noqa: F401
+        for (_, paths), (done, said, error) in zip(jobs, _parallel.map_forked(self._write_job, jobs, self._workers)):
+            for message, category in said:
+                warnings.warn(message, category, stacklevel=4)
+            for path in done:
+                self._written_file(path)
+            if error is not None:
+                raise error
+
+    def _write_job(self, job):
+        """In a worker: ``(files written, warnings, exception or None)``."""
+        done, error = [], None
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            try:
+                self._write_files(*job, done.append)
+            except Exception as exc:                      # noqa: BLE001 - raised by the parent, in order
+                error = _parallel.portable(exc)
+        return done, [(str(w.message), w.category) for w in said], error
 
     def write_eps_converted(self, stems):
         """The ``<stem>-eps-converted-to.pdf`` that LaTeX's epstopdf package looks for next to ``<stem>.eps`` (it would make it
@@ -317,13 +385,7 @@ class Gfx:
             if not self.ledger.may_write(path):
                 warnings.warn(f"{path} exists and was not written by pydyn.dynare(); it is not overwritten", stacklevel=2)
                 continue
-            mfig = self._render(fig)
-            try:
-                mfig.savefig(path, format="pdf")
-            finally:
-                import matplotlib.pyplot as plt
-                plt.close(mfig)
-            self.ledger.record(path)
+            self._write_files(fig, [str(path)], self._written_file)
             out.append(str(path))
         self.written += out
         return out
@@ -389,7 +451,7 @@ class Gfx:
                     x, y = a
                     yy = np.asarray(y, float)
                     if yy.ndim == 2 and kind == "bar":
-                        from ._barplot import bars
+                        from ._mplfast import bars
                         bottom_pos = np.zeros(yy.shape[0])
                         bottom_neg = np.zeros(yy.shape[0])
                         for j in range(yy.shape[1]):
@@ -408,10 +470,8 @@ class Gfx:
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
                 elif kind == "fills":
-                    from ._barplot import fills
-                    index = plt.get_cmap("tab20")
-                    fills(ax, [(x, y, index((int(c) - 1) % 20) if isinstance(c, (int, np.integer)) else c, k.get("hatch"))
-                               for x, y, c, k in a])
+                    from ._mplfast import fills
+                    fills(ax, a)
                 elif kind == "fill":
                     x, y, c = a
                     if isinstance(c, (int, np.integer)):          # a colormap index, as fill(x, y, k) in MATLAB
@@ -460,7 +520,7 @@ class Gfx:
                     legend_pending = a[0]
                     try:
                         if ax.containers:
-                            from ._barplot import legend
+                            from ._mplfast import legend
                             legend(ax, a[0], fontsize=7, frameon=False)
                         else:
                             ax.legend(a[0], fontsize=7, frameon=False)
@@ -481,7 +541,9 @@ class Gfx:
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
             ax.set_xlim(lo, hi)
         if not any(c[0] == "axes" for c in fig.calls):
-            mf.tight_layout(rect=(0, 0, 1, 0.95) if fig.name else None)
+            from ._mplfast import ticks_once
+            with ticks_once(mf):
+                mf.tight_layout(rect=(0, 0, 1, 0.95) if fig.name else None)
         return mf
 
 

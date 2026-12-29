@@ -18,6 +18,7 @@ import numpy as np
 
 from . import dseries as _ds
 from . import matlab as _ml
+from .figures import _together
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from .model import ModelError
 from .perturbation import BlanchardKahnError, LoglinearError, SolverOptionError, dr_ordering
@@ -1107,6 +1108,7 @@ class CommandsMixin:
                             "Dynare computes it with theoretical moments only (periods = 0)")
 
     # ------------------------------------------------------------------ irfs
+    @_together
     def _irfs(self, dr, names, ivar, irf, order, pruning, replic, Sigma):
         R = _R()
         from .moments import get_lower_cholesky_covariance

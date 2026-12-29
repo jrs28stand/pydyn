@@ -29,7 +29,7 @@ import numpy as np
 
 from . import posterior
 from . import palettes
-from .plotting import DECOMP_COLORS, STYLES, layout, save  # noqa: F401  (save re-exported for convenience)
+from .plotting import DECOMP_COLORS, STYLES, _tight_layout, layout, save  # noqa: F401  (save re-exported for convenience)
 
 __all__ = ["plot_mode_check", "plot_priors", "plot_posteriors", "posterior_density_data", "plot_trace", "trace_data",
            "plot_brooks_gelman", "brooks_gelman_data", "posterior_series_data", "plot_posterior_series", "save"]
@@ -80,7 +80,7 @@ def _grid(panels, style, title, legend=None, per_figure=9, shape=None):
         if title:
             part = f", figure {start // per_figure + 1}" if len(panels) > per_figure else ""
             fig.suptitle(title + part, fontsize=11, color=st["ink"])
-        fig.tight_layout(rect=(0, 0.05 if len(labels) > 1 else 0, 1, 1))
+        _tight_layout(fig, rect=(0, 0.05 if len(labels) > 1 else 0, 1, 1))
         figs.append(fig)
     return figs
 

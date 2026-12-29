@@ -31,6 +31,12 @@ def layout(n: int):
     return table[min(n, 9)]
 
 
+def _tight_layout(fig, **kw):
+    from ._mplfast import ticks_once
+    with ticks_once(fig):
+        fig.tight_layout(**kw)
+
+
 def _panels(series: dict, labels, title, style, x0=1, legend=True):
     """``series``: {panel title: [primary array, secondary array or None]}. Returns a list of figures."""
     import matplotlib.pyplot as plt
@@ -80,7 +86,7 @@ def _panels(series: dict, labels, title, style, x0=1, legend=True):
         if title:
             part = f", figure {start // 9 + 1}" if len(names) > 9 else ""
             fig.suptitle(title + part, fontsize=11, color=st["ink"])
-        fig.tight_layout()
+        _tight_layout(fig)
         figs.append(fig)
     return figs
 
@@ -187,7 +193,7 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     """Stacked bars of one variable with the total as a line. Returns the legend handles."""
     from matplotlib.ticker import FuncFormatter, MaxNLocator
     from . import smoother as _smo
-    from ._barplot import bars
+    from ._mplfast import bars
 
     contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
     bottom, top = _smo.stack_bars(contrib)
@@ -319,7 +325,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         return decomposition_colors(labels, data.universe, data.entities, scheme)
 
     if detail_plot:
-        from ._barplot import bars
+        from ._mplfast import bars
         for panel in data.panels:
             contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
             ncomp = contrib.shape[0]
@@ -352,7 +358,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                 fig.suptitle(_decomp_title(data, panel["name"], detail=True), fontsize=11, color=st["ink"])
                 fig.legend(handles=[h1, h2, line], labels=["Individual contrib.", "Residual contrib.", line_label],
                            loc="lower center", ncol=3, frameon=False, fontsize=9, labelcolor=st["ink"])
-                fig.tight_layout(rect=(0, 0.06, 1, 0.97))
+                _tight_layout(fig, rect=(0, 0.06, 1, 0.97))
                 figs.append(fig)
         return figs
 
@@ -372,13 +378,13 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
             fig.suptitle(f"{data.title}{' ' + data.type if data.type else ''} ({pset})", fontsize=11, color=st["ink"])
             same = all(p["labels"] == chunk[0]["labels"] for p in chunk)
             if same:
-                fig.tight_layout(rect=(0, 0, 0.75, 0.96))
+                _tight_layout(fig, rect=(0, 0, 0.75, 0.96))
                 _legend_right(fig, handles, line, chunk[0]["labels"], st, line_label)
             else:                                     # screened shocks differ by variable: a legend per panel
-                from ._barplot import legend
+                from ._mplfast import legend
                 for ax in axes.ravel()[:len(chunk)]:
                     legend(ax, frameon=False, fontsize=6, ncol=2, labelcolor=st["ink"])
-                fig.tight_layout(rect=(0, 0, 1, 0.96))
+                _tight_layout(fig, rect=(0, 0, 1, 0.96))
             figs.append(fig)
         return figs
 
@@ -389,7 +395,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         ax.set_title(_decomp_title(data, panel["name"]), fontsize=11, color=st["ink"])
         ax.set_xlabel("year" if data.type == "aoa" else "period", fontsize=9, color=st["muted"])
         ax.tick_params(labelsize=9)
-        fig.tight_layout(rect=(0, 0, 0.75, 1))
+        _tight_layout(fig, rect=(0, 0, 0.75, 1))
         _legend_right(fig, handles, line, panel["labels"], st, line_label)
         figs.append(fig)
     return figs
@@ -407,9 +413,11 @@ def plot_initial_condition_decomposition(decomp, model=None, var_list=None, styl
 
 def save(figs, basename, fmt="png", dpi=150):
     """Save figures as ``basename_1.png``, ``basename_2.png``, ... and return the paths."""
+    from ._mplfast import ticks_once
     out = []
     for i, fig in enumerate(figs, 1):
         path = f"{basename}_{i}.{fmt}"
-        fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
+        with ticks_once(fig):
+            fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
         out.append(path)
     return out

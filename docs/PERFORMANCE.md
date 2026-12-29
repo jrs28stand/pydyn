@@ -124,6 +124,12 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - Each chain's random numbers are its own. The final generator states are copied back, so Dynare's stream continues identically after the chains.
   - Slice sampling stays sequential, because its prior draws share one generator across chains.
   - 1.9× with 2 chains on 2 cores. `parallel_workers=1` or `PYDYN_PARALLEL=0` runs everything in one process.
+  - With 2 or more, the figure files of one statement (`nograph=False`) are drawn by as many forked processes as well (IRFs, decompositions, priors and posteriors, smoothed variables, ...). Files, warnings and their order do not change. Not automatic: without `parallel_workers` figures are drawn one after the other.
+- **Figures** (`pydyn/_mplfast.py`; Smets-Wouters, 230 quarters).
+  - Decompositions: a component's bars are one matplotlib object, not one per quarter. 20 shock decomposition figures (eps): 15 s before, 1.5 s now; 20 initial-condition figures (40 variables): 30 s before, 2.3 s now.
+  - Hatched bars (more shocks than colours): matplotlib rasterised the hatching once per bar; now twice per component. A png of an initial-condition decomposition: 5.5 s before, 0.15 s now.
+  - From Python, `ax.containers` holds a `BarSeries` per component (arrays `x`, `height`, `bottom`; `width`), and `ax.patches` no longer has a rectangle per bar.
+  - All figures: tick labels are laid out once per layout and drawing, not about twenty times (IRF pages about 1.4x faster).
 - **Heteroskedastic filter.** The kernel takes the (smpl+1, n, n) variance path: about 4× faster per likelihood, exact. The opt-in **`heteroskedastic_steady_state_gain`** (default off, as Dynare) allows the switch to the steady-state gain once the variances stay constant to the end of the sample. The likelihood moves only by the `riccati_tol` approximation (under 1e-6 relative on the test models). It gains little on short samples.
 - **Order-2 simulation compiled** (with pruning).
 - **`.m` data files cached** by content. The posterior smoother re-parsed the data file for every draw: 29 of 45 s in `filter_step_ahead_bayesian`.

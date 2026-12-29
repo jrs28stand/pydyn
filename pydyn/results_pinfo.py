@@ -19,6 +19,7 @@ import numpy as np
 
 from . import partial_info as _pi
 from .dynare_bugs import dynare_bug
+from .figures import _together
 from .matlab import Cell, Struct, farr, _F
 from .options import warn_once
 from .results_gsa import _Store as _FileStore
@@ -277,6 +278,7 @@ class PartialInformationMixin:
         store.save(store.root / "Output" / f"{self.name}_PCL_moments", {"COV_YR0": C0, "AutoCOR_YRk": auto, "COR_Y": corr})
 
     # ------------------------------------------------------------------ the responses (stoch_simul.m, PCL_Part_info_irf.m)
+    @_together
     def _pinfo_irfs(self, sol, obs, Sigma, added, names, ivar, store):
         R, m = _R(), self.model
         from .moments import get_lower_cholesky_covariance

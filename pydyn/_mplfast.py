@@ -1,13 +1,15 @@
 # This file is part of pydyn. Copyright (C) 2026; GPL-3.0-or-later (see LICENSE).
-"""Many bars as few matplotlib artists (imported only when a figure is drawn).
+"""matplotlib with less work: many bars as few artists, and tick labels laid out once (imported only when a figure is drawn).
 
 A decomposition figure has one rectangle per component and period: 230 quarters of a model with 40 variables are 9,400, and
 matplotlib spends about a millisecond on each when every one is an artist of its own (and draws the hatch pattern again for each).
 Here the rectangles of a series are one collection, or two paths where they are hatched: the picture is the same.
 
 ``bars``: the replacement of ``Axes.bar`` for a series; ``fills``: of a run of ``Axes.fill`` calls; ``legend``: of ``Axes.legend`` for
-axes with such series."""
+axes with such series; ``ticks_once``: while a figure is laid out and drawn."""
 from __future__ import annotations
+
+from contextlib import contextmanager
 
 import numpy as np
 from matplotlib.collections import PolyCollection
@@ -56,17 +58,12 @@ class BarLegend(Legend):
 Legend.update_default_handler_map({BarSeries: HandlerPatch(update_func=lambda to, series: to.update_from(series.sample))})
 
 
-def _path(verts):
-    """One path of all the rectangles ``verts`` (n x 4 x 2)."""
+def _one_path(ax, verts, **look):
+    """The rectangles ``verts`` (n x 4 x 2) as one path.  ``snap``: matplotlib aligns a path of rectangles with the pixels by itself only if
+    it is short.  The limits of the axes are left to the caller (matplotlib looks for curves in a path, corner by corner)."""
     v = np.concatenate([verts, verts[:, :1]], axis=1).reshape(-1, 2)
     codes = np.array([Path.MOVETO, Path.LINETO, Path.LINETO, Path.LINETO, Path.CLOSEPOLY], np.uint8)
-    return Path(v, np.tile(codes, len(verts)))
-
-
-def _hatched(ax, verts, **look):
-    """The rectangles ``verts`` as one path.  ``snap``: matplotlib aligns a path of rectangles with the pixels by itself only if
-    it is short.  The limits of the axes are left to the caller (matplotlib looks for curves in a path, corner by corner)."""
-    p = PathPatch(_path(verts), snap=True, **look)
+    p = PathPatch(Path(v, np.tile(codes, len(verts))), snap=True, **look)
     p.set_label("_nolegend_")
     ax.add_artist(p)
     p.set_clip_path(ax.patch)
@@ -95,7 +92,7 @@ def bars(ax, x, height, width, bottom, color, hatch=None, label=None, zorder=1, 
     verts = np.stack([np.stack([left, right, right, left], axis=1), np.stack([bottom, bottom, top, top], axis=1)], axis=2)
     edge = "none" if edgecolor is None else edgecolor
     if hatch:       # every other bar in a path of its own: neighbours that touch are drawn one over the other, as single bars are
-        artists = [_hatched(ax, verts[k::2], facecolor=color, edgecolor=edge, hatch=hatch, linewidth=linewidth, zorder=zorder)
+        artists = [_one_path(ax, verts[k::2], facecolor=color, edgecolor=edge, hatch=hatch, linewidth=linewidth, zorder=zorder)
                    for k in (0, 1) if len(verts) > k]
     else:
         artists = [_collection(ax, verts, facecolors=[to_rgba(color)], edgecolors=edge, linewidths=linewidth, zorder=zorder)]
@@ -116,11 +113,39 @@ def legend(ax, *args, **kw):
     return got
 
 
-def fills(ax, polygons):
-    """``ax.fill(x, y, facecolor=colour, hatch=hatch, linewidth=0)`` for every ``(x, y, colour, hatch)`` of ``polygons`` (four
-    corners each, not overlapping), white hatching."""
-    verts = np.array([(p[0], p[1]) for p in polygons], float).transpose(0, 2, 1)
-    _collection(ax, verts, facecolors=[to_rgba(p[2]) for p in polygons], edgecolors="none", linewidths=0, zorder=1)
-    for hatch in dict.fromkeys(p[3] for p in polygons if p[3]):
-        _hatched(ax, verts[[p[3] == hatch for p in polygons]], facecolor="none", edgecolor="white", hatch=hatch, linewidth=0, zorder=1)
-    _limits(ax, verts)
+def fills(ax, groups):
+    """``ax.fill(x, y, facecolor=colour, hatch=hatch, linewidth=0)`` for many four-cornered polygons that do not overlap, with white
+    hatching.  ``groups``: ``{(colour, hatch): [(x, y), ...]}``, each drawn as one path (which has no edges, so the order of
+    the polygons does not show)."""
+    for (colour, hatch), polygons in groups.items():
+        verts = np.array(polygons, float).transpose(0, 2, 1)
+        look = dict(edgecolor="white", hatch=hatch) if hatch else dict(edgecolor="none")
+        _one_path(ax, verts, facecolor=colour, linewidth=0, zorder=1, **look)
+        _limits(ax, verts)
+
+
+@contextmanager
+def ticks_once(fig):
+    """While it is open, the axes of ``fig`` place their ticks and format the labels once per state (limits, size, resolution):
+    matplotlib does it some twenty times per axis for one ``tight_layout`` and one drawing, always with the same outcome.  Nothing
+    but the limits, the layout and the resolution may change meanwhile."""
+    done = []
+    for ax in fig.axes:
+        for axis in (ax.xaxis, ax.yaxis):
+            place = getattr(axis, "_update_ticks", None)
+            if place is None or "_update_ticks" in vars(axis):         # (another matplotlib: as it does it)
+                continue
+
+            def once(axis=axis, ax=ax, place=place, last=[None, None]):
+                state = (*axis.get_view_interval(), *ax.bbox.bounds, fig.dpi)
+                if last[0] != state:
+                    last[1] = place()
+                    last[0] = state
+                return last[1]
+            axis._update_ticks = once
+            done.append(axis)
+    try:
+        yield
+    finally:
+        for axis in done:
+            del axis._update_ticks
