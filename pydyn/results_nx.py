@@ -402,7 +402,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         names = args[0].items if isinstance(args[0], Cell) else []
         names = [str(x) for x in names] or list(self.model.endo_names[:self.model.raw.get("orig_endo_nbr", self.model.n_endo)])
         h = int(np.asarray(farr(self.options_["forecast"]), float).ravel()[0])
-        from .forecast import forecast_at
+        from .forecast import forecast_at, warn_exo_det_levels
         import warnings
         cs = self.opt("forecasts.conf_sig", 0.9)
         try:
@@ -411,6 +411,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 fc = forecast_at(self.model, smoothed=res, horizon=h, conf_sig=float(cs), var_list=names)
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise MatlabError(f"forecasts.run: {exc}") from None
+        warn_exo_det_levels(self.model, res)
         return [self._forecast_struct(fc)]
 
     # ------------------------------------------------------------------ send_*_to_workspace

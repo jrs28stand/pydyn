@@ -1155,7 +1155,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _forecast_at_mode(self, res, var_list, horizon):
         """oo_.forecast = forecasts.run(var_list_, M_, options_, oo_, 'smoother', dataset_info) after the classical smoother
         at the mode (or at the estimates): the forecast from the end-of-sample smoothed state."""
-        from .forecast import forecast_at
+        from .forecast import forecast_at, warn_exo_det_levels
         R = _R()
         cs = self.opt("forecasts.conf_sig", 0.9)
         try:
@@ -1164,6 +1164,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 fc = forecast_at(self.model, smoothed=res, horizon=horizon, conf_sig=float(cs), var_list=list(var_list))
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
+        warn_exo_det_levels(self.model, res)        # (the warnings inside forecast_at are silenced above)
         self._store_forecast(fc)
 
     def _forecast_struct(self, fc):
