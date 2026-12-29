@@ -1245,6 +1245,16 @@ The warning that they are ignored is meant for either kind and needs both (`&&`)
 
 Dynare stops (`options_mom_` has no field `dynatol`). pydyn runs with numerical derivatives of the solution; `replicate_dynare_bugs=True` stops.
 
+<a id="dynare-bug-mom-analytic-se-steady-state-parameters"></a>
+## Analytic derivatives in `method_of_moments` when the steady state sets other parameters (`mom-analytic-se-steady-state-parameters`)
+
+A `steady_state_model` block or steady-state file often computes a parameter from the estimated ones (the weight of leisure from a target for hours). The analytic
+derivatives hold it fixed. `dynare_estimation_init.m` and `identification` compare all parameters and switch to numerical derivatives of the model
+(`analytic_derivation_mode=-2`); `mom/run.m` looks at the estimated parameters only and says nothing. In a small RBC model Dynare's
+`analytic_standard_errors` give 2.45 for a parameter whose standard error is 174.6 (computed with 50 digits; the numerical ones agree), and with `analytic_jacobian`
+`mode_compute=4` stops at a distance of 4688, where the numerical gradient reaches 269. pydyn switches as the other two do, for GMM with either option (`analytic_jacobian`:
+with an optimiser that takes a gradient), and only when such a parameter moves with the estimated ones; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-mom-irf-file-other-folder"></a>
 ## `irf_matching_file` in another folder (`mom-irf-file-other-folder`)
 

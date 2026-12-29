@@ -100,6 +100,7 @@ and a test of both modes. A summary of the ones found in the ports, by area:
   `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`.
 - **Estimation**: `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
+- **Method of moments**: `mom-analytic-se-steady-state-parameters` and the others in `docs/METHOD_OF_MOMENTS.md`, "Differences from Dynare".
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
 - **Particle filters**: `particle-resampling-threshold`, `particle-sis-generic-no-resampling`, `particle-stratified-resampling`, `particle-apf-student-weights`,
   `particle-iterate-law-of-motion`, `particle-auxiliary-pruning`, `particle-smooth-resampling`, `particle-pruned-initial-state`,
