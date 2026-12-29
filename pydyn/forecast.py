@@ -208,6 +208,11 @@ AS_DYNARE = {
     "forecast_exo_det_loglinear_levels",   # estimation(loglinear, forecast=) with varexo_det: oo_.dr.ys is not logged
 }
 
+
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
 # ====================================================================== results
 @dataclass
 class Forecast:
@@ -500,8 +505,7 @@ def _options_forecast(model, name="forecast"):
 def warn_exo_det_levels(model, res):
     """The warning of a forecast after the smoother with ``loglinear`` and ``varexo_det``, where pydyn does as Dynare:
     simult_varexo_det.m starts the smoothed state, in logs, from the deviations of ``oo_.dr.ys`` in levels."""
-    if model.n_exo_det and res.loglinear and ("forecast_exo_det_loglinear_levels" in AS_DYNARE
-                                              or getattr(model, "_replicate_dynare_bugs", False)):
+    if model.n_exo_det and res.loglinear and _as_dynare("forecast_exo_det_loglinear_levels", model):
         warnings.warn("forecast: with loglinear and varexo_det, Dynare 7.2 (simult_varexo_det.m) forecasts around the "
                       "steady state in levels while the smoothed state is in logs, so the forecast is not meaningful "
                       "(suspected Dynare bug; pydyn gives Dynare's numbers)", UserWarning, stacklevel=3)
@@ -595,7 +599,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
             model.params = saved
         if res.loglinear:
             warn_exo_det_levels(model, res)
-            if not ("forecast_exo_det_loglinear_levels" in AS_DYNARE or getattr(model, "_replicate_dynare_bugs", False)):
+            if not _as_dynare("forecast_exo_det_loglinear_levels", model):
                 # everything in logs: the steady state, and ghud, which the solver leaves in levels
                 from .perturbation import log_mask
                 scale = np.where(log_mask(model), np.asarray(res.SteadyState, float), 1.0)[exo_dr["order_var"]]

@@ -115,6 +115,11 @@ AS_DYNARE = {
 }
 
 
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 # ====================================================================== options
 #: set_default_options.m, flags 'likelihood', 'filter', 'smoother', 'simul' (the fields used here)
 DEFAULTS = {
@@ -469,8 +474,7 @@ def initial_regimes(ctx, prefix, smpl):
     if prefix == "smoother":
         if hist:
             hist = [hist[0]] + hist
-        elif bi.size and ("smoother_binding_indicator_overwritten" in AS_DYNARE
-                          or getattr(ctx.ob.model, "_replicate_dynare_bugs", False)):
+        elif bi.size and _as_dynare("smoother_binding_indicator_overwritten", ctx.ob.model):
             # missing_DiffuseKalmanSmootherH3_Z.m replaces the binding indicator by zeros when there is no regime history
             from .dynare_bugs import warn_outer
             warn_outer("options_.occbin.smoother.init_binding_indicator has no effect without init_regime_history: Dynare 7.2's "

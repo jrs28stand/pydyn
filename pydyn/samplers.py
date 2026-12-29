@@ -1784,12 +1784,17 @@ AS_DYNARE = {
 }
 
 
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 def _smc_kernel_bounds(est):
     """The bounds of the posterior kernel in hssmc.m and dsmh.m (``mh_bounds``): dynare_estimation_1.m resets the mode search's
     bounds (the prior's support intersected with the ``estimated_params`` bounds) only ``if ~issmc``, so the SMC posterior is
     truncated at the ``estimated_params`` bounds."""
     plb, pub = est.prior.bounds(est.options["prior_trunc"])
-    if "smc_estimated_params_bounds" in AS_DYNARE or getattr(est.model, "_replicate_dynare_bugs", False):
+    if _as_dynare("smc_estimated_params_bounds", est.model):
         return np.asarray(est.lb, float), np.asarray(est.ub, float)
     return plb, pub
 

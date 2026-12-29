@@ -43,6 +43,11 @@ AS_DYNARE = {
 }
 
 
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 class ExtendedPathMixin:
     # ------------------------------------------------------------------------------ the statement
     def st_extended_path(self, st):
@@ -369,7 +374,7 @@ class ExtendedPathMixin:
         elif init.shape[1] != R:
             raise MatlabError("extended_path_mc: Wrong size. Number of columns in first argument should match the value of the third argument!")
         # extended_path_mc.m starts every replication from the first column (initialconditions(:,1)), whatever the others hold
-        if "mc_initial_first_column" in AS_DYNARE or getattr(m, "_replicate_dynare_bugs", False):
+        if _as_dynare("mc_initial_first_column", m):
             if np.any(init != init[:, :1]):
                 self.warnings.append("extended_path_mc: every replication starts from the first column of the initial conditions, "
                                      "as in Dynare 7.2")
