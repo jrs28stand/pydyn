@@ -59,6 +59,31 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
+## Round of 30 December 2026: samplers and estimation options
+
+Smets-Wouters 2007 (40 variables, 7 shocks, 7 series, 230 quarters), default mode, one core, on a shared machine. Every option of `estimation` was compared
+with the ordinary likelihood (1.0 ms).
+
+| Option | Before | After | How |
+|---|---|---|---|
+| `kalman_algo=5`, three skewed shocks | 1,560 ms per likelihood | 130 | in the space of the states: `docs/SKEWED_SHOCKS.md`, "Accuracy and speed" |
+| the same, all seven skewed | 47 s | 0.24 s | |
+| its smoother, 80 quarters | 11.4 s | 0.4 s | one gradient for each set of dimensions kept, through the states |
+| `fast_kalman_filter` | 8.4 ms | 1.9 | compiled (it was the slowest of the normal filters; the ordinary filter is still faster) |
+| `heteroskedastic_filter` | 8.0 ms | 1.45 | one product for each set of variances; smoother compiled, 25 -> 8 ms |
+| online sampler, order 1 | 1.1 ms per solution | 0.45 | the solver of the estimation, only the rows that are read |
+| slice sampler | | -10 to -13 % evaluations | the value at the current point is kept (same draws) |
+| ensemble filter, order 2, 1,000 members | 440 ms | 270 | only the states and the observed variables are carried |
+| `smoothed_state_uncertainty`, `filter_covariance` | five copies of all draws | one, on disk above 1 GB | 2.9 MB per draw here: the default 1,200 draws needed about 17 GB |
+
+`dime_mcmc`, `hssmc` and `online` (order 1) evaluate the points of a step in forked processes: automatic from 5,000 evaluations, `parallel_workers=1` for none. The draws
+and the state of the generators afterwards are those of the serial run (`tests/test_parallel_points.py`): where the random numbers of a step depend on whether
+the step before had a solution, pydyn draws ahead as if it had, and goes back when it had not (`pydyn/_parallel.py`, `speculate`).
+
+What changed in the numbers of the default mode: `kalman_algo=5` where the covariance matrix of the variables is singular (0.04 log points on this model; the old
+numbers were wrong, see there); all else in the last digits (relative 1e-9 or less; the heteroskedastic smoother 1e-7, where the old order had the larger error against
+80-bit arithmetic).
+
 ## Principle: bit for bit, or behind an option
 
 Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.

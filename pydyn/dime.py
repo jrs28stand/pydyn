@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import _parallel
 from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
@@ -227,72 +228,73 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     lprobs = np.zeros((niter, nchain))
     isplit = nchain // 2 + 1
     exact = _rl.exact()
-    for it in range(niter):
-        for comp in (False, True):
-            if comp:
-                idcur, idref = np.arange(0, isplit), np.arange(isplit, nchain)
-            else:
-                idcur, idref = np.arange(isplit, nchain), np.arange(0, isplit)
-            cur, ref = len(idcur), nchain - len(idcur)
-            try:
-                i1 = np.arange(cur) + randi(r, cur - 1, cur)
-                i2 = np.arange(cur) + randi(r, cur - 2, cur)
-            except ValueError as exc:
-                raise S.SamplerError(f"dime: nchain={nchain}: {exc} (dime.m draws an index among cursize-2 = {cur - 2}; use "
-                                     "nchain of 7 or more)") from None
-            i2[i2 >= i1] += 1
-            f = sigma * np.atleast_1d(r.randn(cur))
-            q = x[idcur] + g0 * (x[idref[i1 % ref]] - x[idref[i2 % ref]]) + f[:, None]
-            factors = np.zeros(cur)
-            xch = np.atleast_1d(r.rand(cur)) <= aimh
-            scaled = prop_cov * (dft - 2) / dft
-            if exact:
-                R, p = _rl.chol(scaled + fix)
-            else:
+    with _parallel.Points(kernel, S._point_workers(est, niter * nchain, r)) as points:
+        for it in range(niter):
+            for comp in (False, True):
+                if comp:
+                    idcur, idref = np.arange(0, isplit), np.arange(isplit, nchain)
+                else:
+                    idcur, idref = np.arange(isplit, nchain), np.arange(0, isplit)
+                cur, ref = len(idcur), nchain - len(idcur)
                 try:
-                    R, p = np.linalg.cholesky(scaled + fix).T, 0
-                except np.linalg.LinAlgError:
-                    R, p = None, 1
-            if p:
-                log(f"dime: proposal covariance is not positive definite at iteration {it + 1}; chol_SE is used")
-                R = S.chol_SE(scaled)[0]
-            k = int(xch.sum())
-            if k:
-                z = np.asarray(r.randn((k, ndim)), float)
-                z = _rl.mtimes(z, R) if exact else z @ R
-                w = np.asarray(r.randn((k, int(dft))), float)
-                ss = np.add.accumulate(w * w, axis=1)[:, -1]
-                cand = prop_mean + z * np.sqrt(dft / ss)[:, None]
-                old = [S.multivariate_student_pdf(x[i], prop_mean, R, dft) for i in idcur[xch]]
-                new = [S.multivariate_student_pdf(c, prop_mean, R, dft) for c in cand]
-                q[xch] = cand
-                factors[xch] = _log(old) - _log(new)
-            xc = ptransform(q, lb, ub, False)
-            newlp = np.array([kernel(v) for v in xc])
-            with np.errstate(invalid="ignore"):
-                diff = factors + newlp - lprob[idcur]
-                if jacobian:
-                    diff = diff + log_jacobian(q, lb, ub) - log_jacobian(x[idcur], lb, ub)
-            acc = diff > _log(np.atleast_1d(r.rand(cur)))
-            naccepted += int(acc.sum())
-            x[idcur[acc]] = q[acc]
-            lprob[idcur[acc]] = newlp[acc]
+                    i1 = np.arange(cur) + randi(r, cur - 1, cur)
+                    i2 = np.arange(cur) + randi(r, cur - 2, cur)
+                except ValueError as exc:
+                    raise S.SamplerError(f"dime: nchain={nchain}: {exc} (dime.m draws an index among cursize-2 = {cur - 2}; use "
+                                         "nchain of 7 or more)") from None
+                i2[i2 >= i1] += 1
+                f = sigma * np.atleast_1d(r.randn(cur))
+                q = x[idcur] + g0 * (x[idref[i1 % ref]] - x[idref[i2 % ref]]) + f[:, None]
+                factors = np.zeros(cur)
+                xch = np.atleast_1d(r.rand(cur)) <= aimh
+                scaled = prop_cov * (dft - 2) / dft
+                if exact:
+                    R, p = _rl.chol(scaled + fix)
+                else:
+                    try:
+                        R, p = np.linalg.cholesky(scaled + fix).T, 0
+                    except np.linalg.LinAlgError:
+                        R, p = None, 1
+                if p:
+                    log(f"dime: proposal covariance is not positive definite at iteration {it + 1}; chol_SE is used")
+                    R = S.chol_SE(scaled)[0]
+                k = int(xch.sum())
+                if k:
+                    z = np.asarray(r.randn((k, ndim)), float)
+                    z = _rl.mtimes(z, R) if exact else z @ R
+                    w = np.asarray(r.randn((k, int(dft))), float)
+                    ss = np.add.accumulate(w * w, axis=1)[:, -1]
+                    cand = prop_mean + z * np.sqrt(dft / ss)[:, None]
+                    old = [S.multivariate_student_pdf(x[i], prop_mean, R, dft) for i in idcur[xch]]
+                    new = [S.multivariate_student_pdf(c, prop_mean, R, dft) for c in cand]
+                    q[xch] = cand
+                    factors[xch] = _log(old) - _log(new)
+                xc = ptransform(q, lb, ub, False)
+                newlp = np.array(points.map(xc))
+                with np.errstate(invalid="ignore"):
+                    diff = factors + newlp - lprob[idcur]
+                    if jacobian:
+                        diff = diff + log_jacobian(q, lb, ub) - log_jacobian(x[idcur], lb, ub)
+                acc = diff > _log(np.atleast_1d(r.rand(cur)))
+                naccepted += int(acc.sum())
+                x[idcur[acc]] = q[acc]
+                lprob[idcur[acc]] = newlp[acc]
 
-        chains[it] = ptransform(x, lb, ub, False)
-        lprobs[it] = lprob
-        # (the weight of the ensemble in the proposal: the density of what is sampled, that of x)
-        lw = logsumexp(lprob + log_jacobian(x, lb, ub) if jacobian else lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
-        nmean, ncov = _mean_cov(x)
-        new = logsumexp([cumlw, lw])
-        a, b = float(_exp([cumlw - new])[0]), float(_exp([lw - new])[0])
-        prop_cov = a * prop_cov + b * ncov
-        prop_mean = a * prop_mean + b * nmean
-        cumlw = new + math.log(rho)
-        if it == 0 or not (it + 1) % 15:
-            log("     #iter.      post.mode     post.std    %accept")
-        log(f"{f'{it + 1}/{niter}':>11s}     {np.max(lprob):10.3f}     {np.std(lprob, ddof=1):1.2e}     "
-            f"{100 * naccepted / nchain:5.2f}%")
-        naccepted = 0
+            chains[it] = ptransform(x, lb, ub, False)
+            lprobs[it] = lprob
+            # (the weight of the ensemble in the proposal: the density of what is sampled, that of x)
+            lw = logsumexp(lprob + log_jacobian(x, lb, ub) if jacobian else lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
+            nmean, ncov = _mean_cov(x)
+            new = logsumexp([cumlw, lw])
+            a, b = float(_exp([cumlw - new])[0]), float(_exp([lw - new])[0])
+            prop_cov = a * prop_cov + b * ncov
+            prop_mean = a * prop_mean + b * nmean
+            cumlw = new + math.log(rho)
+            if it == 0 or not (it + 1) % 15:
+                log("     #iter.      post.mode     post.std    %accept")
+            log(f"{f'{it + 1}/{niter}':>11s}     {np.max(lprob):10.3f}     {np.std(lprob, ddof=1):1.2e}     "
+                f"{100 * naccepted / nchain:5.2f}%")
+            naccepted = 0
     return DIMEResult(chains=chains, lprobs=lprobs, tune=tune, names=list(est.names), particles=np.array(parts),
                       first=first, final_rng=r if isinstance(r, OctaveRandom) else None, log_prior0=lprior,
                       log_likelihood0=np.array(ll))

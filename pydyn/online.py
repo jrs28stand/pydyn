@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import _parallel
 from . import nonlinear_filters as nlf
 from . import nonlinear_options as nlo
 from .nonlinear_filters_corrected import _first_stage_scale, semidefinite_root, student_log_density
@@ -353,7 +354,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     :class:`~pydyn.nonlinear_estimation.NonlinearEstimation` above).  ``theta0`` sets the distribution of the initial
     states; ``opts`` are the sampler's options; ``rng`` defaults to Octave's generators at seed 0, as Dynare sets them.
     ``on_period(t, xparam)`` is called after each period."""
-    from .samplers import prior_draw
+    from .samplers import _point_workers, prior_draw
     o = dict(DEFAULTS, **(opts or {}))
     model = est.model
     order = int(getattr(est, "order", 1))
@@ -426,130 +427,156 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     history = []
     update, frozen, chol_sigma = True, 0, None
     cst = math.exp(_rl.lgamma(2.0) - _rl.lgamma(1.5))                  # gammaln: the C library's, as Octave's
-    for t in range(T):
-        log(f"Subsample with {t + 1} first observations." if t else "Subsample with only the first observation.")
-        m_bar = _mt(xparam, weights.reshape(-1, 1)).ravel()
-        temp = xparam - m_bar[:, None]
-        sigma = _mt(weights[None, :] * temp, temp, tb=True)
-        if update:
-            try:
-                chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
-            except OnlineError as exc:
-                raise OnlineError(f"{exc}: in period {t + 1} the particles have collapsed to (almost) one point. Use more particles, "
-                                  "or another sampler (docs/ONLINE.md, \"When the particles collapse\")") from None
-        fore = ((1 - a) * m_bar)[:, None] + a * xparam
-        squared = dynare_bug("online-student-weights", rep, model)
-        tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
-        quick = solve.quick and not squared
-        for i in range(N):
-            if quick:
-                d = solve.look_ahead(fore[:, i], X[:, i], Y[t], t)
-                if d is not None and weights[i] > 0:
-                    tau[i] = math.log(weights[i]) + d
-                continue
-            rf = solve(fore[:, i], t)
-            if rf is None:
-                continue
-            y, _ = _move(rf, X[:, i], None if X_ is None else X_[:, i], np.zeros(q), pruning and order == 2)
-            e = solve.observed(rf, Y[t], t) - y[rf.mf1]
-            if squared:
-                z = _quad(rf.H, e)
-                s2 = 1 + (z * z) / 3
-                dens = cst / (math.sqrt(3 * math.pi) * (s2 * s2))
-                tau[i] = weights[i] * (dens + 1e-99)
-            elif weights[i] > 0:          # as the corrected auxiliary particle filter: Student in nobs dimensions, scale ghu Q ghu' + H
-                scale = _first_stage_scale(rf, rf.H)
-                tau[i] = math.log(weights[i]) + float(student_log_density(e[:, None], scale, 3.0)[0])
-        if not squared:
-            top = np.max(tau)
-            if not np.isfinite(top):
-                raise OnlineError(f"online: period {t + 1}: the model cannot be solved at any particle of the first stage")
-            tau = np.exp(tau - top)
-        tau = tau / _seqsum(tau)
-        idx = _kitagawa(tau, float(r.rand()))
-        X = X[:, idx]
-        xparam = fore[:, idx]
-        if X_ is not None:
-            X_ = X_[:, idx]
-        stage1 = weights[idx] / tau[idx]
-        wt = np.zeros(N)
-        for i in range(N):
-            count, ok = 0, False
-            while not ok and count < tries:
-                count += 1
-                z = np.asarray(r.randn(npar), float)
-                cand = xparam[:, i] + _mt(chol_sigma, z.reshape(-1, 1)).ravel()
-                if np.all(cand >= lb) and np.all(cand <= ub):
-                    if solve.quick:
-                        s1 = solve.linear(cand, t)
-                        if s1 is not None:
-                            ok = True
-                            xparam[:, i] = cand
-                            X[:, i], logdet, quad = solve.forward(s1, X[:, i], np.asarray(r.randn(q), float), Y[t], t)
-                            ex = -0.5 * (const_lik + logdet + quad)
-                            wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
-                        continue
-                    rf = solve(cand, t)
-                    if rf is not None:
-                        ok = True
-                        xparam[:, i] = cand
-                        eps = _mt(solve.shock_root(rf), np.asarray(r.randn(q), float).reshape(-1, 1)).ravel()
-                        y, y_ = _move(rf, X[:, i], None if X_ is None else X_[:, i], eps, pruning and order == 2)
-                        X[:, i] = y[rf.mf0]
-                        if X_ is not None and not dynare_bug("online-pruning-states-stuck", rep, model):
-                            X_[:, i] = y_[rf.mf0]
-                        e = solve.observed(rf, Y[t], t) - y[rf.mf1]
-                        det = nlf._octave_det(rf.H)
-                        ex = -0.5 * (const_lik + (math.log(det) if det > 0 else float(np.log(det))) + _quad(rf.H, e))
-                        wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
-            if count == tries:                                   # (Dynare stops even when the last try succeeded)
-                raise OnlineError(f"Liu & West online filter: unable to solve the model in {tries} tries. The last error "
-                                  f"message was: {solve.last_error}")
-        total = _seqsum(wt)
-        if not total > 0 or not np.isfinite(total):
-            raise OnlineError(f"online: the weights of period {t + 1} are all zero (or not finite): no particle is compatible "
-                              "with the observation. Use more particles or larger measurement errors.")
-        weights = wt / total
-        ww = float(_mt(weights[None, :], weights[:, None])[0, 0])
-        # Liu and West never freeze the kernel's variance; Dynare does, once neff is below threshold * periods
-        if update and t < T - 1 and 1 / ww < threshold * T and dynare_bug("online-resampling-threshold", rep, model):
-            update, frozen = False, t + 1
-        if second:
-            idx = _kitagawa(weights, float(r.rand()))
+
+    def stage(p):
+        """The solution at one particle and what the first (0) or the second stage (1) takes from it."""
+        which, theta, x, z, t = p
+        if not which:
+            return solve.look_ahead(theta, x, Y[t], t)
+        s1 = solve.linear(theta, t)
+        return None if s1 is None else solve.forward(s1, x, z, Y[t], t)
+    with _parallel.Points(stage, _point_workers(est, 2 * N * T, r) if solve.quick else 1) as points:
+        for t in range(T):
+            log(f"Subsample with {t + 1} first observations." if t else "Subsample with only the first observation.")
+            m_bar = _mt(xparam, weights.reshape(-1, 1)).ravel()
+            temp = xparam - m_bar[:, None]
+            sigma = _mt(weights[None, :] * temp, temp, tb=True)
+            if update:
+                try:
+                    chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
+                except OnlineError as exc:
+                    raise OnlineError(f"{exc}: in period {t + 1} the particles have collapsed to (almost) one point. Use more particles, "
+                                      "or another sampler (docs/ONLINE.md, \"When the particles collapse\")") from None
+            fore = ((1 - a) * m_bar)[:, None] + a * xparam
+            squared = dynare_bug("online-student-weights", rep, model)
+            tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
+            quick = solve.quick and not squared
+            if quick:                                                      # a particle without weight cannot be chosen: its solution is not needed
+                on = np.flatnonzero(weights > 0)
+                for i, d in zip(on, points.map([(0, fore[:, i], X[:, i], None, t) for i in on])):
+                    if d is not None:
+                        tau[i] = math.log(weights[i]) + d
+            for i in () if quick else range(N):
+                rf = solve(fore[:, i], t)
+                if rf is None:
+                    continue
+                y, _ = _move(rf, X[:, i], None if X_ is None else X_[:, i], np.zeros(q), pruning and order == 2)
+                e = solve.observed(rf, Y[t], t) - y[rf.mf1]
+                if squared:
+                    z = _quad(rf.H, e)
+                    s2 = 1 + (z * z) / 3
+                    dens = cst / (math.sqrt(3 * math.pi) * (s2 * s2))
+                    tau[i] = weights[i] * (dens + 1e-99)
+                elif weights[i] > 0:          # as the corrected auxiliary particle filter: Student in nobs dimensions, scale ghu Q ghu' + H
+                    scale = _first_stage_scale(rf, rf.H)
+                    tau[i] = math.log(weights[i]) + float(student_log_density(e[:, None], scale, 3.0)[0])
+            if not squared:
+                top = np.max(tau)
+                if not np.isfinite(top):
+                    raise OnlineError(f"online: period {t + 1}: the model cannot be solved at any particle of the first stage")
+                tau = np.exp(tau - top)
+            tau = tau / _seqsum(tau)
+            idx = _kitagawa(tau, float(r.rand()))
             X = X[:, idx]
+            xparam = fore[:, idx]
             if X_ is not None:
                 X_ = X_[:, idx]
-            xparam = xparam[:, idx]
-            weights = np.ones(N) / N
-            mean_t[:, t] = np.add.accumulate(xparam, axis=1)[:, -1] / N
-            D = xparam - mean_t[:, t][:, None]
-            std_t[:, t] = np.sqrt(np.diag(_mt(D, D, tb=True, same=True) / (N - 1)))
-            pos = []
-            for p in (0.025, 0.5, 0.975):
-                k = p * N
-                if k != math.floor(k) and dynare_bug("online-percentile-index", rep, model):
-                    raise OnlineError(f"online: index ({k:g}): subscripts must be integers. Dynare 7.2 with "
-                                      "second_resampling needs particles to be a multiple of 40")
-                pos.append(max(int(math.ceil(k - 1e-9)), 1) - 1)          # the first order statistic at or above p*N
-            srt = np.sort(xparam, axis=1)
-            lo_t[:, t], med_t[:, t], up_t[:, t] = (srt[:, k] for k in pos)
-        else:
-            mean_t[:, t] = _mt(xparam, weights.reshape(-1, 1)).ravel()
-            D = xparam - mean_t[:, t][:, None]
-            std_t[:, t] = np.sqrt(np.diag(_mt(D, weights[None, :] * D, tb=True)))
-            for k in range(npar):
-                order_ = np.argsort(xparam[k], kind="stable")
-                v, cw = xparam[k, order_], np.cumsum(weights[order_])
-                for arr, p in ((lo_t, 0.025), (med_t, 0.5), (up_t, 0.975)):
-                    j = int(np.searchsorted(cw, p, side="left"))
-                    arr[k, t] = v[j] if j < N else 0.0
-        if t == T - 1:
-            param = xparam.copy() if second else xparam[:, _kitagawa(weights, float(r.rand()))]
-        history.append(xparam.copy())
-        if on_period is not None:
-            on_period(t, xparam)
-        for k, name in enumerate(est.names):
-            log(f"  {name:20s} {lo_t[k, t]:10.6f} {mean_t[k, t]:10.6f} {up_t[k, t]:10.6f}")
+            stage1 = weights[idx] / tau[idx]
+            wt = np.zeros(N)
+            def one(i, t=t, stage1=stage1, chol_sigma=chol_sigma, wt=wt):
+                count, ok = 0, False
+                while not ok and count < tries:
+                    count += 1
+                    z = np.asarray(r.randn(npar), float)
+                    cand = xparam[:, i] + _mt(chol_sigma, z.reshape(-1, 1)).ravel()
+                    if np.all(cand >= lb) and np.all(cand <= ub):
+                        if solve.quick:
+                            s1 = solve.linear(cand, t)
+                            if s1 is not None:
+                                ok = True
+                                xparam[:, i] = cand
+                                X[:, i], logdet, quad = solve.forward(s1, X[:, i], np.asarray(r.randn(q), float), Y[t], t)
+                                ex = -0.5 * (const_lik + logdet + quad)
+                                wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
+                            continue
+                        rf = solve(cand, t)
+                        if rf is not None:
+                            ok = True
+                            xparam[:, i] = cand
+                            eps = _mt(solve.shock_root(rf), np.asarray(r.randn(q), float).reshape(-1, 1)).ravel()
+                            y, y_ = _move(rf, X[:, i], None if X_ is None else X_[:, i], eps, pruning and order == 2)
+                            X[:, i] = y[rf.mf0]
+                            if X_ is not None and not dynare_bug("online-pruning-states-stuck", rep, model):
+                                X_[:, i] = y_[rf.mf0]
+                            e = solve.observed(rf, Y[t], t) - y[rf.mf1]
+                            det = nlf._octave_det(rf.H)
+                            ex = -0.5 * (const_lik + (math.log(det) if det > 0 else float(np.log(det))) + _quad(rf.H, e))
+                            wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
+                if count == tries:                                   # (Dynare stops even when the last try succeeded)
+                    raise OnlineError(f"Liu & West online filter: unable to solve the model in {tries} tries. The last error "
+                                      f"message was: {solve.last_error}")
+            def draw(i, t=t, chol_sigma=chol_sigma):
+                for _ in range(tries - 1):                                 # the first candidate inside the bounds, taken as one that has a solution
+                    cand = xparam[:, i] + _mt(chol_sigma, np.asarray(r.randn(npar), float).reshape(-1, 1)).ravel()
+                    if np.all(cand >= lb) and np.all(cand <= ub):
+                        return (1, cand, X[:, i], np.asarray(r.randn(q), float), t), cand
+                return (1, lb - 1.0, X[:, i], np.zeros(q), t), None        # not valid: the serial step says what Dynare says
+
+            def accept(i, cand, value, stage1=stage1, wt=wt):
+                xparam[:, i] = cand
+                X[:, i], logdet, quad = value
+                ex = -0.5 * (const_lik + logdet + quad)
+                wt[i] = stage1[i] * math.exp(ex) if ex < 709 else math.inf
+            if points.workers > 1:
+                _parallel.speculate(N, r, points, draw, lambda v: v is not None, accept, one)
+            else:
+                for i in range(N):
+                    one(i)
+            total = _seqsum(wt)
+            if not total > 0 or not np.isfinite(total):
+                raise OnlineError(f"online: the weights of period {t + 1} are all zero (or not finite): no particle is compatible "
+                                  "with the observation. Use more particles or larger measurement errors.")
+            weights = wt / total
+            ww = float(_mt(weights[None, :], weights[:, None])[0, 0])
+            # Liu and West never freeze the kernel's variance; Dynare does, once neff is below threshold * periods
+            if update and t < T - 1 and 1 / ww < threshold * T and dynare_bug("online-resampling-threshold", rep, model):
+                update, frozen = False, t + 1
+            if second:
+                idx = _kitagawa(weights, float(r.rand()))
+                X = X[:, idx]
+                if X_ is not None:
+                    X_ = X_[:, idx]
+                xparam = xparam[:, idx]
+                weights = np.ones(N) / N
+                mean_t[:, t] = np.add.accumulate(xparam, axis=1)[:, -1] / N
+                D = xparam - mean_t[:, t][:, None]
+                std_t[:, t] = np.sqrt(np.diag(_mt(D, D, tb=True, same=True) / (N - 1)))
+                pos = []
+                for p in (0.025, 0.5, 0.975):
+                    k = p * N
+                    if k != math.floor(k) and dynare_bug("online-percentile-index", rep, model):
+                        raise OnlineError(f"online: index ({k:g}): subscripts must be integers. Dynare 7.2 with "
+                                          "second_resampling needs particles to be a multiple of 40")
+                    pos.append(max(int(math.ceil(k - 1e-9)), 1) - 1)          # the first order statistic at or above p*N
+                srt = np.sort(xparam, axis=1)
+                lo_t[:, t], med_t[:, t], up_t[:, t] = (srt[:, k] for k in pos)
+            else:
+                mean_t[:, t] = _mt(xparam, weights.reshape(-1, 1)).ravel()
+                D = xparam - mean_t[:, t][:, None]
+                std_t[:, t] = np.sqrt(np.diag(_mt(D, weights[None, :] * D, tb=True)))
+                for k in range(npar):
+                    order_ = np.argsort(xparam[k], kind="stable")
+                    v, cw = xparam[k, order_], np.cumsum(weights[order_])
+                    for arr, p in ((lo_t, 0.025), (med_t, 0.5), (up_t, 0.975)):
+                        j = int(np.searchsorted(cw, p, side="left"))
+                        arr[k, t] = v[j] if j < N else 0.0
+            if t == T - 1:
+                param = xparam.copy() if second else xparam[:, _kitagawa(weights, float(r.rand()))]
+            history.append(xparam.copy())
+            if on_period is not None:
+                on_period(t, xparam)
+            for k, name in enumerate(est.names):
+                log(f"  {name:20s} {lo_t[k, t]:10.6f} {mean_t[k, t]:10.6f} {up_t[k, t]:10.6f}")
     return OnlineResult(particles=param.T.copy(), names=list(est.names), mean_trajectory=mean_t, median_trajectory=med_t,
                         std_trajectory=std_t, lower_trajectory=lo_t, upper_trajectory=up_t, history=history, weights=weights,
                         frozen_at=frozen, final_rng=r if isinstance(r, OctaveRandom) else None)
