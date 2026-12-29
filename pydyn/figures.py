@@ -582,7 +582,7 @@ class FiguresMixin:
 
     def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
-        from .xlswrite import write_sheet, XlsWriteError
+        from .xlswrite import write_sheets, XlsWriteError
         R = _R_()
         steadystate = self.opt_flag("plot_shock_decomp.steadystate")
         comp_nbr = z.shape[1] - 1
@@ -590,7 +590,7 @@ class FiguresMixin:
         stem = fig_name + ("_screen" if screen else "")
         stem = stem.replace(" ", "_").replace(".", "")
         path = self.dname_dir() / "Output" / f"{self.name}{kind}{stem}.xlsx"
-        for j in i_var:
+        def table(j):
             z1 = z[j - 1]
             labels = shock_names + [last]
             if screen:
@@ -603,10 +603,11 @@ class FiguresMixin:
             for t in range(z1.shape[1]):
                 first = (float(ss[j - 1]) if steadystate else 0.0) if t == 0 else None
                 rows.append([float(x[t])] + [float(v) for v in z1[:, t]] + [first])
-            try:
-                write_sheet(path, endo_names[j - 1], rows)
-            except XlsWriteError as exc:
-                raise R.ResultsError(f"plot_shock_decomposition: write_xls: {exc}") from None
+            return rows
+        try:
+            write_sheets(path, ((endo_names[j - 1], table(j)) for j in i_var))
+        except XlsWriteError as exc:
+            raise R.ResultsError(f"plot_shock_decomposition: write_xls: {exc}") from None
 
     # ------------------------------------------------------------------ estimation
     @_together

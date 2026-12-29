@@ -157,3 +157,24 @@ def test_files_of_several_processes(tmp_path, monkeypatch):
     mine = [m for m in b[2] if m.startswith("drawing")]
     assert mine == [m for m in a[2] if m.startswith("drawing")] == [f"drawing fig {k}" for k in (0, 1, 2, 3, 4)]
     assert sum("not overwritten" in m for m in b[2]) == sum("not overwritten" in m for m in a[2]) == 1
+
+
+def test_sheets_written_together(tmp_path):
+    pytest.importorskip("openpyxl")
+    import zipfile
+    from pydyn.xlswrite import XlsWriteError, write_sheet, write_sheets
+    rng = np.random.default_rng(0)
+    sheets = [(n, [["Decomposition", "e", "Smoot Var"]] + [[float(t), float(rng.normal()), None if t else np.nan] for t in range(5)])
+              for n in ("y", "pi", "y")]                                      # y twice: replaced, at the end of the book
+    for sheet, rows in sheets:
+        write_sheet(tmp_path / "a.xlsx", sheet, rows)
+    write_sheets(tmp_path / "b.xlsx", iter(sheets))
+
+    def parts(name):
+        with zipfile.ZipFile(tmp_path / name) as z:
+            return {n: z.read(n) for n in z.namelist() if n != "docProps/core.xml"}        # (the time of writing)
+    assert parts("a.xlsx") == parts("b.xlsx")
+    with pytest.raises(XlsWriteError, match="31 characters"):
+        write_sheets(tmp_path / "c.xlsx", [sheets[0], ("x" * 32, []), sheets[1]])
+    write_sheet(tmp_path / "d.xlsx", *sheets[0])
+    assert parts("c.xlsx") == parts("d.xlsx")
