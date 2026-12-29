@@ -527,14 +527,16 @@ def test_normal_shocks_as_the_ordinary_filter_and_smoother(which, init, gauss_mo
     e5 = pydyn.estimation.Estimation(m5, data=X, nobs=30, kalman_algo=5, **init)
     big = init.get("lik_init") == 2 and "Harvey_scale_factor" not in init
     assert e5.names[0].startswith("skew")
-    assert e5.log_likelihood([0.0, 0.15356]) == pytest.approx(e1.log_likelihood([0.15356]), abs=1e-4 if big else 1e-10)
+    # lik_init=2 is rounding that depends on the BLAS kernel (OPENBLAS_CORETYPE): up to 1.3e-3 in the likelihood (Haswell) and 1.6e-4 in the
+    # smoothed shocks (Nehalem), on the complete data
+    assert e5.log_likelihood([0.0, 0.15356]) == pytest.approx(e1.log_likelihood([0.15356]), abs=1e-2 if big else 1e-10)
     a, b = (pydyn.smoother.smooth(m1, X, nobs=30, kalman_algo=k, **init) for k in (1, 5))
     for name in ("SmoothedVariables", "SmoothedShocks", "SmoothedMeasurementErrors", "Init_State"):
         x, y = getattr(a, name), getattr(b, name)
         assert list(x) == list(y)
         if name != "Init_State" or init.get("lik_init") != 4:            # (the ordinary smoother takes the covariance of period 1 for period 0's)
             for k in x:
-                np.testing.assert_allclose(y[k], x[k], atol=1e-4 if big else 1e-10, err_msg=k)
+                np.testing.assert_allclose(y[k], x[k], atol=1e-3 if big else 1e-10, err_msg=k)
 
 
 def test_missing_data_with_measurement_errors(gauss_models, tmp_path):
