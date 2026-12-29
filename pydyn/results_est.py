@@ -2580,19 +2580,28 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _store_occbin_regimes(self, smoothers, mcs):
         """pm3.m for ``_occbin_regime`` and ``_occbin_realtime_regime``: per period, the duration and the start of the binding
         regime over the draws.  With two constraints pm3.m's third column (duration2) is computed as a start (``j==1`` picks the
-        duration, any other column the start): registered bug occbin-posterior-duration2."""
+        duration, any other column the start): registered bug occbin-posterior-duration2.  For a draw whose regimes cycle
+        (warning_flag 321) the smoother steps back to the regimes its smoothed shocks and variables belong to; Dynare's posterior
+        loop skips that step and stores the last ones tried: registered bug occbin-posterior-periodic-regimes."""
         R = _R()
         k = smoothers[0].occbin_model.k
         gend = smoothers[0].nobs
         names = ["duration", "start"] if k == 1 else ["duration1", "start1", "duration2", "start2"]
+
+        def stored(entry):                  # what the bands are built from: per constraint, the first binding period and the end
+            return [(next((st[i] for i, v in enumerate(reg) if v == 1), None), st[-1]) for reg, st in entry]
+
         for field, attr in (("Occbin_Regime", "regime_history"), ("Occbin_Realtime_Regime", "realtime_regime_history")):
             X = np.zeros((len(smoothers), gend, len(names)))
             for b, r in enumerate(smoothers):
                 hist = getattr(r.occbin, attr)
-                # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of the
-                # iteration before (periodic solutions) is skipped: the last regimes are kept
                 if attr == "regime_history" and r.occbin.warning_flag == 321:
-                    hist = r.occbin.regime_history_iter[-1]
+                    # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of
+                    # the iteration before (which r.occbin.regime_history holds) is skipped and the last ones tried are stored
+                    last = r.occbin.regime_history_iter[-1]
+                    if any(stored(last[t]) != stored(hist[t]) for t in range(gend)) and dynare_bug(
+                            "occbin-posterior-periodic-regimes", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                        hist = last
                 for t in range(gend):
                     for j in range(len(names)):
                         reg, start = hist[t][j // 2]

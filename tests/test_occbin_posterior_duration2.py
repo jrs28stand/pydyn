@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 import pydyn
+from pydyn import results_est
 
 DATA = Path(__file__).resolve().parent / "data" / "occbin_posterior_bands"
 BUG = "occbin-posterior-duration2"
@@ -28,7 +29,12 @@ def _run(tmp_path, name, replicate):
     return {k: np.ravel(mean[k]) for k in ("duration1", "start1", "duration2", "start2")}, sum(BUG in str(w.message) for w in seen)
 
 
-def test_duration2_is_a_duration(tmp_path):
+def test_duration2_is_a_duration(tmp_path, monkeypatch):
+    # several of these draws have periodic regimes (occbin-posterior-periodic-regimes): corrected in every run here, so that the
+    # runs with and without replicate_dynare_bugs differ by duration2 alone
+    dynare_bug = results_est.dynare_bug
+    monkeypatch.setattr(results_est, "dynare_bug",
+                        lambda bug, rep, run=None: dynare_bug(bug, rep and bug != "occbin-posterior-periodic-regimes", run))
     new, warned = _run(tmp_path, "given", False)
     old, warned_old = _run(tmp_path, "given", True)
     swapped, _ = _run(tmp_path, "swapped", False)

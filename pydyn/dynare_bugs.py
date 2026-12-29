@@ -217,6 +217,10 @@ _LIST = [
     _b("occbin-posterior-duration2",
        "pm3.m, posterior bands of the binding regimes with two constraints: duration2 is computed as the start of the second "
        "regime, not its duration"),
+    _b("occbin-posterior-periodic-regimes",
+       "posterior draws whose OccBin smoother cycles: prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the "
+       "bands of the binding regimes (and their figure) take the last regimes tried, not those the draw's smoothed shocks and "
+       "variables belong to"),
     _b("backward-lagged-exogenous-history",
        "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
        "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),

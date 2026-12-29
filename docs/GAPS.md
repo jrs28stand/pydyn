@@ -163,10 +163,8 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
 work after MCMC, checked against Octave (`tests/test_occbin_posterior_bands.py`). With `smoothed_state_uncertainty` the initial
 state of each draw is drawn at random, with Dynare's random numbers.
 
-Kept as Dynare, for the owner's ruling:
-
-- A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
-  (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
+Corrected (ruling 29 December): for a draw whose regimes are periodic the bands take the regimes the smoothed path belongs to, where
+Dynare stores the last ones tried ([`occbin-posterior-periodic-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-posterior-periodic-regimes)).
 
 ## Shock decomposition figures: type, realtime, dates, the annual squeeze (25 Dec 2026)
 

@@ -1673,6 +1673,22 @@ reaches `oo_.FilteredVariablesKStepAheadVariances` (also the posterior bands). O
 change. The warning fires only when `filter_covariance` is on and a later period's regime gives another shock term. The shock
 covariance stays that of the next period, as in Dynare.
 
+<a id="dynare-bug-occbin-posterior-periodic-regimes"></a>
+## OccBin posterior bands when the regimes cycle (`occbin-posterior-periodic-regimes`)
+
+**What Dynare does.** The OccBin smoother alternates between a guess of the regimes, the smoothed shocks under it and the regimes those
+shocks give. When this cycles (`warning_flag` 321) the last pass has the shocks and variables of guess A while its simulation has just
+given guess B, and `+occbin/DSGE_smoother.m` (lines 577 to 584) steps back from B to A. That step stands inside `if nargin==12`.
+`estimation/prior_posterior_statistics_core.m` calls the function with 10 arguments, so for posterior draws B is stored.
+
+**Effect.** Only `oo_.Smoother.Occbin_Regime` (the bands of the binding regimes) and their figure: they contradict the smoothed
+variables shown beside them. Smoothed variables, shocks and forecasts are not touched. In small models with a lower bound where most
+draws cycle, the share of draws at the bound is wrong by up to 0.5 to 0.85 in single quarters (300 draws).
+
+**What pydyn does.** The bands take regimes A, as Dynare does outside the posterior loop. This does not make a cycling draw right (no
+regime path is consistent with its shocks). `replicate_dynare_bugs=True` stores B. The warning fires only when the two differ in some
+draw. Found by the audit of 29 December.
+
 <a id="dynare-bug-occbin-posterior-duration2"></a>
 ## OccBin posterior bands, `duration2` (`occbin-posterior-duration2`)
 
