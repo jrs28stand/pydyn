@@ -20,7 +20,6 @@ import numpy as np
 from .obc import OBCError, RegimeOBC, _functional_rows, _solve_checked, check_selection, constraint_objects
 from .obc_ho import (RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, reference_rules,
                      resolve_period_tolerance)
-from .occbin import Occbin
 
 __all__ = ["HigherOrderRegime"]
 
@@ -37,7 +36,7 @@ class HigherOrderRegime(HigherOrderNews):
         self.order = int(order)
         if self.order not in (1, 2, 3):
             raise NotImplementedError("the news-shock method has orders 1, 2 and 3")
-        self.ob = ob = Occbin(model, params)
+        self.ob = ob = self._occbin(model, params)
         ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.rb = rb = RegimeOBC(ob, horizon=horizon, check_ahead=check_ahead)
         if milp_time_limit is not None:
@@ -104,8 +103,8 @@ class HigherOrderRegime(HigherOrderNews):
                 continue
             blocks = [b for b, (jj, _r) in enumerate(rb.cols) if jj == j]
             pb = blocks[0]
-            if rb.n_c == 1 and rb._tie is not None:
-                pb = rb._tie["primary"]
+            if rb.n_c == 1 and rb._tied_blocks() is not None:
+                pb = rb._tied_blocks()[0]
             r = np.array(rb.alt_rows[pb], float)
             rows.append(r if r[-1] >= 0 else -r)
         return np.array(rows)
