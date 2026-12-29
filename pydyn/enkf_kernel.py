@@ -185,6 +185,13 @@ def _message(trans, last):
     return str(last)
 
 
+def _plain(trans):
+    """Whether the transition is the one compiled here: no method replaced on the object, no cubature, order 1 or 2."""
+    h, eng = trans.h, trans.eng
+    return (h.order <= 2 and not h.cubature and not any(k in trans.__dict__ for k in ("_advance", "step"))
+            and not any(k in eng.__dict__ for k in ("solve", "step", "_solve_regime", "_solve_lcp")))
+
+
 def _rules(trans, obs):
     key = tuple(int(v) for v in obs)
     kept = trans.__dict__.setdefault("_enkf_rules", {})
@@ -225,7 +232,7 @@ def step(trans, X, U):
     h = trans.h
     L = library()
     N = U.shape[1]
-    if L is None or h.order > 2 or h.cubature:
+    if L is None or not _plain(trans):
         return None
     rules = _rules(trans, ())
     if not rules.ok:
@@ -264,7 +271,7 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     L = library()
     N, (p, T) = draws.N, Y.shape
     ns, nx = len(h.ist), trans.n_exo
-    if L is None or h.order > 2 or h.cubature or N <= ns + nx + 2 or not T or not p:
+    if L is None or not _plain(trans) or N <= ns + nx + 2 or not T or not p:
         return None
     rules = _rules(trans, obs)
     if not rules.ok:
