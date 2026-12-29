@@ -1113,12 +1113,25 @@ parameters cannot be computed."); otherwise the search may still converge, to th
 another starting point. pydyn undoes the logged steady state first, as `estimation` does. `replicate_dynare_bugs=True` keeps the logged values
 as the starting point and the flag, as Dynare (checked against Octave 8.4: the same error, or the same steady state to the last bit).
 
+<a id="dynare-bug-slice-modes-rotated-initial-states"></a>
+## Slice sampler with several modes and `draw_init_state_with_rotated_slice` (`slice-modes-rotated-initial-states`, noted only)
+
+With several modes (`mode_files`) the rotated slice sampler moves along the lines between them. `slice_sampler.m` then draws the estimated
+initial states along directions of their own (`sampler_options.V1`) with the same function, but the modes are still set and
+`rotated_slice_sampler.m` prefers them to `V1`. With more lines between modes than directions of the states, Octave stops there
+("rthetaprior(3,_): out of bound 2"). Otherwise it moves the other parameters' modes' lines with the states' widths and bounds, and stops
+at the next statement (`slice-init-state-missing-ys0`: "structure has no member 'nvx'"), so Dynare 7.2 returns no draws in either case
+(2, 3 and 7 modes run with Octave 8.4). pydyn leaves the modes out of the two draws of the initial states and keeps them for the steps
+before and after. There is no switch; with `replicate_dynare_bugs=True` the run stops through `slice-init-state-missing-ys0` (with more
+lines than directions, where Dynare's message is the index one). Found by the audit of 29 December.
+
 <a id="dynare-bug-smoother-uncertainty-corr-me"></a>
 ## Smoothed state uncertainty with correlated measurement errors (`smoother-uncertainty-corr-me`, noted only)
 
 With correlated measurement errors and the univariate smoother (`kalman_algo` 2 or 4, or after a singular forecast-error covariance) `DsgeSmoother.m` adds the errors to the state
 vector and cuts them out of its results, except `state_uncertainty0` and `alphahat0`: with `smoothed_state_uncertainty`, `store_smoother_results.m` stops with
-"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes.
+"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes. This covers `kalman_algo=4`, the
+diffuse filter, as well as `kalman_algo=2`: pydyn's numbers there equal those of the multivariate smoother (`kalman_algo=3`) to about 1e-13.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell

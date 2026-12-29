@@ -115,9 +115,15 @@ _LIST = [
        "moments_varendo after load_mh_file with mh_replic=0: check_posterior_analysis_data.m compares the dates of the files only, so the "
        "posterior moments are those of the sub-draws an earlier run took, although mh_drop or sub_draws has changed"),
     _b("smoother-uncertainty-corr-me",
-       "smoothed_state_uncertainty with the univariate smoother and correlated measurement errors: DsgeSmoother.m does not cut the "
+       "smoothed_state_uncertainty with the univariate smoother (kalman_algo 2, or 4 in the diffuse case) and correlated "
+       "measurement errors: DsgeSmoother.m does not cut the "
        "measurement errors, added to the state vector, out of state_uncertainty0 and alphahat0, and store_smoother_results.m stops with "
        "a nonconformant-arguments error; pydyn goes on, without a switch", noted=True),
+    _b("slice-modes-rotated-initial-states",
+       "slice sampler with several modes (mode_files) and draw_init_state_with_rotated_slice: slice_sampler.m leaves the modes set "
+       "for the draw of the initial states, so rotated_slice_sampler.m takes the lines between the modes, not the states' "
+       "directions, and Dynare stops (an index out of bound, or else slice-init-state-missing-ys0); pydyn goes on, without a switch",
+       noted=True),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",

@@ -67,7 +67,8 @@ the `occbin_setup` particle-filter sub-settings.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
 - **`kalman_algo=4` with correlated measurement errors** already worked, also with `heteroskedastic_filter` (equal to Octave,
-  `tests/test_more_options.py`); the row was out of date. With `filter_covariance` or `smoothed_state_uncertainty` Dynare stops there.
+  `tests/test_more_options.py`); the row was out of date. With `smoothed_state_uncertainty` Dynare stops
+  there (`smoother-uncertainty-corr-me` in `docs/DYNARE_BUGS.md`); with `filter_covariance` alone it runs.
 
 ## B: the owner decides
 
@@ -88,7 +89,7 @@ The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| Estimated initial states with: the slice sampler's `maximize` at `mode_compute=5`, and `draw_init_state_with_rotated_slice` with modes | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified. Rotated draws with modes: Dynare stops (suspected bug) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
+| Estimated initial states with the slice sampler's `maximize` at `mode_compute=5` | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified (`draw_init_state_with_rotated_slice` with modes now runs: `slice-modes-rotated-initial-states` in `docs/DYNARE_BUGS.md`) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
 | The rest of `dseries` (`ops`, saving as `.m` or `.csv`, `.xls` files, `flip`, `vertcat`, `projection`) | Rare methods and formats | works, except `.xls` | not asked for | left refused |
 
 

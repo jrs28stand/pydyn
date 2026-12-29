@@ -206,7 +206,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 103 | `random_walk_metropolis_hastings` (normal / Student proposals) | `posterior_sampler_iteration.m` | `samplers.py` / estimation (code, test) | EXACT | 1 | `estimation/*` | none |
 | 104 | `tailored_random_block_metropolis_hastings` | TaRB | ported (code) | EXACT | 1 | `estimation/TaRB/fs2000_tarb`=match | none |
 | 105 | `independent_metropolis_hastings` | IMH | ported (code) | EXACT | 1 | `estimation/independent_mh/fs2000_independent_mh`=match | none |
-| 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported; `draw_init_state_with_rotated_slice` refused (code) | EXACT / REFUSED | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
+| 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported (`draw_init_state_with_rotated_slice` with modes: `slice-modes-rotated-initial-states`) | EXACT | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
 | 107 | `hssmc`, `dsmh` | SMC samplers | `samplers.hssmc`, `samplers.dsmh` (code) | EXACT | 1 | `estimation/hssmc/dsge_base_hssmc`=match | none |
 | 108 | `dime_mcmc`; `online` | DIME; Liu-West | ported (sections 13e, 13f) | EXACT | 1 | `tests/test_dime.py`, `tests/test_online.py` | |
 | 109 | `mh_tune_jscale` | `tune_mcmc_mh_jscale.m` | `posterior.tune_jscale` port (code) | EXACT | 1 | `tests/test_posterior.py::test_tune_jscale_matches_dynare` | none |
