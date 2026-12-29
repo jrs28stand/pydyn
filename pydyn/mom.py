@@ -623,7 +623,8 @@ class MomentsEstimation(Estimation):
         nlags = opt["ar"]
         if _rl.exact():
             from .pruned_octave import pruned_system
-            r = pruned_system(dr, Q, self._state_rows, self.obs_var, self.moment_order, nlags, opt)
+            r = pruned_system(dr, Q, self._state_rows, self.obs_var, self.moment_order, nlags, opt,
+                              replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
             return r["E_y"], r["Var_y"], r["Var_yi"]
         from . import moments as MO
         from .pruned_ss import PrunedStateSpaceMixin

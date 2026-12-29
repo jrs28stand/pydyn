@@ -167,6 +167,7 @@ def test_pruned_state_space_derivatives(brock_mirman, order):
             np.testing.assert_allclose(mine, num, atol=2e-6 * max(1.0, np.abs(num).max()))
 
 
+@pytest.mark.usefixtures("dynare_order3_autocovariances")          # numerical derivatives of Octave's moments
 def test_order3_corrected_derivatives(tmp_path):
     """Dynare's analytic standard errors at order 3 are a little wrong (bugs ident-*, whose derivatives they use); pydyn's agree with the
     numerical ones."""

@@ -108,18 +108,6 @@ def periodic_solution_warning(model, periods, first_date, options, ppf=False, fi
         "See docs/DYNARE_BUGS.md, #dynare-bug-pkf-cycle-two-states.", PeriodicSolutionWarning)
 
 
-#: places where Dynare 7.2 looks wrong and no ruling has been given: pydyn does as Dynare in both modes (a key taken out of this set
-#: gives the default mode the corrected behaviour)
-AS_DYNARE = {
-    "smoother_binding_indicator_overwritten",     # the smoother replaces init_binding_indicator by zeros without a regime history
-}
-
-
-def _as_dynare(key, model):
-    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 # ====================================================================== options
 #: set_default_options.m, flags 'likelihood', 'filter', 'smoother', 'simul' (the fields used here)
 DEFAULTS = {
@@ -474,12 +462,12 @@ def initial_regimes(ctx, prefix, smpl):
     if prefix == "smoother":
         if hist:
             hist = [hist[0]] + hist
-        elif bi.size and _as_dynare("smoother_binding_indicator_overwritten", ctx.ob.model):
-            # missing_DiffuseKalmanSmootherH3_Z.m replaces the binding indicator by zeros when there is no regime history
-            from .dynare_bugs import warn_outer
-            warn_outer("options_.occbin.smoother.init_binding_indicator has no effect without init_regime_history: Dynare 7.2's "
-                       "smoother replaces it by zeros", UserWarning)
-            bi = np.zeros((0, k))
+        elif bi.size:
+            # missing_DiffuseKalmanSmootherH3_Z.m replaces the binding indicator by zeros when there is no regime history.  Zeros and no
+            # indicator are the same start, so only an indicator with a binding period after row 1 (which is not read) can differ
+            if not (np.any(bi.reshape(len(bi), -1)[1:smpl + 3]) and
+                    not dynare_bug("occbin-smoother-binding-indicator", getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)):
+                bi = np.zeros((0, k))
     if not hist and not bi.size:
         return None
     if bi.size:

@@ -90,3 +90,15 @@ def dynare_density_grid():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(posterior, "_grid_steps", lambda ng, replicate, run=None: ng)
         yield
+
+
+# ------------------------------------------------------------------------------------------------ Dynare's order-3 autocovariances
+@pytest.fixture(scope="module")
+def dynare_order3_autocovariances():
+    """The default corrects ``pruned-order3-autocovariances``, so the order-3 autocovariances are not Octave's.  Modules whose references
+    hold them leave out this one correction: ``pytestmark`` or ``usefixtures``.  The correction itself:
+    tests/test_bug_pruned_order3_autocovariances.py."""
+    from pydyn import pruned_moments
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pruned_moments, "use_complete", lambda omitted, Var_y, replicate: False)
+        yield

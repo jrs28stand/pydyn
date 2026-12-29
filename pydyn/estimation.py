@@ -2112,6 +2112,7 @@ class Estimation:
             # empty bounds in estimated_params are NaN: fmax/fmin keep the prior's bound there (np.maximum would
             # propagate the NaN and make every comparison with the bounds false, so the sampler rejected everything)
             self.lb, self.ub = np.fmax(plb, lb), np.fmin(pub, ub)
+            self.support = (np.asarray(plb, float), np.asarray(pub, float))          # without the estimated_params bounds
         else:
             self.lb, self.ub = np.where(np.isnan(lb), -np.inf, lb), np.where(np.isnan(ub), np.inf, ub)
         self.n = len(self.names)

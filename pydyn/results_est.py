@@ -38,9 +38,6 @@ def _R():
 AS_DYNARE = {
     "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
     "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
-    # prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the
-    # initial state gives the deviations of the states as their levels (the draws add the steady state, the mean does not)
-    "mean_retry_without_steady_state",
 }
 
 
@@ -1155,7 +1152,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _forecast_at_mode(self, res, var_list, horizon):
         """oo_.forecast = forecasts.run(var_list_, M_, options_, oo_, 'smoother', dataset_info) after the classical smoother
         at the mode (or at the estimates): the forecast from the end-of-sample smoothed state."""
-        from .forecast import forecast_at, warn_exo_det_levels
+        from .forecast import forecast_at
         R = _R()
         cs = self.opt("forecasts.conf_sig", 0.9)
         try:
@@ -1164,7 +1161,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 fc = forecast_at(self.model, smoothed=res, horizon=horizon, conf_sig=float(cs), var_list=list(var_list))
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
-        warn_exo_det_levels(self.model, res)        # (the warnings inside forecast_at are silenced above)
         self._store_forecast(fc)
 
     def _forecast_struct(self, fc):
@@ -2561,7 +2557,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 flag = r2.occbin.error_flag
                 if flag:
                     if keep.size and niter == 1:      # "first check if smoother mean works": if it does, draw again (the else below)
-                        r2 = from_state(mean, _as_dynare("mean_retry_without_steady_state", self.model))
+                        # (the draws add the steady state of the states, Dynare's retry from the mean does not)
+                        without = bool(np.any(ys[state] != 0)) and dynare_bug("occbin-mean-retry-without-steady-state", getattr(self.model, "_replicate_dynare_bugs", False), self.model)
+                        r2 = from_state(mean, without)
                         flag = r2.occbin.error_flag
                     if flag and niter in (1, 10):
                         r2 = run()

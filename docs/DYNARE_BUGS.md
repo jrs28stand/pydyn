@@ -1538,3 +1538,108 @@ false` rejects such parameter vectors, which is the way of the paper behind the 
 the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter. There it gains little: on
 44 such samples (1,000 particles, against pydyn's particle filter) it is nearer in 25, further in 5 and within 0.5 in 14, but the median error is 11
 log points without it and 12 with it (the piecewise Kalman filter: 18 and 2.5). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.
+
+<a id="dynare-bug-pruned-order3-autocovariances"></a>
+## Autocovariances of the pruned solution at order 3 (`pruned-order3-autocovariances`)
+
+**What Dynare does.** `+pruned_SS/pruned_state_space_system.m`, lines 1094 to 1105, builds `Var_yi` (the covariance of `y` at `t`
+and `t-i`). The state space at order 3 has innovations of the form `xf(-1)*u*u` (`xf`: the first-order states, `u`: the shocks). Their mean
+given the past is `xf(-1)*Sigma_e`, which is not zero. So the term of a later period is correlated with today's shocks. The m-file takes
+that covariance as zero. The variance `Var_y` is right. The autocovariances are not.
+
+**Example.** `x = 0.9*x(-1) + e`, `y = exp(x)`, standard deviation of `e` 0.2, a forward variable so that order 3 runs,
+`stoch_simul(order=3, pruning)`. The third-order solution is `y = 1 + x + x^2/2 + x^3/6`, whose autocorrelations are known exactly.
+
+| lag | exact, and pydyn | Dynare |
+|---|---|---|
+| 1 | 0.891953 | 0.888901 |
+| 2 | 0.796316 | 0.791345 |
+| 3 | 0.711523 | 0.705427 |
+
+In larger models the error can be much larger. In Dynare's test file `stochastic_simulations/pruning/AnSchorfheide_pruned_state_space.mod`
+the first autocorrelation of `y` at order 3 is 0.049 in Dynare and 0.212 in pydyn; a simulation of 24 million draws gives 0.212. There
+the autocorrelations move by up to 0.17 (the same in `AS_pruned_state_space_red_shock.mod`), in `fs2000_pruning.mod` by up to 0.0001.
+
+**What pydyn does.** It adds the missing terms. `E[inov(t+k) inov(t)']` is `kron(hx^(k-1)*E[xf(t) inov(t)'], vec(Sigma_e))` in the
+rows of `xf*u*u`. This reaches every use of the order-3 autocovariances: theoretical moments of `stoch_simul`, posterior moments and
+their autocorrelations, GMM's lagged moments, identification, and the parameter derivatives of all of them. Variances and means do not
+change. `replicate_dynare_bugs=True` gives Dynare's numbers. The warning fires only when a requested lag changes.
+
+The finite-sample variances of the endogenous prior (a pydyn feature) already used the complete autocovariances.
+
+
+<a id="dynare-bug-smc-estimated-params-bounds"></a>
+## `estimated_params` bounds in `hssmc`, `dsmh` and `dime` (`smc-estimated-params-bounds`)
+
+**What Dynare does.** The manual says the lower and upper bounds of the `estimated_params` block act only during mode finding.
+`estimation/dynare_estimation_1.m` resets them to the support of the priors (line 435) only `if ~issmc(options_)` (line 433).
+So `hssmc.m`, `dsmh.m` and `dime.m` receive the bounds cut by `estimated_params` (`mh_bounds`), and the posterior is truncated there.
+`dime.m` also builds its change of variables from them. It is the fault of `mcmc-estimated-params-bounds` in the other samplers.
+
+**Example.** `y = rho*y(-1) + e` with uniform priors on `rho` over (0, 0.999) and on the standard deviation of `e` over (0.001, 0.1),
+and bounds (0.45, 0.65) and (0.019, 0.022) in `estimated_params`. Log marginal data density:
+
+| sampler | Dynare | pydyn (the bounds play no part) |
+|---|---|---|
+| `hssmc` | 145.75 | 141.96 |
+| `dsmh` | 145.74 | 142.02 |
+
+**What pydyn does.** The posterior of these samplers is truncated at the priors' support only (`prior_trunc` applies), so bounds
+given in `estimated_params` change nothing. `replicate_dynare_bugs=True` truncates as Dynare does. The warning fires when a
+parameter vector falls between the two bounds (`dime`: when the two differ). The online filter is not affected.
+
+<a id="dynare-bug-occbin-mean-retry-without-steady-state"></a>
+## OccBin draws: the retry from the smoothed mean (`occbin-mean-retry-without-steady-state`)
+
+**What Dynare does** (`estimation/prior_posterior_statistics_core.m`, OccBin smoother with `smoothed_state_uncertainty`). Each
+posterior or prior draw takes the initial states from their smoothed distribution and passes `draw + SteadyState` to the smoother. When
+the first such smoother fails, it tries the smoothed mean, to see whether that works. That call passes `alphahat1` alone: the steady
+state is not added.
+
+**Example.** A state `w` with steady state 4 and a smoothed deviation of 0.0034: the draws start near `w = 4.00`, the retry from the
+mean starts at `w = 0.0034`.
+
+**What pydyn does.** The retry gets the mean plus the steady state. This can change whether it succeeds, and so whether Dynare draws
+again or falls back on the plain smoother. `replicate_dynare_bugs=True` leaves the steady state out. The warning fires only when a
+draw fails and a state has a steady state other than 0.
+
+<a id="dynare-bug-occbin-smoother-binding-indicator"></a>
+## OccBin smoother and `init_binding_indicator` (`occbin-smoother-binding-indicator`)
+
+**What Dynare does** (`+occbin/missing_DiffuseKalmanSmootherH3_Z.m`, lines 204 to 208). Without
+`options_.occbin.smoother.init_regime_history`, the line `opts_regime.binding_indicator=zeros(smpl+2,...)` replaces whatever the user
+gave in `options_.occbin.smoother.init_binding_indicator`. The likelihood (`missing_observations_kalman_filter.m`) uses it.
+
+**Example.** An indicator that binds in periods 2 to 8 with `first_period_occbin_update = 5`: Dynare's smoother reports the
+real-time regimes of a run without any indicator.
+
+**What pydyn does.** The smoother starts from the indicator, as the likelihood does. It is the same start as the matching
+`init_regime_history`. `replicate_dynare_bugs=True` drops it. The warning fires only when the indicator has a binding period. In
+Dynare's test model the smoothed values are the same either way, and only `realtime_regime_history` moves.
+
+<a id="dynare-bug-extended-path-mc-initial-column"></a>
+## `extended_path_mc`: one column of initial conditions per replication (`extended-path-mc-initial-column`)
+
+**What Dynare does** (`+ep/extended_path_mc.m`). The first argument may have one column per replication. Every replication `i` starts
+from `initialconditions(:,1)`.
+
+**Example.** `init = [0 1 2; 0 0.5 1]` with 3 replications: all three paths start at the first column, `y = 0`, `x = 0`.
+
+**What pydyn does.** Replication `i` starts from column `i`. `replicate_dynare_bugs=True` starts all from the first. The warning
+fires only when the columns differ. The steady state and the settings of the run are still taken from the first column.
+
+<a id="dynare-bug-loglinear-varexo-det-levels"></a>
+## `loglinear` with `varexo_det` (`loglinear-varexo-det-levels`)
+
+**What Dynare does.** Under `loglinear`, `stoch_simul/stochastic_solvers.m` puts `ghx` and `ghu` in log deviations (the block
+`if options_.loglinear` after line 345). The effects of the deterministic exogenous variables, `ghud` (computed at line 259 ff.),
+stay in levels. This reaches `oo_.dr.ghud`, `forecast` after `stoch_simul`, and `estimation(forecast=)`. After estimation there is a
+second half: `simult_varexo_det.m` takes `oo_.dr.ys`, which `estimation` does not log, while the smoothed state it starts from is in logs.
+
+**Example.** `log(y) = 0.2*log(2) + 0.8*log(y(-1)) + e + 0.1*(z-1)` with `varexo_det z` at 1.1 in periods 1 and 2. In logs `z`
+moves `y` by 0.1 per unit; Dynare's `ghud` says 0.2, which is in levels (times the steady state 2). After estimation, Dynare's
+forecast of `log(y)`, about 0.69, is 0.97 in period 1, then 1.20, 1.36, 1.48, 1.59, 1.67.
+
+**What pydyn does.** `ghud` is divided by the steady state of the logged variables, and the forecast after estimation goes around the
+logged steady state. The results are those of the same model written in logs by hand. `replicate_dynare_bugs=True` gives Dynare's
+numbers. The warning fires only when a logged variable that a deterministic shock moves has a steady state other than 1.

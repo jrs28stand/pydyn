@@ -11,6 +11,7 @@ from scipy.io import loadmat
 import pydyn
 
 REF = Path(__file__).resolve().parent.parent / "reference"
+pytestmark = pytest.mark.usefixtures("dynare_order3_autocovariances")   # Dynare's order-3 Var_yi (tests/conftest.py)
 
 
 @pytest.fixture(scope="module")

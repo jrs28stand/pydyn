@@ -584,6 +584,23 @@ _LIST = [
        'pooled_ols without common parameters stops in its call of dyn_ols'),
     _b("contributions-lead-message",
        "plot_contributions on an equation with a lead: the error message itself fails ('lineno' undefined); pydyn stops with the message Dynare meant to give"),
+    _b("pruned-order3-autocovariances",
+       "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
+       "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
+       "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("smc-estimated-params-bounds",
+       "hssmc, dsmh and dime truncate the posterior at the estimated_params bounds, although the manual says these bounds only act "
+       "during mode-finding: dynare_estimation_1.m resets them to the prior support only if the sampler is not one of these"),
+    _b("occbin-mean-retry-without-steady-state",
+       "prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the "
+       "initial state does not add the steady state to the states"),
+    _b("occbin-smoother-binding-indicator",
+       "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
+    _b("extended-path-mc-initial-column",
+       "extended_path_mc.m starts every replication from the first column of the initial conditions, not from its own"),
+    _b("loglinear-varexo-det-levels",
+       "with loglinear and varexo_det, oo_.dr.ghud stays in levels, and the forecast after estimation(loglinear) goes around the "
+       "steady state in levels while the smoothed state is in logs", "pydyn.varexo_det.decision_rules(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

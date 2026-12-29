@@ -425,6 +425,7 @@ class _Rules:
         if hasattr(dr, "as_dr"):
             dr = dr.as_dr()
         self.dr = dr
+        self.replicate = bool(getattr(m, "_replicate_dynare_bugs", False))     # (order 3: pruned-order3-autocovariances)
         self.ys = np.asarray(dr["ys"], float)
         self.ghx = np.asarray(dr["ghx"], float)
         self.ghu = np.asarray(dr["ghu"], float)
@@ -1223,7 +1224,20 @@ def _pruned_order3(R, Sigma, ivar, o, out=None, system=False):
                 Var_yi = C @ Var_zi @ C.T + C @ Ai @ tmp + D @ E_inovzlagi @ C.T
                 Ai = Ai @ A
             Var_yi_l.append(Var_yi)
-            Corr_yi.append(Var_yi / sy)
+        # what the .m file leaves out (pruned-order3-autocovariances): the inov of later periods are correlated with those of t,
+        # E[inov_{t+k} inov_t'] is kron(hx^(k-1)*E[xf_t inov_t'], vec(Sigma_e)) in the rows of xf u u
+        if nar:
+            J = (A @ E_inovzlag1.T + B @ Varinov)[i1]
+            W, hk, omitted = np.zeros((nz, ni)), np.eye(x), []
+            for i in range(nar):
+                G = np.kron(hk @ J, vE_uu[:, None])                           # the rows j6 of Gamma_{i+1}
+                omitted.append((C @ W + D[:, j6] @ G) @ D.T)
+                W = A @ W + B[:, j6] @ G
+                hk = hx @ hk
+            from .pruned_moments import use_complete
+            if use_complete(omitted, Var_y, getattr(R, "replicate", False)):
+                Var_yi_l = [v + e for v, e in zip(Var_yi_l, omitted)]
+        Corr_yi = [v / sy for v in Var_yi_l]
     E_z = np.concatenate([np.zeros(x), E_xs, vE_xfxf, np.zeros(x), np.zeros(x * x), np.zeros(x ** 3)])
     E_y = Yss[indy] + C @ E_z + d
     if out is not None:
