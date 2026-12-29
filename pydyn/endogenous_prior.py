@@ -214,7 +214,7 @@ class EndogenousPrior:
             uses = f"all {T} periods" if self.complete else ", ".join(f"{v} {k}" for v, k in zip(self.names, self.n))
             text = (f"endogenous_prior with missing observations: the sample variances use every observation ({uses}). Dynare 7.2 "
                     + ("stops with these data" if dynare_stops else f"uses only the {nobs - after} periods after the last missing observation")
-                    + ". For Dynare's way: endogenous_prior_observations = 'after_last_gap'.")
+                    + ("." if dynare_stops else ". For Dynare's way: endogenous_prior_observations = 'after_last_gap'."))
             if self.lags != "andrews" and self.lags > 0:
                 sparse = [v for i, v in enumerate(self.names)
                           if not any((self.seen[k:, i] & self.seen[:-k, i]).any() for k in range(1, self.lags + 1))]

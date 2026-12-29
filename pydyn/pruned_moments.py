@@ -608,7 +608,8 @@ class PrunedOrder3:
         D = 2 * (self.g0 - g)
         if self.u is not None:
             s2 = np.einsum("ij,jk,ik->i", self.u, self.Q, self.u)
-            D = D + np.arange(1, K + 1)[:, None] * s2 + 2 * np.cumsum(self.all.shock_responses(self.u, K), axis=0)
+            f = self.all.shock_responses(self.u, K + 1)                                # y_t holds the random walk of t - 1
+            D = D + np.arange(1, K + 1)[:, None] * s2 + 2 * (np.cumsum(f[1:], axis=0) - f[0])
         return D
 
 
