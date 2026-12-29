@@ -184,7 +184,7 @@ class Core:
         cst = np.array([float(eval(c, ns)) for c in consts], float)            # noqa: S307 - model expression
         lagged = np.asarray(ob.model.lead_lag_incidence)[:, 0] > 0
         self.states = s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
-        self._cb = _numpy_scalar
+        self._cb, self.program = _numpy_scalar, (code, cst, ops)
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
         self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
@@ -370,11 +370,11 @@ class Pkf:
         if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]):
             raise GiveUp
         pp, last = Y.shape
-        too_large = pp > 7 if univariate else not self.core.exact and (pp > 32 or ctx.nexo > 64)
-        if too_large:                        # occbin.c: OBS and the shocks of the fast update; 7 for the univariate one
+        too_large = pp > 32 if univariate else not self.core.exact and (pp > 32 or ctx.nexo > 64)
+        if too_large:                        # occbin.c: OBS and the shocks of the fast update
             from .dynare_bugs import warn_outer
             warn_outer(f"the compiled OccBin filter does not take a model of this size ({pp} observed series, {ctx.nexo} "
-                       f"shocks; its limits are {'7 series in the univariate filter' if univariate else '32 series and 64 shocks'}), "
+                       f"shocks; its limits are {'32 series' if univariate else '32 series and 64 shocks'}), "
                        "so the filter runs in Python: the same results, much more slowly.", UserWarning)
             raise GiveUp
         nd, di = _observed(data_index, last, pp)
@@ -527,7 +527,7 @@ class Ivf:
     def __init__(self, ob, data, obs_idx, err_index, sim, tolf, itmax, out, news=None):
         self.core = core(ob)
         T, nobs = data.shape
-        if self.core is None or not 1 <= nobs <= 7 or len(err_index) != nobs or len(obs_idx) != nobs:      # (np.sum of more terms is pairwise)
+        if self.core is None or not 1 <= nobs <= 32 or len(err_index) != nobs or len(obs_idx) != nobs:
             raise GiveUp
         ints = [np.ascontiguousarray(x, np.int32) for x in (obs_idx, err_index)]
         data = _ck._contiguous(data)

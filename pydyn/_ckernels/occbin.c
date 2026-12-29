@@ -900,6 +900,18 @@ static double det(int k_, const double *F, double *w, bint *piv)
     return sign * exp(l);
 }
 
+/* numpy.sum of at most 128 numbers next to each other */
+static double np_sum(int n, const double *x)
+{
+    double s = 0.0, r[8];
+    int i = 0;
+    if (n < 8) { for (; i < n; i++) s += x[i]; return s; }
+    for (; i < 8; i++) r[i] = x[i];
+    for (; i < n - n % 8; i += 8) for (int j = 0; j < 8; j++) r[j] += x[i + j];
+    s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+    for (; i < n; i++) s += x[i];
+    return s;
+}
 static double frob(int n, const double *x) { double s = 0.0; for (int i = 0; i < n; i++) s += x[i] * x[i]; return sqrt(s); }
 
 /* certainly of full rank by numpy.linalg.matrix_rank's rule (smallest singular value > largest * k * eps); NaN: no */
@@ -958,9 +970,9 @@ static int update_exact(const occ_t *o, const pkf_t *c, const step_t *s, int i, 
         MUL(k, mm, mm, ZZ, mm, 1, u->P1, mm, 1, W);
         MUL(k, mm, k, W, mm, 1, ZZ, 1, mm, F);
         for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { F[a * k + b] += c->H[s->d2[a] * pp + s->d2[b]]; if (isnan(F[a * k + b])) return 1; }
-        double sg[64], sl = 0.0, *G = K;                 /* rescale_prediction_error_covariance: det and inverse of the correlations */
+        double sg[OBS], lg[OBS], sl = 0.0, *G = K;                 /* rescale_prediction_error_covariance: det and inverse of the correlations */
         if (c->rescale) {
-            if (k > 7 || k > mm) return 1;               /* (np.sum of 8 terms is not sequential) */
+            if (k > OBS || k > mm) return 1;
             for (int j = 0; j < k; j++) sg[j] = sqrt(F[j * k + j]);
             for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) G[a * k + b] = F[a * k + b] / (sg[a] * sg[b]);
         } else G = F;
@@ -970,7 +982,8 @@ static int update_exact(const occ_t *o, const pkf_t *c, const step_t *s, int i, 
         if (!full_rank(k, F, iF) || !(x[0] > 0.0)) return 1;
         o->cb(0, x);
         if (c->rescale) {
-            for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); sl = j ? sl + y[0] : y[0]; }
+            for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); lg[j] = y[0]; }
+            sl = np_sum(k, lg);
             x[0] = x[0] + 2 * sl;
         }
         double q;
@@ -1055,13 +1068,14 @@ static int update_uni(const occ_t *o, const pkf_t *c, const step_t *s, int i, co
         }
     }
     if (k) {
-        double x[2], q, sl = 0.0;
+        double x[2], q, sl, lg[OBS];
         for (int a_ = 0; a_ < k; a_++) for (int b = 0; b < k; b++) { F[a_ * k + b] /= sg[a_] * sg[b]; if (!isfinite(F[a_ * k + b])) return 1; }
         x[0] = det(k, F, ww, piv);
         if (inv(k, F, iF, ww, piv) || !(x[0] > 0.0)) return 1;
         for (int a_ = 0; a_ < k; a_++) for (int b = 0; b < k; b++) iF[a_ * k + b] /= sg[a_] * sg[b];
         o->cb(0, x);
-        for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); sl = j ? sl + y[0] : y[0]; }
+        for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); lg[j] = y[0]; }
+        sl = np_sum(k, lg);
         MUL(1, k, k, v, 0, 1, iF, k, 1, t);
         MUL(1, k, 1, t, 0, 1, v, 1, 0, &q);
         u->lik = (x[0] + 2 * sl) + q + k * c->log2pi;
@@ -1214,6 +1228,9 @@ static int step_fast(const pkf_t *c, step_t *s)
     return 0;
 }
 
+void pydyn_blas_gemm(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc);
+enum { BIG = 20 };                                       /* states from which on numpy's dgemm pays */
+
 /* The update with the rule of a node: Tc (mm x m, by columns: states s), R (mm x nx, by columns), C */
 CLONES
 static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const step_t *s, int i, const double *Tc, const double *R, const double *C,
@@ -1224,12 +1241,19 @@ static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const st
     double *U = f->w, *V = U + mm * m, *x = V + mm * (nx > pp ? nx > 8 ? nx : 8 : pp > 8 ? pp : 8), *g = x + mm + m;
     for (int j = 0; j < mm; j++) u->a1[j] = C[j];
     for (int l = 0; l < m; l++) { const double b = s->ap[rs[l] * s->sp], *t = Tc + l * mm; for (int j = 0; j < mm; j++) u->a1[j] += t[j] * b; }
+    if (m >= BIG) {
+        double *S = x + 2 * (mm + m) + 64;                /* P_prev(s, s) */
+        for (int l = 0; l < m; l++) for (int h = 0; h < m; h++) S[l * m + h] = s->Pp[rs[h] * mm + rs[l]];
+        pydyn_blas_gemm(0, 0, mm, m, m, 1.0, Tc, mm, S, m, 0.0, U, mm);
+        pydyn_blas_gemm(0, 1, mm, mm, m, 1.0, U, mm, Tc, mm, 0.0, u->P1, mm);
+    } else {
     for (int l = 0; l < m; l++) {                        /* U = T P_prev(s, s) */
         double *restrict q = U + l * mm;
         for (int j = 0; j < mm; j++) q[j] = 0.0;
         for (int h = 0; h < m; h++) { const double b = s->Pp[rs[h] * mm + rs[l]], *t = Tc + h * mm; for (int j = 0; j < mm; j++) q[j] += t[j] * b; }
     }
     sym_product(mm, m, U, Tc, u->P1);
+    }
     for (int l = 0; l < nx; l++) {
         double *restrict q = V + l * mm;
         for (int j = 0; j < mm; j++) q[j] = 0.0;
@@ -1262,7 +1286,8 @@ static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const st
             q += e * e;
         }
         u->lik = ld + q + k * c->log2pi;
-        for (int a = 0; a < k; a++) for (int j = 0; j < mm; j++) {
+        if (m >= BIG) pydyn_blas_gemm(0, 1, mm, mm, k, -1.0, V, mm, V, mm, 1.0, u->P, mm);
+        else for (int a = 0; a < k; a++) for (int j = 0; j < mm; j++) {
             const double b = V[a * mm + j], *h = V + a * mm; double *restrict p = u->P + j * mm;
             for (int l = j; l < mm; l++) p[l] -= h[l] * b;
         }
@@ -1584,7 +1609,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
 {
     const int mm = c->mm, pp = c->pp, last = c->last, nx = o->nx, n = o->n, m = o->m;
     const int fast = !o->exact && !c->uni;
-    if ((fast && (pp > OBS || nx > 64)) || (c->uni && pp > 7)) return GIVE_UP;       /* (np.sum of 8 terms is not sequential) */
+    if ((fast && (pp > OBS || nx > 64)) || (c->uni && pp > OBS)) return GIVE_UP;
     size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + 2 * (size_t)pp + (size_t)nx + (size_t)(mm * pp);
     size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
     double *mem = (double *)xmalloc(sizeof(double) * (4 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)(pp + c->maxiter + 2) + W)), *p = mem;
@@ -1958,7 +1983,7 @@ static int match(match_t *q, const double *x)
     return i;
 }
 
-static double sum_abs(int k, const double *f) { double s = 0.0; for (int i = 0; i < k; i++) s += fabs(f[i]); return s; }
+static double sum_abs(int k, const double *f) { double a[OBS]; for (int i = 0; i < k; i++) a[i] = fabs(f[i]); return np_sum(k, a); }
 
 static double inv_norm1(int k, const double *g, double *w, bint *piv)       /* 1 / numpy.linalg.cond(g, 1) as csolve uses it (0: not finite) */
 {

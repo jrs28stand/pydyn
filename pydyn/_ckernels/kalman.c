@@ -47,6 +47,12 @@ void pydyn_set_blas(void *gemm, void *gemv, void *dot, void *getrf, void *gesv)
     f_getrf = (getrf_t)getrf; f_gesv = (gesv_t)gesv;
 }
 
+/* numpy's dgemm for the other files (matrices by columns; only where another order of the sums is allowed) */
+void pydyn_blas_gemm(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc)
+{
+    c_gemm(ColMajor, ta ? Trans : NoTrans, tb ? Trans : NoTrans, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+}
+
 /* Octave mode (pydyn.reflapack.exact()): every product is the sequential sum of the reference BLAS that Octave links
  * (dgemm/dgemv/ddot of netlib: c_ij = ((0 + a_i1 b_1j) + a_i2 b_2j) + ..., no FMA), instead of numpy's dispatch to
  * OpenBLAS.  Set by the caller around one call. */

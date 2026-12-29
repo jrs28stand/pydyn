@@ -1226,13 +1226,13 @@ class RegimeOBC:
         return self._tie_cache
 
     # ------------------------------------------------------------------ reduction to an LCP (tied wedges)
-    def _find_tie(self):
-        """Structure that lets a one-constraint, several-equation model be written as an LCP.
+    def _tied_blocks(self):
+        """The first part of ``_find_tie``: (primary equation, the others, their coefficients C, inverse of the others' block), or None."""
+        if "_tied" not in self.__dict__:
+            self._tied = self._find_tied_blocks()
+        return self._tied
 
-        If all but one of the switched equations respond to the wedges only in the same period and with
-        constant coefficients (``alt_i(t) = sum_b C[i, b] w_b(t) + (terms the wedges do not move)``), then in an
-        alternative-regime period those equations tie the other wedges to the wedge of the remaining
-        ("primary") equation.  Returns None when the structure is absent."""
+    def _find_tied_blocks(self):
         nb, T = len(self.cols), self.T
         if self.n_c != 1 or nb < 2:
             return None
@@ -1258,10 +1258,23 @@ class RegimeOBC:
         Co = C[np.ix_(sec, sec)]
         if abs(np.linalg.det(Co)) < 1e-12:
             return None
+        return pb, sec, C, np.linalg.inv(Co)                # offsets: w_sec(t) = -Coi a_sec(t) (+ d_sec y)
+
+    def _find_tie(self):
+        """Structure that lets a one-constraint, several-equation model be written as an LCP.
+
+        If all but one of the switched equations respond to the wedges only in the same period and with
+        constant coefficients (``alt_i(t) = sum_b C[i, b] w_b(t) + (terms the wedges do not move)``), then in an
+        alternative-regime period those equations tie the other wedges to the wedge of the remaining
+        ("primary") equation.  Returns None when the structure is absent."""
+        nb, T = len(self.cols), self.T
+        blocks = self._tied_blocks()
+        if blocks is None:
+            return None
+        pb, sec, C, Coi = blocks
         d = np.zeros(nb)                                    # wedge direction per unit of the primary wedge
         d[pb] = 1.0
-        d[sec] = -np.linalg.solve(Co, C[sec, pb])
-        Coi = np.linalg.inv(Co)                             # offsets: w_sec(t) = -Coi a_sec(t) (+ d_sec y)
+        d[sec] = -np.linalg.solve(C[np.ix_(sec, sec)], C[sec, pb])
         # composite responses over all N periods
         Yc = sum(d[b] * self.Yw[:, :, b * T:(b + 1) * T] for b in range(nb))          # (N+1, n, T)
         n, nx, N = self.ob.n, self.ob.n_exo, self.N

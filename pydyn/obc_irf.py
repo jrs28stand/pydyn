@@ -34,6 +34,22 @@ DEFAULT_REPLICATIONS, DEFAULT_DROP, DEFAULT_PERIODS, DEFAULT_AR = 50, 100, 40, 5
 
 
 # ------------------------------------------------------------------------------------------------------ engine
+class _Postponed:
+    """The error of a point without a solution, worked out when somebody reads it."""
+
+    def __init__(self, h, a, Y, A):
+        self.h, self.given = h, (np.array(a), np.array(Y), np.array(A))
+
+    def error(self):
+        try:
+            self.h.solve_inputs(*self.given)
+        except (OBCError, np.linalg.LinAlgError) as err:
+            if isinstance(err, OBCError):
+                self.h.annotate_horizon(err)
+            return str(err)
+        raise AssertionError("a point given up as without a solution has one")            # (cannot happen: HigherOrderRegime.hopeless)
+
+
 class Engine:
     """Many independent simulations (or expected paths) of the news-shock method side by side, on the precomputed maps of
     ``HigherOrderNews`` / ``HigherOrderRegime`` (orders 1 to 3, LCP or regime formulation, with or without cubature).
@@ -210,8 +226,12 @@ class Engine:
             tol = 1e-9 * np.maximum(1.0, np.abs(w).max(axis=0))
             for b, (j, _) in enumerate(rb.cols):
                 regimes[:, j] |= np.abs(w[b * T]) > tol
+        beyond = h._beyond
         for r in np.flatnonzero(~ok):
             regimes[r] = False
+            if self.failures is not None and beyond is not None and len(self.failures) < self.failure_limit and h.hopeless(pa[r], A[:, :, r], beyond[r]):
+                self.failures[int(r)] = _Postponed(h, pa[r], Y[r], A[:, :, r])
+                continue
             try:
                 zr, wr, _info = h.solve_inputs(pa[r], Y[r], A[:, :, r])
             except OBCError as err:
