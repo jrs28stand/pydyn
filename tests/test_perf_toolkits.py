@@ -105,7 +105,11 @@ def test_derivatives_of_the_pruned_moments(order, size):
         warnings.filterwarnings("ignore", message="this run reaches")
         warnings.simplefilter("error", np.exceptions.ComplexWarning)
         new = pruned_octave.pruned_system(dr, S, states, obs, order, 2, o, derivs=d)
-        old = pruned_octave.pruned_system(dr, S, states, obs, order, 2, o, derivs=d, system=True)          # the big equation
+        matrices = pruned_octave.pruned_system(dr, S, states, obs, order, 2, o, derivs=d, system="only")
+        with rl.ungrouped():
+            old = pruned_octave.pruned_system(dr, S, states, obs, order, 2, o, derivs=d, system=True)      # the big equation
+    for k in ("A", "B", "C", "D", "Varinov", "dA", "dB", "dC", "dD", "dVarinov"):
+        np.testing.assert_allclose(matrices[k], old[k], rtol=0, atol=1e-12 * max(np.abs(old[k]).max(), 1e-3), err_msg=k)
     for k in ("E_y", "Var_y", "Var_yi", "dE_y", "dVar_y", "dVar_yi"):
         a, b = np.asarray(new[k]), np.asarray(old[k])
         np.testing.assert_allclose(a, b, rtol=0, atol=1e-12 * np.abs(b).max(), err_msg=k)
@@ -129,3 +133,26 @@ def test_sylvester():
     K = np.kron(np.eye(s), A) + np.kron(S.T, B)
     np.testing.assert_allclose(X.transpose(0, 2, 1).reshape(4, -1).T, np.linalg.solve(K, R.transpose(0, 2, 1).reshape(4, -1).T), atol=1e-13)
     assert not X[2].any()
+
+
+@pytest.mark.parametrize("all_moves", [False, True])
+@pytest.mark.parametrize("limit", [10, 400])
+def test_spectrum(all_moves, limit, monkeypatch):
+    monkeypatch.setattr(ident, "_SCHUR_ALL", limit)
+    rng = np.random.default_rng(4)
+    nx, ni, ny, p, nsc = 20, 9, 3, 6, 2
+    A = rng.normal(size=(nx, nx))
+    A *= .9 / np.abs(np.linalg.eigvals(A)).max()
+    q = rng.normal(size=(ni, ni))
+    pr = dict(A=A, B=rng.normal(size=(nx, ni)), C=rng.normal(size=(ny, nx)), D=rng.normal(size=(ny, ni)), Varinov=q @ q.T)
+    for k in list(pr):
+        pr["d" + k] = rng.normal(size=pr[k].shape + (p,))
+    pr["dVarinov"] = pr["dVarinov"] + pr["dVarinov"].swapaxes(0, 1)
+    new, old = ident._SpectrumStack(p, 26), ident._SpectrumStack(p, 26)
+    a = ident._spectrum_gram(pr, nsc, 50, all_moves, new)
+    with rl.ungrouped():
+        b = ident._spectrum_gram(pr, nsc, 50, all_moves, old)
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-11 * np.abs(b).max())
+    (K, rows), (L, rows2) = new.result(), old.result()
+    assert rows == rows2
+    np.testing.assert_allclose(K.T @ K, L.T @ L, rtol=0, atol=1e-11 * np.abs(b).max())

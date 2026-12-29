@@ -700,6 +700,8 @@ def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
     tot, ny, nx = len(dS), C.shape[0], A.shape[0]
     nf = grid_nbr // 2 + 1
     first = 0 if all_moves else nsc
+    if stack is not None and _rl.regroup():
+        return _spectrum_gram_schur(A, B, C, D, Sig, dA, dB, dC, dD, dS, first, nf, grid_nbr, stack)
     IA = np.eye(nx)
     S = np.zeros((tot, tot), complex)
     for ig in range(nf):
@@ -716,6 +718,48 @@ def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
         S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
         if stack is not None:
             stack.add(dO, ig)
+    return np.real(2 * np.pi * S / (2 * nf - 1))
+
+
+#: state spaces up to this size have the derivatives of their transition matrix in the Schur basis as well
+_SCHUR_ALL = 400
+
+
+def _spectrum_gram_schur(A, B, C, D, Sig, dA, dB, dC, dD, dS, first, nf, grid_nbr, stack):
+    """:func:`_spectrum_gram` with one Schur form ``A = U S U'`` for all the frequencies: ``C inv(z I - A)`` and the derivatives' rows
+    ``(dC + C inv(z I - A) dA) inv(z I - A)`` are triangular solves, and the inverse itself is not needed."""
+    tot, ny, nx = len(dS), C.shape[0], A.shape[0]
+    S0, U = linalg.schur(A, output="complex")
+    Cu, Bu, dCu = C @ U, U.conj().T @ B, dC[first:] @ U
+    small = nx <= _SCHUR_ALL
+    Uh = U.conj().T
+    dAu = Uh @ dA[first:] @ U if small else None
+    where = np.diag_indices(nx)
+    trtrs = linalg.get_lapack_funcs("trtrs", (S0,))
+    M = np.asfortranarray(-S0)
+    diag = np.diag(S0).copy()
+    m = tot - first
+    S = np.zeros((tot, tot), complex)
+
+    def right(X, M):
+        """``X inv(M)`` for the triangular ``M``."""
+        return trtrs(M, X.T, lower=0, trans=1)[0].T
+    for ig in range(nf):
+        z = np.exp(1j * (ig * (np.pi / (grid_nbr / 2))))
+        M[where] = z - diag
+        ci = right(Cu, M)
+        T = D + ci @ Bu
+        Th = T.conj().T
+        t = T @ (dS @ Th)
+        if m:
+            c = ci @ Uh
+            W = dCu + (ci @ dAu if small else (c @ dA[first:]) @ U)
+            W = right(W.reshape(m * ny, nx), M)
+            dT = dD[first:] + (W @ Bu).reshape(m, ny, -1) + c @ dB[first:]
+            t[first:] += dT @ (Sig @ Th) + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
+        dO = np.swapaxes(t, 1, 2).reshape(tot, ny * ny).T / (2 * np.pi)
+        S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+        stack.add(dO, ig)
     return np.real(2 * np.pi * S / (2 * nf - 1))
 
 

@@ -288,15 +288,20 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     ``dghx`` ... ``dghuss`` with the parameters on the last axis (standard deviations, correlations, model parameters: ``dYss`` too), and
     ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's mistakes at order 3 (autocovariances without the covariance of later
     ``xf u u`` with the shocks of ``t``, and two in the derivatives).  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
-    (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...)."""
-    if derivs is not None and order > 1 and not system and not replicate_dynare_bugs and _rl.regroup():
+    (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...),
+    and with ``system="only"`` nothing else."""
+    only = system == "only"
+    if derivs is not None and order > 1 and not only and not replicate_dynare_bugs and _rl.regroup():
         if order == 3:                      # the mistakes that a run of Dynare would reach here are named (none of them is repeated)
             if derivs["n_shock_params"] > 0:
                 dynare_bug("ident-fourth-moments-last-shock", False)
             if nlags:
                 dynare_bug("ident-autocovariance-derivative-lag", False)
         from .pruned_moments import derivatives
-        return derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
+        out = derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
+        if system:
+            out.update(pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=derivs, system="only"))
+        return out
     octave_derivs = derivs is not None and order <= 2 and _rl.exact()
     npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
 
@@ -362,6 +367,8 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         for i, b in ((i1, S), (i2, m22), (i3, _kron(Vx, S.T))):
             v_.put(i, i, b)
         A, B, C, D, Vi = a.done(), b_.done(), c_.done(), d_.done(), v_.done()
+        if only and order == 2:
+            return _matrices(A, B, C, D, Vi, npar)
         Var_z, _ = _lyap(A, (B @ Vi).mt(B), o, 2)
         _clear(Var_z, ((z1, z2), (z1, z3), (z2, z1), (z3, z1)))
         Ez = _stack(zero(x, 1), E_xs, Vx.vec())
@@ -429,6 +436,8 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
                         (i7, i7, m6.rs(u ** 3, u ** 3))):
             v_.put(i, j, b)
         A, B, C, D, Vi = a.done(), b_.done(), c_.done(), d_.done(), v_.done()
+        if only:
+            return _matrices(A, B, C, D, Vi, npar)
         Kx, _ = _commutation_rows(x * x, x)
         x_xx = E_xsxx.vec()[Kx].rs(x, x * x)                         # reshape(K_xx_x*vec(E_xsxf_xf), x, x^2)
         xxxx3 = E_xxxx.rs(x, x ** 3)
@@ -466,10 +475,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         return out
     res = {"Var_y": full(V.v), "Var_yi": []}
     if system:
-        for k, m in (("A", A), ("B", B), ("C", C), ("D", D), ("Varinov", Vi)):
-            res[k] = m.v
-            if npar:
-                res["d" + k] = np.zeros((*m.v.shape, npar)) if m.d is None else np.moveaxis(m.d, 0, -1)
+        res.update(_matrices(A, B, C, D, Vi, npar))
     if npar:
         res["dVar_y"] = np.stack([full(m) for m in V.d], axis=-1)
         res["dVar_yi"] = []
@@ -530,6 +536,15 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
                                              hu_hu=hu_hu.v, Kr=Kr, Om=Om.v)
         _derivatives_octave(res, derivs, S.v, indx, indy, order, nlags, options, st, A.v, B.v, C.v, D.v, Vi.v, Var_z.v, Ez.v,
                             None if tmp is None else tmp.v, first, system)
+    return res
+
+
+def _matrices(A, B, C, D, Vi, npar):
+    res = {}
+    for k, m in (("A", A), ("B", B), ("C", C), ("D", D), ("Varinov", Vi)):
+        res[k] = m.v
+        if npar:
+            res["d" + k] = np.zeros((*m.v.shape, npar)) if m.d is None else np.moveaxis(m.d, 0, -1)
     return res
 
 
