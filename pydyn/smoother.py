@@ -2857,6 +2857,10 @@ class DecompositionPlotData:
     steadystate: bool = False
     title: str = ""
     parameter_set: str = "calibration"
+    #: what colours belong to (pydyn.palettes): all shocks of the model (all groups of the block, all variables), and the
+    #: one behind a label that is not its own name (init2shocks: "shock + variable")
+    universe: list = field(default_factory=list)
+    entities: dict = field(default_factory=dict)
 
 
 def stack_bars(contributions):
@@ -2901,6 +2905,7 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         raise ValueError("plot_shock_decomposition: wrong type (use '', 'qoq', 'yoy' or 'aoa')")
     type = type or ""
     is_icd = decomp.kind == "initial_conditions"
+    original = list(decomp.columns[:-2]) if decomp.kind != "groups" else []
     title = "Initial condition decomposition" if is_icd else "Historical shock decomposition"
     pairs = None
     if init2shocks:
@@ -2927,6 +2932,7 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
     else:
         labels = list(decomp.columns[:-2]) + ["Initial values"]
 
+    universe = list(decomp.columns[:-2]) if grouped and not expand else original
     names = list(decomp.endo_names)
     if var_list is None:
         orig = list(getattr(model, "orig_endo_names", [])) if model is not None else []
@@ -3008,7 +3014,8 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         title += " SCREEN"
     return DecompositionPlotData(var_list=var_list, z=z, labels=labels, periods=periods, steady_state=ss,
                                  panels=panels, kind=decomp.kind, type=type, steadystate=bool(steadystate),
-                                 title=title, parameter_set=decomp.parameter_set)
+                                 title=title, parameter_set=decomp.parameter_set, universe=universe,
+                                 entities={lab: lab.split(" + ")[0] for lab in labels if lab not in universe})
 
 
 # --------------------------------------------------------------------------------- public: checks

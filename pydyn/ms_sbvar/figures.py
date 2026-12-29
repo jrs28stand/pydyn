@@ -16,7 +16,7 @@ import math
 
 import numpy as np
 
-from ..colours import series_colours
+from ..palettes import series_colours
 from ..dynare_bugs import dynare_bug
 
 COLOURS = [(.1, .1, .75), (.8, 0, 0), (1, .7, .25), (1, 1, 0), (.5, 1, .5), (.7, .7, .1), (.5, .6, .2), (.1, .5, .1)]
@@ -143,7 +143,13 @@ def variance_decomposition(box, data, title, tag, regime=None):
                           f"the model has {n}; the results are in {tag}/Variance_Decomposition)")
     if not s.fig_on():
         return
-    names, colours = box.labels(), series_colours(n, COLOURS)
+    names, colours, hatches = box.labels(), series_colours(n, COLOURS), [{}] * n
+    scheme = s._palette_scheme()
+    if scheme.changed:
+        keys = [str(k) for k in box.names()]
+        got = scheme.assign(keys, base=lambda k: series_colours(k, COLOURS), hatch_from=0)
+        colours = [got[k][0] for k in keys]
+        hatches = [{"hatch": got[k][1]} if got[k][1] else {} for k in keys]
     gfx.figure(title)
     T = len(data)
     for i, v in enumerate(names):
@@ -152,7 +158,7 @@ def variance_decomposition(box, data, title, tag, regime=None):
         low = np.column_stack([np.zeros(T), top[:, :-1]])
         for t in range(T):
             for j in range(n):
-                gfx.fill([t + 1.0, t + 1.0, t + 2.0, t + 2.0], [low[t, j], top[t, j], top[t, j], low[t, j]], colours[j])
+                gfx.fill([t + 1.0, t + 1.0, t + 2.0, t + 2.0], [low[t, j], top[t, j], top[t, j], low[t, j]], colours[j], **hatches[j])
         if i == n - 1:
             gfx.legend(names)
         gfx.xlim([1.0, T + 1.0])

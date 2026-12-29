@@ -63,6 +63,39 @@ class FiguresMixin:
         from . import mlgfx
         return mlgfx.render_all(self.I)
 
+    # ------------------------------------------------------------------ colours (pydyn.palettes, docs/PALETTES.md)
+    def _palette_of_run(self):
+        """``(palette, pins, own lists)`` of ``options_``."""
+        def table(name):
+            v = self.opt(name, None)
+            return {k: v[k] for k in v} if hasattr(v, "keys") else {}
+        palette = self.opt_raw("palette")
+        if palette is not None and not isinstance(palette, str) and getattr(palette, "size", 1) == 0:
+            palette = None
+        return palette or None if isinstance(palette, str) else palette, table("palette_pins"), table("palettes")
+
+    def _palette_scheme(self, colormap=None):
+        """The colour choice of a figure drawn now; ``colormap``: the option of its statement (a list name, the name of a
+        variable of the workspace, or an n x 3 matrix)."""
+        from . import palettes
+        palette, pins, own = self._palette_of_run()
+        if colormap is not None and not (getattr(colormap, "size", 1) == 0 or (isinstance(colormap, str) and not colormap)):
+            if isinstance(colormap, str):
+                value = self.I.base.vars.get(colormap)
+                colormap = value if isinstance(value, np.ndarray) or hasattr(value, "items") else colormap
+            palette = colormap
+        return palettes.Scheme(palette, pins, own, self.model)
+
+    def _palette_sync(self):
+        """Keeps the run's choice with the model, for the figures drawn from Python afterwards (pydyn.plotting)."""
+        palette, pins, own = self._palette_of_run()
+        for st in getattr(self.model, "statements", None) or []:
+            name = (st.get("options") or {}).get("colormap") if hasattr(st, "get") else None
+            value = self.I.base.vars.get(name) if isinstance(name, str) else None
+            if isinstance(value, np.ndarray):
+                own[name] = value
+        self.model._palette_settings = {"palette": palette, "pins": pins, "own": own}
+
     # ------------------------------------------------------------------ plumbing
     def fig_on(self):
         return not self.opt_flag("nograph")
@@ -436,6 +469,7 @@ class FiguresMixin:
         if not draw:
             return
         g = self.gfx
+        colours = self._decomposition_fills(labels[:comp_nbr], init_cond)
         for j in np.asarray(i_var, int).ravel():
             z1 = z[j - 1, :, :]
             xmin, xmax = x[0], x[-1] + 1 / freq
@@ -451,11 +485,12 @@ class FiguresMixin:
                 for k in range(comp_nbr):
                     zz = z1[k, i]
                     xs = np.array([x[i], x[i], x[i + 1], x[i + 1]]) + 1 / freq / 2
+                    colour, kw = colours[k]
                     if zz > 0:
-                        g.fill(xs, [yp, yp + zz, yp + zz, yp], k + 1)
+                        g.fill(xs, [yp, yp + zz, yp + zz, yp], colour, **kw)
                         yp += zz
                     else:
-                        g.fill(xs, [ym, ym + zz, ym + zz, ym], k + 1)
+                        g.fill(xs, [ym, ym + zz, ym + zz, ym], colour, **kw)
                         ym += zz
             g.plot(x[1:], z1[-1, :], "k-", linewidth=2)
             if steadystate:
@@ -470,11 +505,41 @@ class FiguresMixin:
             g.axis_off()
             y1, height = 0.0, 1 / comp_nbr
             for i in range(comp_nbr, 0, -1):
-                g.fill([0, 0, 0.2, 0.2], [y1, y1 + 0.7 * height, y1 + 0.7 * height, y1], i)
+                colour, kw = colours[i - 1]
+                g.fill([0, 0, 0.2, 0.2], [y1, y1 + 0.7 * height, y1 + 0.7 * height, y1], colour, **kw)
                 g.text(0.3, y1 + 0.3 * height, labels[i - 1])
                 y1 += height
             self._fig_save(f"{self.name}/graphs/{self.name}{preamble_fig}{endo_names[j - 1]}{stem_name}",
                            self.opt("plot_shock_decomp.graph_format", "eps"))
+
+    def _decomposition_fills(self, labels, init_cond):
+        """``[(colour, keywords)]`` of the components of graph_decomp.m's figures (the last one: the initial values, or "All
+        shocks" in their decomposition).  By default the colour is the index k of ``fill(x, y, k)`` as in Dynare (twenty
+        colours), with colours of their own beyond; with a chosen list, or more than twenty components, the last one is grey."""
+        from . import palettes
+        from .plotting import DECOMP_NEUTRAL
+        keys = [str(k) for k in labels]
+        scheme = self._palette_scheme(self.opt_raw("plot_shock_decomp.colormap"))
+        if not init_cond:
+            palettes.shock_group_hint(self.model, len(keys) - 1)
+        if not scheme.changed and len(keys) <= 20:
+            return [(k + 1, {}) for k in range(len(keys))]
+
+        def tab20(n):
+            import matplotlib
+            return palettes.series_colours(n, list(matplotlib.colormaps["tab20"].colors))
+        neutral = scheme.palette is not None or len(keys) > 20      # (beyond Dynare's twenty colours)
+        got = scheme.assign(keys[:-1] if neutral else keys, base=tab20, hatch_from=20)
+        out = []
+        for k, key in enumerate(keys):
+            if neutral and k == len(keys) - 1:
+                out.append((scheme.pins.get(key, palettes.to_rgb(DECOMP_NEUTRAL["initial"])), {}))
+            elif not scheme.changed and k < 20:
+                out.append((k + 1, {}))
+            else:
+                colour, hatch = got[key]
+                out.append((colour, {"hatch": hatch} if hatch else {}))
+        return out
 
     def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
@@ -1079,6 +1144,10 @@ class FiguresMixin:
         g = self.gfx
         g.figure(f"{self.name}: OccBin regimes")
         tex = self._tex_on() and self._tex_graph_eps()
+        scheme, shades = self._palette_scheme(), {True: "r", False: "b"}
+        if scheme.changed:
+            got = scheme.assign(["slack", "binding"], hatch_from=0)
+            shades = {True: got["binding"][0], False: got["slack"][0]}
         for k, s in enumerate(suffix):
             g.subplot(nconstr, 1, k + 1)
             for t in range(1, nper + 1):
@@ -1089,14 +1158,21 @@ class FiguresMixin:
                 starts = np.ravel(np.asarray(e["regimestart" + s], float))
                 starts = np.append(starts, starts.max())
                 for r, binding in enumerate(flags):
-                    colour = "r" if binding else "b"
-                    g.plot([t], [starts[r]], ("*" if binding else "o") + colour)
-                    g.hold()
-                    g.plot([t, t], starts[r:r + 2], "-" + colour)
+                    colour = shades[bool(binding)]
+                    mark = "*" if binding else "o"
+                    if isinstance(colour, str):
+                        g.plot([t], [starts[r]], mark + colour)
+                        g.hold()
+                        g.plot([t, t], starts[r:r + 2], "-" + colour)
+                    else:
+                        g.plot([t], [starts[r]], mark, color=colour)
+                        g.hold()
+                        g.plot([t, t], starts[r:r + 2], "-", color=colour)
             if nper > 1:
                 g.xlim([1, nper])
             g.title(f"Regime {k + 1}")
-            g.xlabel("Historic period (blue: slack, red: binding)")
+            g.xlabel("Historic period (blue: slack, red: binding)" if not scheme.changed
+                     else "Historic period (o: slack, *: binding)")
             g.ylabel("Regime: expected start")
         self._fig_save(f"{self.name}/graphs/{self.name}_occbin_regimes")
         if tex:

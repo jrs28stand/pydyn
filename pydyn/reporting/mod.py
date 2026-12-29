@@ -116,4 +116,7 @@ def ml_report(core, args):
         return args[0]
     if core is None:
         raise Unsupported("report() outside the .mod file's own code", "function")
-    return MLReport(Report(*args, files=ModFiles(core), replicate_dynare_bugs=replicates(core)))
+    report = Report(*args, files=ModFiles(core), replicate_dynare_bugs=replicates(core))
+    if hasattr(core, "_palette_scheme"):                   # options_.palette and palette_pins of the run
+        report.scheme = core._palette_scheme()
+    return MLReport(report)

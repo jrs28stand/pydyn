@@ -89,6 +89,8 @@ All of them are in [docs/DYNARE_BUGS.md](docs/DYNARE_BUGS.md). The ones that cha
 | [`loglinear` with `varexo_det`](docs/DYNARE_BUGS.md#dynare-bug-loglinear-varexo-det-levels) | mixes levels and logs |
 | [`dseries` `backcast`](docs/DYNARE_BUGS.md#dynare-bug-dseries-backcast-first-variable) and [`merge`](docs/DYNARE_BUGS.md#dynare-bug-dseries-merge-tags) | wrong starting values; tags swapped |
 
+The figures' colours can be chosen (pydyn's own, `options_.palette` or `dynare(..., palette=)`): [docs/PALETTES.md](docs/PALETTES.md).
+
 ## Status
 
 | Piece | State |

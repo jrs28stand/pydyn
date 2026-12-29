@@ -16,8 +16,8 @@ import pytest
 import pydyn
 from pydyn import ResultsError
 from pydyn import reflapack as rl
-from pydyn import colours
-from pydyn.colours import series_colours
+from pydyn import palettes
+from pydyn.palettes import series_colours
 from pydyn.ms_sbvar import commands, figures, numerics, programs, sbvar, setup
 from pydyn.octave_rng import OctaveRandom
 
@@ -548,7 +548,7 @@ def test_colours():
     for n in (8, 9, 12, 30):
         c = series_colours(n, figures.COLOURS)
         assert len(set(c)) == n and c[:8] == figures.COLOURS[:n]
-        lab = colours._lab(np.array([(1, 1, 1), *c]))
+        lab = palettes._lab(np.array([(1, 1, 1), *c]))
         far = np.linalg.norm(lab[:, None] - lab[None], axis=2)[np.triu_indices(n + 1, 1)]
         assert far.min() > 15                                     # no two alike, none white
 

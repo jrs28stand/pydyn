@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import palettes
+
 #: validated two-series palette (blue, orange) on a light surface, plus neutral inks
 STYLES = {
     "pydyn": {"primary": dict(color="#2a78d6", ls="-", lw=2.0), "secondary": dict(color="#eb6834", ls=(0, (5, 2)), lw=2.0),
@@ -129,33 +131,39 @@ def plot_irf(responses, names=None, var_list=None, compare=None, labels=("Respon
     return _panels(series, labels, title, style)
 
 
-#: categorical palette of the decomposition figures: a fixed order of hues, never cycled by rank
-#: (adjacent pairs checked for colour-vision-deficiency separation on the light surface); components
-#: beyond the eighth reuse the hues with a hatch as second encoding
-DECOMP_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+#: the first colours of the decomposition figures (the default list of pydyn.palettes goes on from them)
+DECOMP_COLORS = palettes.PYDYN
 #: neutral fills: the initial conditions (last component) and the "Others" bin of screened shocks
 DECOMP_NEUTRAL = {"initial": "#a3a29d", "others": "#d5d4cf", "residual": "#c4c3be"}
-_DECOMP_HATCHES = ["", "////", "....", "xxxx"]
 _PARAMETER_SET_NAMES = {"calibration": "Calibration", "posterior_mode": "Posterior Mode",
                         "posterior_mean": "Posterior Mean", "posterior_median": "Posterior Median",
                         "mle_mode": "MLE Mode", "prior_mode": "Prior Mode", "prior_mean": "Prior Mean",
                         "theta": "given parameter vector"}
 
 
-def decomposition_colors(labels):
-    """``(colour, hatch)`` for every component of a decomposition figure: ``DECOMP_COLORS`` in
-    order for the shocks or groups, a neutral grey for the last component (the initial conditions)
-    and a lighter one for the ``"Others"`` bin."""
-    out, k = [], 0
+def decomposition_colors(labels, universe=None, entities=None, scheme=None):
+    """``(colour, hatch)`` for every component of a decomposition figure: the colour of the shock or group (``pydyn.palettes``),
+    a neutral grey for the last component (the initial conditions) and a lighter one for the ``"Others"`` bin.
+
+    ``universe``: all shocks or groups, whose place in it gives the colour (default: those of ``labels``); ``entities``: the
+    member of ``universe`` behind a label that differs from it; ``scheme``: a ``palettes.Scheme``."""
+    scheme = scheme or palettes.Scheme()
+    entities = entities or {}
+    keys = [entities.get(lab, lab) for lab in labels]
+    own = [k for i, k in enumerate(keys) if i < len(labels) - 1 and labels[i] != "Others"]
+    universe = list(universe or own)
+    universe += [k for k in own if k not in universe]
+    got = scheme.assign(universe, shown=own)
+    out = []
     for i, lab in enumerate(labels):
-        if i == len(labels) - 1:
+        if lab in scheme.pins:
+            out.append((scheme.pins[lab], ""))
+        elif i == len(labels) - 1:
             out.append((DECOMP_NEUTRAL["initial"], ""))
         elif lab == "Others":
             out.append((DECOMP_NEUTRAL["others"], ""))
         else:
-            out.append((DECOMP_COLORS[k % len(DECOMP_COLORS)],
-                        _DECOMP_HATCHES[(k // len(DECOMP_COLORS)) % len(_DECOMP_HATCHES)]))
-            k += 1
+            out.append(got[keys[i]])
     return out
 
 
@@ -215,13 +223,14 @@ def _decomp_title(data, name, detail=False):
 
 def _legend_right(fig, handles, line, labels, st, line_label):
     # components listed top to bottom in the order they are stacked upwards, the line last
+    many = len(labels) > 20                                  # one column would run off the figure
     fig.legend(handles=list(handles)[::-1] + [line], labels=list(labels)[::-1] + [line_label], loc="center left",
-               bbox_to_anchor=(0.76, 0.5), frameon=False, fontsize=9, labelcolor=st["ink"], handlelength=1.4,
-               borderaxespad=0.0)
+               bbox_to_anchor=(0.76, 0.5), frameon=False, fontsize=7 if many else 9, labelcolor=st["ink"], handlelength=1.4,
+               borderaxespad=0.0, ncol=2 if many else 1, columnspacing=1.0)
 
 
 def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", detail_plot=None, max_nrows=None,
-                             panels=False, statement=-1, **options):
+                             panels=False, statement=-1, palette=None, pins=None, **options):
     """Dynare's ``plot_shock_decomposition``: stacked bars of the contributions of the shocks (or
     groups of shocks) with the initial conditions as their own component, and the smoothed
     deviation from the steady state as a black line. Returns a list of matplotlib figures, one per
@@ -237,6 +246,9 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
     ``plot_end_date`` (integer periods), ``screen_shocks``, ``steady_state``.
     ``detail_plot``: one panel per component (the component against the rest), three columns and
     at most ``max_nrows`` rows per figure (default 6).
+
+    ``palette`` (a list name, colours or an n x 3 matrix) and ``pins`` (``{shock or group: colour}``): see
+    ``docs/PALETTES.md``.  The ``colormap`` option of the statement is used when ``palette`` is not given.
 
     With ``model``, the options and the variable list default to those of a
     ``plot_shock_decomposition`` statement of the ``.mod`` file (``statement``: its index among
@@ -254,6 +266,8 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
     from . import smoother as _smo
 
     st = STYLES[style]
+    colormap = options.pop("colormap", None)
+    palette = colormap if palette is None else palette
     if isinstance(decomp, _smo.DecompositionPlotData):
         if options or var_list is not None:
             raise TypeError("options and var_list belong to decomposition_plot_data when its output is passed")
@@ -268,7 +282,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                 sd, _ = _smo._decomp_statement_options(model, "shock_decomposition")
                 fo = {k: v for k, v in sd.items() if k == "use_shock_groups"}
             honoured = {"use_shock_groups", "steadystate", "type", "diff", "flip", "screen_shocks", "max_nrows",
-                        "detail_plot", "init2shocks"}
+                        "detail_plot", "init2shocks", "colormap"}
             if isinstance(decomp, _smo.RealtimeDecomposition):
                 honoured |= {"realtime", "vintage"}
             if fo.get("realtime") == 0:
@@ -280,6 +294,9 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
             if var_list is None and symbols:
                 var_list = symbols
         opts.update(options)
+        colormap = opts.pop("colormap", None)
+        if palette is None and colormap is not None and not (isinstance(colormap, str) and not colormap):
+            palette = colormap
         if detail_plot is None:
             detail_plot = bool(opts.pop("detail_plot", False))
         if max_nrows is None:
@@ -295,6 +312,12 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
     max_nrows = 6 if max_nrows is None else int(max_nrows)
     line_label = "Smoothed variable" if data.steadystate else "Smoothed deviation"
     figs = []
+    scheme = palettes.scheme(model, palette, pins)
+    if data.kind == "shocks" and data.panels:
+        palettes.shock_group_hint(model, len(data.universe))
+
+    def look(labels):
+        return decomposition_colors(labels, data.universe, data.entities, scheme)
 
     if detail_plot:
         for panel in data.panels:
@@ -310,12 +333,14 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                 chunk = range(start, min(start + nrow * 3, ncomp))
                 fig, axes = plt.subplots(nrow, 3, figsize=(10.5, 2.3 * nrow + 1.3), squeeze=False,
                                          facecolor=st["surface"])
+                own = look(panel["labels"])
                 for ax, k in zip(axes.ravel(), chunk):
+                    colour = own[k] if scheme.changed else (DECOMP_COLORS[0], "")
                     pair = np.vstack([contrib[k], rest[k]])
                     bottom, _ = _smo.stack_bars(pair)
                     edge = dict(edgecolor="k", linewidth=0.3) if style == "dynare" else {}
                     h1 = ax.bar(periods, np.nan_to_num(pair[0]), 1.0 if style == "dynare" else 0.86, bottom=bottom[0],
-                                color=DECOMP_COLORS[0], zorder=2, **edge)
+                                color=colour[0], hatch=colour[1] or None, zorder=2, **edge)
                     h2 = ax.bar(periods, np.nan_to_num(pair[1]), 1.0 if style == "dynare" else 0.86, bottom=bottom[1],
                                 color=DECOMP_NEUTRAL["residual"], zorder=2, **edge)
                     ax.plot([periods[0] - 0.5, periods[-1] + 0.5], [0, 0], zorder=3, **st["zero"])
@@ -339,7 +364,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                                      facecolor=st["surface"])
             for ax, panel in zip(axes.ravel(), chunk):
                 handles, line = _draw_stacked(ax, panel, st, style, data.type, data.steadystate,
-                                              decomposition_colors(panel["labels"]))
+                                              look(panel["labels"]))
                 ax.set_title(panel["name"], fontsize=10, color=st["ink"])
             for ax in axes.ravel()[len(chunk):]:
                 ax.set_visible(False)
@@ -359,7 +384,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
     for panel in data.panels:
         fig, ax = plt.subplots(figsize=(11.0, 5.2), facecolor=st["surface"])
         handles, line = _draw_stacked(ax, panel, st, style, data.type, data.steadystate,
-                                      decomposition_colors(panel["labels"]))
+                                      look(panel["labels"]))
         ax.set_title(_decomp_title(data, panel["name"]), fontsize=11, color=st["ink"])
         ax.set_xlabel("year" if data.type == "aoa" else "period", fontsize=9, color=st["muted"])
         ax.tick_params(labelsize=9)

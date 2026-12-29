@@ -20,6 +20,15 @@ DATA_CALLS = ("subplot", "plot", "bar", "barh", "area", "fill", "title", "legend
               "ylabel", "errorbar", "hline")
 
 
+def _long_cycle(ax):
+    """matplotlib's colour cycle goes on with colours of their own instead of starting again (the first ones are as before)."""
+    import matplotlib.pyplot as plt
+    from .palettes import series_colours
+    first = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
+    ax.set_prop_cycle(color=series_colours(len(first) + 40, first))
+    return ax
+
+
 def _text(s):
     """A label as matplotlib can draw it: TeX that its math parser does not know is shown as it is written."""
     if s.count("$") < 2:
@@ -124,6 +133,7 @@ class Gfx:
         self._rec("plot", None if x is None else np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), fmt, **kw)
 
     def bar(self, x, y, **kw):
+        """``colours``/``hatches``: of the series of a stacked bar chart, when not the default ones."""
         self._rec("bar", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
     def image(self, z, clim):
@@ -304,9 +314,9 @@ class Gfx:
         for kind, a, kw in fig.calls:
             if kind == "subplot":
                 nr, nc, k = a
-                ax = mf.add_subplot(nr, nc, k)
+                ax = _long_cycle(mf.add_subplot(nr, nc, k))
             elif kind == "axes":
-                ax = mf.add_axes(list(a[0]))
+                ax = _long_cycle(mf.add_axes(list(a[0])))
             elif kind == "axis":
                 if ax is not None:
                     lim = a[0]
@@ -322,7 +332,7 @@ class Gfx:
                     ax.set_ylim(a[0][2], a[0][3])
             else:
                 if ax is None:
-                    ax = mf.add_subplot(1, 1, 1)
+                    ax = _long_cycle(mf.add_subplot(1, 1, 1))
                 if kind == "plot":
                     x, y, fmt = a
                     st = self._style(fmt, kw)
@@ -347,7 +357,12 @@ class Gfx:
                         for j in range(yy.shape[1]):
                             col = yy[:, j]
                             bottom = np.where(col >= 0, bottom_pos, bottom_neg)
-                            ax.bar(x, col, bottom=bottom, width=0.8)
+                            look = {}
+                            if "colours" in kw:
+                                look["color"] = kw["colours"][j]
+                                if kw["hatches"][j]:
+                                    look.update(hatch=kw["hatches"][j], edgecolor="white", linewidth=0)
+                            ax.bar(x, col, bottom=bottom, width=0.8, **look)
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
@@ -361,7 +376,10 @@ class Gfx:
                     if isinstance(c, (int, np.integer)):          # a colormap index, as fill(x, y, k) in MATLAB
                         c = plt.get_cmap("tab20")((int(c) - 1) % 20)
                     try:
-                        ax.fill(x, y, color=c, linewidth=0)
+                        if kw.get("hatch"):
+                            ax.fill(x, y, facecolor=c, edgecolor="white", hatch=kw["hatch"], linewidth=0)
+                        else:
+                            ax.fill(x, y, color=c, linewidth=0)
                     except (ValueError, TypeError):
                         ax.fill(x, y, linewidth=0)
                 elif kind == "stairs":

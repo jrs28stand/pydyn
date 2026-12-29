@@ -242,7 +242,9 @@ def test_screened_shocks_figure(style):
         assert len(labels) == 18 and "SCREEN" in fig.axes[0].get_title()
     colors = plotting.decomposition_colors(labels)
     assert colors[-1] == (plotting.DECOMP_NEUTRAL["initial"], "") and colors[-2] == (plotting.DECOMP_NEUTRAL["others"], "")
-    assert [c for c, _ in colors[:8]] == plotting.DECOMP_COLORS and colors[8] == (plotting.DECOMP_COLORS[0], "////")
+    from pydyn import palettes
+    assert [c for c, _ in colors[:8]] == [palettes.to_rgb(c) for c in plotting.DECOMP_COLORS]
+    assert [h for _, h in colors[:16]] == [""] * 12 + ["////"] * 4
     assert len(set(colors)) == 18                             # every component can be told apart
     g = p["drawn_screen_detail"]
     figs = plotting.plot_shock_decomposition(dec, screen_shocks=True, style=style, detail_plot=True)

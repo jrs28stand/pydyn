@@ -225,6 +225,7 @@ HONOURED_MATLAB_OPTIONS = {
     "mc_marginal_density": "model_comparison", "simul.incomplete_lu": "perfect_foresight",
     "partial_information_measurement_error": "stoch_simul(partial_information)",       # pydyn's own
     "irf_shock_alone": "heterogeneity_simulate",                                        # pydyn's own
+    "palette": "palettes", "palettes": "palettes", "palette_pins": "palettes",          # pydyn's own: the colours of figures
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
 MATLAB_COSMETIC = COSMETIC | {"nograph", "nodisplay", "console_mode", "TeX", "tex", "dirname"}

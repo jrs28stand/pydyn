@@ -2083,7 +2083,7 @@ own after `markov_switching`: `options_.ms.ms_chain(1).restrictions = {};`. `rep
 ## `ms_variance_decomposition(no_error_bands)` with more than eight variables (`ms-variance-colours`)
 
 `plot_ms_variance_decomposition.m` has eight colours and stops with nine variables. pydyn keeps the eight and adds distinct ones for any number
-of variables (`pydyn.colours`, after Dynare's `distinguishable_colors.m`); `replicate_dynare_bugs=True` stops as Dynare does.
+of variables (`pydyn.palettes`, after Dynare's `distinguishable_colors.m`); `replicate_dynare_bugs=True` stops as Dynare does.
 
 <a id="dynare-bug-report-vspace-ends-section"></a>
 ## `addVspace` ends a section of several columns (`report-vspace-ends-section`)

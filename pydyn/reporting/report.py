@@ -11,6 +11,8 @@ import sys
 from ..dynare_bugs import dynare_bug, scoped
 from .common import Options, check, fail, fmt, islogical, isnumber
 from .files import Files
+from .. import palettes
+from .graph import Graph
 from .page import Page
 
 
@@ -38,7 +40,7 @@ class Report(Options):
     UNKNOWN = "@report.report: %s is not a recognized option."
     PAIRS = "@report.report: options must be supplied in name/value pairs"
 
-    def __init__(self, *pairs, files=None, replicate_dynare_bugs=False, **kw):
+    def __init__(self, *pairs, files=None, replicate_dynare_bugs=False, palette=None, palette_pins=None, **kw):
         self._set_options(pairs, kw)
         p = "@report.report"
         if isinstance(self.directory, os.PathLike):
@@ -56,6 +58,25 @@ class Report(Options):
         self._files = files if files is not None else Files()
         self._replicate = bool(replicate_dynare_bugs)          # not an option of Dynare's report
         self.pages = []
+        # pydyn's own: docs/PALETTES.md
+        self.scheme = palettes.Scheme(palette, palette_pins)
+
+    def _colour_series(self):
+        """With a chosen list (or pins), the series that set no colour of their own get one by name, the same in every graph."""
+        series = [s for page in self.pages for sec in page.sections for e in sec.elements if isinstance(e, Graph)
+                  for s in e.series if s.has_data]
+        for s in series:
+            s.chosen = None
+        scheme = self.scheme
+        if not scheme.changed:
+            return
+        names = ["".join(s.data.names) for s in series]
+        universe = list(dict.fromkeys(names))
+        got = scheme.assign(universe, hatch_from=0)
+        for s, name in zip(series, names):
+            if scheme.palette is not None or name in scheme.pins:
+                colour, hatch = got[name]
+                s.chosen = (colour, (1 if hatch == palettes.HATCHES[0] else 2) if hatch else 0)
 
     # ---------------------------------------------------------------- building
     def _print(self, text):
@@ -118,6 +139,7 @@ class Report(Options):
         preamble = f"{sub}/{stem}_preamble.tex"
         document = f"{sub}/{stem}_document.tex"
         ctx = _Context(self)
+        self._colour_series()
         mac, win = sys.platform == "darwin", sys.platform == "win32"
         unix = not mac and not win
         P = [f"% Report Object written {ctx.stamp()}\n", "\\documentclass[11pt,notitlepage]{article}\n",
