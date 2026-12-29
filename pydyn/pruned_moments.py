@@ -82,7 +82,7 @@ class Split:
         b[np.abs(b) < 1e-9 * max(1.0, np.abs(C).max(initial=0.0))] = 0.0
         bad = np.abs(b @ (self.J - np.eye(self.k))).max(axis=1, initial=0.0) > 1e-5 * np.maximum(1.0, np.abs(b).max(axis=1, initial=0.0))
         if bad.any():
-            raise NotDefined("the changes of " + ", ".join(np.asarray(names)[bad]) + " are not stationary (a second unit root, a seasonal one "
+            raise NotDefined("the changes of " + ", ".join(v for v, x in zip(names, bad) if x) + " are not stationary (a second unit root, a seasonal one "
                              "or an explosive root)")
         return b
 
