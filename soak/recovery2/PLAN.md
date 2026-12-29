@@ -230,3 +230,6 @@ Correction to the collapse check (26 December, 19:20): it compared the particle 
 point on borrow datasets 7 and 8 at order 1, where the particle likelihood is right (dataset 7 at the truth: -1059.9 with 1,000 particles,
 -1059.6 with 20,000) and the ensemble's (-973.0) is 87 points too high.  Now two other seeds decide.  The c fits of datasets 2, 3, 7
 and 8 with such rejections are made again.
+
+The sampling chains (mcmc.py, transformed parameters `x` and log posterior `lp`) are in `data/mcmc_chains.npz`; the .jsonl files they come
+from are not committed.
