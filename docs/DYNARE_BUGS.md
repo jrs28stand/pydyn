@@ -2163,7 +2163,7 @@ In a model with a lead, `simulate_news_shocks.m` has no rows for the leads after
 <a id="dynare-bug-het-dr-j-overwritten"></a>
 ## `oo_.heterogeneity.dr.J` (`het-dr-j-overwritten`)
 
-`solve.m` overwrites the entry of a variable that appears in an equation with several dates, and files the auxiliary equations under the last equation of the model. Nothing else reads the field. `replicate_dynare_bugs=True` does as Dynare does.
+`solve.m` overwrites the entry of a variable that appears in an equation with several dates, and files the auxiliary equations under the last equation of the model. Neither Dynare nor pydyn reads the field, and the stored table is complete now. The warning therefore comes only when the MATLAB lines of the `.mod` file read `dr.J` (reading `oo_.heterogeneity.dr.J` from Python gives no warning). `replicate_dynare_bugs=True` does as Dynare does.
 
 <a id="dynare-bug-het-time-iteration-unconverged"></a>
 ## Time iteration that has not converged (`het-time-iteration-unconverged`)
@@ -2241,11 +2241,16 @@ For a tag that both series have, `horzcat.m` concatenates the values of `a` with
 `merge.m` (also `ds.x = series`) picks the tag of each series by the position of the name in the sorted union of the names. So a tag gets another tag's values unless both series created their tags in the same, alphabetical order, and Dynare stops if the position does not exist. pydyn takes each tag by its name. `replicate_dynare_bugs=True` does as Dynare does.
 
 <a id="dynare-bug-dseries-insert-at-end-stops"></a>
-## `insert` after the last variable (`dseries-insert-at-end-stops`)
+## `insert` after the last variable (`dseries-insert-at-end-stops`) - noted, no switch
 
-Dynare stops when the variable put at the end has no operation history or an unset tag. pydyn inserts it. It keeps no operation history, so it warns for every such insert, and `replicate_dynare_bugs=True` stops for every such insert (Dynare runs on if the variable has a history and its tags are set).
+Dynare stops when the variable put at the end has no operation history or an unset tag, and runs otherwise. pydyn keeps no operation history, so it cannot tell which: it inserts in both modes, without a warning.
 
 <a id="dynare-bug-dseries-onesided-hp-parameter-stops"></a>
 ## `onesidedhptrend` with `'hpfilter'` (`dseries-onesided-hp-parameter-stops`)
 
-`onesidedhptrend(y, lambda, 'hpfilter')` passes the option to a function that does not take it and stops. A smoothing parameter alone works in Dynare. pydyn starts the filter from the two-sided HP trend, as `onesidedhpcycle` does, so that trend and cycle add up to the series. `replicate_dynare_bugs=True` stops as Dynare does.
+`onesidedhptrend(y, lambda, 'hpfilter')` passes the option to a function that does not take it and stops. Only the option stops: a smoothing parameter alone works in Dynare. pydyn starts the filter from the two-sided HP trend, so that trend and cycle add up to the series. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-dseries-onesided-hp-start"></a>
+## The start of the one-sided HP filter with `'hpfilter'` (`dseries-onesided-hp-start`)
+
+The state of the filter is (trend(t|t-1), trend(t-1)), so with the two-sided trend h the start is (h1, 2 h1 - h2); Dynare's (h1, h2) is in reverse time order (effect of about 1e-5, the initial variance being large). pydyn uses the right start in `onesidedhpcycle` and `onesidedhptrend`; `replicate_dynare_bugs=True` gives Dynare's `onesidedhpcycle`.

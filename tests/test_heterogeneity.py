@@ -96,9 +96,8 @@ def G(r, v, e="Z"):
     return np.asarray(r.oo_["heterogeneity"]["dr"]["G"][v][e])
 
 
-def bugs(name, folder, rep=False, text=None, every=False):
-    """``run`` and the ids of the DynareBugWarnings it gave, without that of dr.J (every model with an aggregation reaches it) unless
-    ``every``."""
+def bugs(name, folder, rep=False, text=None):
+    """``run`` and the ids of the DynareBugWarnings it gave."""
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("ignore")
         warnings.simplefilter("always", pydyn.DynareBugWarning)
@@ -113,7 +112,7 @@ def bugs(name, folder, rep=False, text=None, every=False):
             except Exception as e:                                # noqa: BLE001
                 err = str(e)
     ids = [re.search(r"#dynare-bug-([\w-]+)", str(x.message)).group(1) for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
-    return r, err, ids if every else [i for i in ids if i != "het-dr-j-overwritten"]
+    return r, err, ids
 
 
 def test_lagged_input(tmp_path):
@@ -188,13 +187,22 @@ def test_news_with_a_lead(tmp_path):
 
 @pytest.mark.parametrize("rep", [False, True])
 def test_derivatives_by_date(tmp_path, rep):
-    r, err, ids = bugs("several_dates", tmp_path, rep=rep, every=True)
-    assert ids == ["het-dr-j-overwritten"]
+    r, err, ids = bugs("several_dates", tmp_path, rep=rep)
+    assert ids == []                                             # nothing reads dr.J
     x = np.asarray(r.oo_["heterogeneity"]["dr"]["J"]["res_X"]["Y"])
     if rep:
         assert x.shape == (1, 2)
     else:
         np.testing.assert_allclose(np.abs(x[np.argsort(x[:, 0])]), np.abs([[-1, 0.2], [0, 0.5], [1, 0.3]]), atol=1e-15)
+
+
+@pytest.mark.parametrize("line", ["x = oo_.heterogeneity.dr.J.res_X.Y;", "d = oo_.heterogeneity.dr; x = d.J; y = d.J;",
+                                  "x = getfield(oo_.heterogeneity.dr, 'J');"])
+def test_reading_dr_J_warns_once(tmp_path, line):
+    text = hc.CASES["several_dates"] + "\n" + line
+    for rep in (False, True):
+        r, err, ids = bugs("several_dates", tmp_path, rep=rep, text=text)
+        assert not err and ids == ["het-dr-j-overwritten"]
 
 
 def test_steady_state_operator_and_row_grid(tmp_path):

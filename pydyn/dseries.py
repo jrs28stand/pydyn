@@ -875,12 +875,8 @@ def _insert(ds, p, position):
         at = int(pos[j]) + i - 1
         if at > len(cols):
             _fail("dseries::insert: index out of bound")
-        if at == len(cols):
-            # insert_object_in_a_one_dimensional_cell_array.m fails when it appends an empty entry: the operation history of
-            # a variable that no operation made, or an unset tag.  pydyn keeps no history.
-            if dynare_bug("dseries-insert-at-end-stops", _replicate()):
-                _fail("dseries::insert: nonconformant arguments (Dynare stops when it puts after the last variable one "
-                      "that has no operation history or has an unset tag)")
+        # at == len(cols): Dynare appends by the variable's operation history and tags, and stops without them; pydyn keeps
+        # no history and inserts (docs/DYNARE_BUGS.md, dseries-insert-at-end-stops)
         cols.insert(at, B[:, i if pos.size == 1 else j])
         k = i if pos.size == 1 else int(j)
         names.insert(at, p.names[k])
@@ -954,6 +950,13 @@ def _lambda(lam, what):
     return _number(lam, what)
 
 
+def _hp_start(ds, s, what):
+    """The first state of the one-sided filter from the two-sided trend h.  The state is (trend(t|t-1), trend(t-1)), so the
+    start is (h1, 2*h1 - h2); Dynare gives (h1, h2)."""
+    h = _hptrend_data(ds, None if s is None else _F(s), what)[:2]
+    return np.vstack([h[0], 2 * h[0] - h[1]]), h
+
+
 def _onesidedhptrend(ds, lam=None, init=None):
     s = _lambda(lam, "onesidedhptrend")
     x0 = None
@@ -963,7 +966,7 @@ def _onesidedhptrend(ds, lam=None, init=None):
         # onesidedhptrend.m passes the option to onesidedhptrend_.m, which does not take it
         if dynare_bug("dseries-onesided-hp-parameter-stops", _replicate()):
             _fail("onesidedhptrend_: function called with too many inputs")
-        x0 = _hptrend_data(ds, None if s is None else _F(s), "onesidedhptrend")[:2]
+        x0 = _hp_start(ds, s, "onesidedhptrend")[0]
     return ds._with(_one_sided(ds.data, 1600.0 if s is None else s, x0))
 
 
@@ -973,7 +976,9 @@ def _onesidedhpcycle(ds, lam=None, init=None):
     if init is not None:
         if not (isinstance(init, str) and init == "hpfilter"):
             _fail("dseries::onesidedhpcycle: Unknown option!")
-        x0 = _hptrend_data(ds, None if s is None else _F(s), "onesidedhpcycle")[:2]
+        x0, h = _hp_start(ds, s, "onesidedhpcycle")
+        if not np.array_equal(x0, h) and dynare_bug("dseries-onesided-hp-start", _replicate()):
+            x0 = h
     return ds._with(ds.data - _one_sided(ds.data, 1600.0 if s is None else s, x0))
 
 

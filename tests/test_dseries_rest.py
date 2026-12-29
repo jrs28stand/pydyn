@@ -129,12 +129,11 @@ def test_merge_tags(mode):
 
 
 def test_insert_after_the_last_variable(mode):
-    out, ids = mode("r = insert(a, b, 3); d = r.data; n = r.name;", False)
-    assert list(out["n"].items) == ["a", "b", "c"] and ids == ["dseries-insert-at-end-stops"]
-    assert np.array_equal(out["d"][:4], [[1, 2, np.nan], [3, 4, np.nan], [5, 6, np.nan], [7, 8, np.nan]],
-                          equal_nan=True)
-    with pytest.raises(M.MatlabError, match="nonconformant"):
-        mode("r = insert(a, b, 3);", True)
+    for replicate in (False, True):                                      # Dynare runs or stops by the operation history
+        out, ids = mode("r = insert(a, b, 3); d = r.data; n = r.name;", replicate)
+        assert list(out["n"].items) == ["a", "b", "c"] and ids == []
+        assert np.array_equal(out["d"][:4], [[1, 2, np.nan], [3, 4, np.nan], [5, 6, np.nan], [7, 8, np.nan]],
+                              equal_nan=True)
 
 
 def test_onesided_hp_trend_with_the_hpfilter_option(mode):
@@ -142,13 +141,27 @@ def test_onesided_hp_trend_with_the_hpfilter_option(mode):
               "x = a.data;")
     out, ids = mode(script, False)
     np.testing.assert_allclose(out["d"], out["x"], rtol=1e-12)
-    assert ids == ["dseries-onesided-hp-parameter-stops"]
+    assert ids == ["dseries-onesided-hp-parameter-stops", "dseries-onesided-hp-start"]
     with pytest.raises(M.MatlabError, match="too many inputs"):
         mode(script, True)
     assert mode("t = onesidedhptrend(a, 100);", True)[1] == []                        # the parameter alone is fine
     for replicate in (False, True):
         with pytest.raises(M.MatlabError, match="Unknown option"):
             mode("t = onesidedhptrend(a, 100, 'x');", replicate)
+
+
+def test_onesided_hp_start(mode):
+    y = "y = dseries([1;3;4;8;9;14], dates('2000Q1'), 'y'); c = onesidedhpcycle(y, 100, 'hpfilter'); d = c.data;"
+    right, ids = mode(y, False)
+    assert ids == ["dseries-onesided-hp-start"]
+    dynare, ids = mode(y, True)
+    assert ids == ["dseries-onesided-hp-start"]
+    series = np.array([[1.0], [3], [4], [8], [9], [14]])
+    h = D._hptrend_data(D.DSeries(series, ["y"], D.Date.parse("2000Q1"), ["y"]), 100.0, "t")
+    np.testing.assert_allclose(dynare["d"], series - D._one_sided(series, 100.0, h[:2]), rtol=1e-12)
+    start = np.vstack([h[0], 2 * h[0] - h[1]])
+    np.testing.assert_allclose(right["d"], series - D._one_sided(series, 100.0, start), rtol=1e-12)
+    assert 0 < np.abs(right["d"] - dynare["d"]).max() < 1e-2
 
 
 MOD = """var y; varexo e; parameters r; r = 0.5;

@@ -127,8 +127,9 @@ Reproduced by default, without a switch, because they are intended or the owner 
 - `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
   `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
 - Corrected, `replicate_dynare_bugs=True` as Dynare ([list](DYNARE_BUGS.md#dynare-bug-dseries-backcast-first-variable)):
-  `backcast` of several variables, the tags of `[a, b]` and of `merge`, `insert` after the last variable and
-  `onesidedhptrend(y, lambda, 'hpfilter')`.
+  `backcast` of several variables, the tags of `[a, b]` and of `merge`, and the one-sided HP filters with `'hpfilter'`.
+  `insert` after the last variable runs in both modes (Dynare runs or stops by the operation history, which pydyn does
+  not keep).
 - pydyn accepts `./`, `.*` and `.^` between two series. Dynare's class has no such method, so Dynare stops there.
 - A `.mat` file in Octave's text format (what `ts.save` writes under Octave by default) is refused; save it with `-v7`.
 - Sums and differences of series with different numbers of variables name the result differently from Dynare (`a - t` gives
