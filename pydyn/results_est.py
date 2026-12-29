@@ -2310,10 +2310,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         chosen = [str(allnames_[i - 1]) for i in my]
         for e in [e for e in q2a_of(self) or [] if str(e.get("qname", "")) in chosen]:
             # the auxiliary variable of a kept variable's annual squeeze is kept too
-            if "aux" not in e:
+            if "aux" not in e and dynare_bug("q2a-entry-without-aux-stops", getattr(self.model, "_replicate_dynare_bugs", False),
+                                             self.model):
                 raise R.ResultsError("squeeze_shock_decomposition: options_.plot_shock_decomp.q2a has no field aux (Dynare "
                                      "stops: give aux=0 where there is none)")
-            if isinstance(e["aux"], Struct):
+            if isinstance(e.get("aux"), Struct):
                 iv = BUILTINS["varlist_indices"](self.I, [Cell([str(e["aux"]["y"])], (1, 1)), endo_names], 1)
                 my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if not my:

@@ -247,7 +247,8 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
     Differences from Dynare, on purpose: with ``steadystate`` the steady state used is the one of
     the parameter set of the decomposition (Dynare uses ``oo_.dr.ys``, i.e. whatever was solved
     last; pass ``steady_state=`` to override); the remainder of an initial-condition decomposition
-    is labelled "Shocks" (Dynare's figure calls it "Initial values").
+    is labelled "All shocks" (with ``init2shocks``, followed by the variables whose initial values it holds too; Dynare's figure
+    calls it "Initial values").
     """
     import matplotlib.pyplot as plt
     from . import smoother as _smo

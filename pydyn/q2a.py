@@ -13,9 +13,12 @@ local to the plot and are lost when it returns.
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from .dates import Date
+from .dynare_bugs import dynare_bug
 from .matlab import Struct, StructArray, arrn, farr
 
 __all__ = ["quarterly2annual", "annualize", "plot_data", "q2a_of"]
@@ -30,7 +33,7 @@ def _lagged(y, k):
     return np.concatenate([np.full(min(k, y.size), np.nan), y[:-k]])
 
 
-def quarterly2annual(y, yss, gytrend0=0.0, type=1, islog=0, aux=None):
+def quarterly2annual(y, yss, gytrend0=0.0, type=1, islog=0, aux=None, replicate=False):
     """``quarterly2annual.m``: ``(ya, yass, gya, gyass)``, the annual level (deviation from the annual steady state) and
     growth rate of a quarterly series ``y`` with steady state ``yss``.  ``aux``: a dict with ``y``, ``yss``, ``islog``,
     ``GYTREND0`` and ``type``, the second series of the types 5 to 8."""
@@ -69,16 +72,20 @@ def quarterly2annual(y, yss, gytrend0=0.0, type=1, islog=0, aux=None):
             s = y + yss
             tmp = _lagged(s, 3) * e3 * _lagged(s, 2) * e2 * _lagged(s, 1) * e1 * s
             if np.any(tmp < 0):
-                raise _stop("q2a type 4 (geometric average) of a series that changes sign gives complex numbers")
+                if not dynare_bug("q2a-type-4-complex", replicate):
+                    raise _stop("q2a type 4 (the geometric average over a year) needs a series that keeps its sign: with its steady "
+                                "state added, this one changes sign within a year, and the fourth root is not a real number "
+                                "(Dynare 7.2 goes on with complex numbers)")
+                tmp = tmp.astype(complex)
             ya = (tmp ** (1 / 4) - yass)[3::4]
         elif type in (5, 6, 7):
             t = int(typeaux[0])
             yn = (y + yss) * (yaux + yauxss) - yss * yauxss
-            yna, ynass = quarterly2annual(yn, yss * yauxss, G + Ga, t, 0)[:2]
+            yna, ynass = quarterly2annual(yn, yss * yauxss, G + Ga, t, 0, replicate=replicate)[:2]
             if type == 5:
-                yra, yrass = quarterly2annual(yaux, yauxss, Ga, t, 0)[:2]
+                yra, yrass = quarterly2annual(yaux, yauxss, Ga, t, 0, replicate=replicate)[:2]
             elif type == 6:
-                yra, yrass = quarterly2annual(yaux, yauxss, Ga, 2, 0)[:2]
+                yra, yrass = quarterly2annual(yaux, yauxss, Ga, 2, 0, replicate=replicate)[:2]
             if type == 7:
                 ya, yass = yna, ynass
                 G = G + Ga
@@ -88,8 +95,8 @@ def quarterly2annual(y, yss, gytrend0=0.0, type=1, islog=0, aux=None):
         elif type == 8:
             if typeaux.size < 2:
                 raise _stop("q2a type 8 (ratio) needs two types in aux.type (numerator and denominator)")
-            yna, ynass = quarterly2annual(y, yss, G, int(typeaux[0]), 0)[:2]
-            yda, ydass = quarterly2annual(yaux, yauxss, Ga, int(typeaux[1]), 0)[:2]
+            yna, ynass = quarterly2annual(y, yss, G, int(typeaux[0]), 0, replicate=replicate)[:2]
+            yda, ydass = quarterly2annual(yaux, yauxss, Ga, int(typeaux[1]), 0, replicate=replicate)[:2]
             yass = ynass / ydass
             ya = (yna + ynass) / (yda + ydass) - yass
             G = G - Ga
@@ -130,11 +137,14 @@ def annualize(z, t0, q, aux, ss):
     za, gza = [], []
     for k in range(z.shape[0]):
         a = None if aux is None else {**aux, "y": aux["y"][k, start:]}
-        ya, yass, gya, gyass = quarterly2annual(z[k, start:], ss, q["GYTREND0"], q["type"], q["islog"], a)
+        ya, yass, gya, gyass = quarterly2annual(z[k, start:], ss, q["GYTREND0"], q["type"], q["islog"], a,
+                                                q.get("replicate", False))
         za.append(ya)
         gza.append(gya)
     za = _spread(np.array(za), q["cumfix"])
     gza = _spread(np.array(gza), q["cumfix"])
+    # type 4 of a series that changes sign, as Dynare: complex numbers, of which the figures show the real parts
+    za, gza, yass, gyass = np.real(za), np.real(gza), np.real(yass), np.real(gyass)
     if q["plot"] == 1:
         return gza[None], np.array([gyass])
     if q["plot"] == 2:
@@ -188,7 +198,7 @@ def _entry(entries, name):
     return q
 
 
-def _names(q, name):
+def _names(q, name, replicate=False):
     """The labels of the rows (annual level, growth rate): annualized_shock_decomposition.m's naming."""
     e, mytype = q["entry"], q["type"]
     mytxt = gtxt = gtex = None
@@ -204,16 +214,16 @@ def _names(q, name):
         if "tex_gname" in e:
             gtex = str(e["tex_gname"])
         mytype = 0
-    if not mytype:
-        if mytxt is None:
-            raise _stop("'mytxt' undefined: Dynare needs q2a.name when q2a.type is 0")
-        level = mytxt
-    else:
-        level = f"{name}_A"
-    if gtxt is None or gtex is None:
-        raise _stop(f"'{'gtxt' if gtxt is None else 'gtex'}' undefined: Dynare 7.2 needs options_.plot_shock_decomp.q2a.name "
-                    "(with type 0 also gname and tex_gname) and stops without it")
-    growth = gtxt if not mytype else gtxt + level
+    level = mytxt if not mytype else f"{name}_A"
+    if level is not None and gtxt is not None and gtex is not None:
+        growth = gtxt if not mytype else gtxt + level
+    else:                                                       # Dynare stops whatever q2a.plot asks for
+        if dynare_bug("q2a-without-name-stops", replicate):
+            raise _stop(f"'{'mytxt' if level is None else 'gtxt' if gtxt is None else 'gtex'}' undefined: Dynare 7.2 needs "
+                        "options_.plot_shock_decomp.q2a.name (with type 0 also gname and tex_gname) and stops without it")
+        # the labels of Dynare's naming: G (PHI for type 2) before the name of the annual variable
+        level = f"{name}_A" if level is None else level
+        growth = str(e["gname"]) if "gname" in e else ("PHI" if q["type"] == 2 else "G") + level
     return {1: [growth], 2: [level]}.get(q["plot"], [level, growth])
 
 
@@ -407,6 +417,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
                 suffix = f" 1-step ahead {kind} (rolling)"
 
     entries = q2a_of(run) if type_ == "aoa" else None
+    replicate = getattr(getattr(run, "model", None), "_replicate_dynare_bugs", False)
     annual = None
     if entries is not None and realtime:
         if user_date is None:
@@ -418,10 +429,10 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
             raise _stop("the realtime decompositions are not stored in Q4! Please check your dates and settings.")
         out, labels, sss = [], [], []
         for name in names:
-            q = _entry(entries, name)
+            q = dict(_entry(entries, name), replicate=replicate)
             x, xss = _realtime_annual(src, q, name, ss, realtime, vintage, min(q4), nobs, forecast, diff, flip)
             out.append(x)
-            labels += _names(q, name)
+            labels += _names(q, name, replicate)
             sss += list(xss)
         annual = out, labels, np.array(sss)
 
@@ -447,13 +458,20 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
             if realtime == 0:
                 out, labels, sss = [], [], []
                 for k, name in enumerate(names):
-                    q = _entry(entries, name)
-                    if q["aux"] is not None:
-                        raise _stop("Dynare 7.2 cannot use q2a.aux without realtime: it reads the auxiliary variable's "
-                                    "decomposition wrongly and stops (plot_shock_decomposition.m)")
-                    a, b = annualize(z[k], t0, q, None, s[k])
+                    q = dict(_entry(entries, name), replicate=replicate)
+                    aux = q["aux"]
+                    if aux is not None:
+                        if dynare_bug("q2a-aux-without-realtime-stops", replicate):
+                            raise _stop("Dynare 7.2 cannot use q2a.aux without realtime: it reads the auxiliary variable's "
+                                        "decomposition wrongly and stops (plot_shock_decomposition.m)")
+                        if aux["name"] not in rows:
+                            raise _stop(f"q2a.aux.y: '{aux['name']}' is not a variable of the decomposition")
+                        # its quarterly decomposition, as the realtime branch takes it (the sign of flip comes at the end)
+                        y, yss = src.quarterly(0, 0, [aux["name"]], ss, diff, False)
+                        aux = dict(aux, y=y[0], yss=yss[0])
+                    a, b = annualize(z[k], t0, q, aux, s[k])
                     out.append(a)
-                    labels += _names(q, name)
+                    labels += _names(q, name, replicate)
                     sss += list(b)
                 annual = out, labels, np.array(sss)
             out, names, s = annual
@@ -476,19 +494,34 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     for d in (init_date, end_date):
         if d is not None and d.freq != initial.freq:
             raise _stop("plot_init_date / plot_end_date do not have the frequency of the decomposition's dates")
+
+    def outside(key, date, note, stop):
+        """A plot date outside the sample: Dynare stops inside the warning meant to report it."""
+        if dynare_bug("plot-dates-outside-sample-stop", replicate):
+            raise _stop(stop)
+        warnings.warn(f"plot_shock_decomposition: {key} {date} is outside the plotted sample ({initial} to "
+                      f"{initial + (z.shape[2] - 1)}): {note}", stacklevel=2)
+
+    sprintf = "(Dynare 7.2 stops in its own warning: sprintf of a dates object)"
+    nothing = False
     if init_date is not None:
         hit = init_date.time - initial.time
-        start = init_date if hit > 0 else initial
-        if not 0 <= hit < b:
-            raise _stop(f"plot_init_date {init_date} is not in the sample (Dynare 7.2 stops in its own warning: sprintf of a "
-                        "dates object)")
-        a = hit
-    if end_date is not None:
-        if end_date.time <= initial.time + b - 1:
-            if end_date.time - initial.time < a:
-                raise _stop("plot_end_date lies before the first plotted period")
-            b = end_date.time - initial.time + 1
+        if 0 <= hit < b:
+            start, a = init_date, hit
         else:
-            raise _stop(f"plot_end_date {end_date} is after the last observation (Dynare 7.2 stops in its own warning: sprintf "
-                        "of a dates object)")
+            nothing = hit >= b
+            outside("plot_init_date", init_date, "there is nothing to plot" if nothing else "the figures start at the first period",
+                    f"plot_init_date {init_date} is not in the sample {sprintf}")
+    if end_date is not None and not nothing:
+        hit = end_date.time - initial.time
+        if hit >= b:
+            outside("plot_end_date", end_date, "the figures end at the last period",
+                    f"plot_end_date {end_date} is after the last observation {sprintf}")
+        elif hit < a:
+            nothing = True
+            outside("plot_end_date", end_date, "there is nothing to plot", "plot_end_date lies before the first plotted period")
+        else:
+            b = hit + 1
+    if nothing:
+        return None
     return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix)

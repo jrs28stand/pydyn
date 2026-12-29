@@ -217,7 +217,7 @@ def test_initial_condition_decomposition_figure(sd):
     dyn = g.f1_p0_labels.split("|")[1:][::-1]
     assert labels[:-1] == dyn[:-1] == m.endo_names
     # the remainder is the effect of the shocks; Dynare's figure calls it "Initial values"
-    assert labels[-1] == "Shocks" and dyn[-1] == "Initial values"
+    assert labels[-1] == "All shocks" and dyn[-1] == "Initial values"
     assert fig.axes[0].get_title().startswith("Initial condition decomposition")
     with pytest.raises(TypeError):
         plotting.plot_initial_condition_decomposition(sd[1])

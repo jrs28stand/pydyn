@@ -185,14 +185,9 @@ Dynare need `replicate_dynare_bugs=True`.
 1e-10 (`tests/test_q2a.py`). Still refused in these figures: `use_shock_groups`, `detail_plot`, `init2shocks`, `interactive`
 (`pydyn.plotting` has the first three).
 
-Refused because Dynare stops or gives nonsense. Suspected bugs, for the owner's ruling:
-
-- q2a without `name` stops (`gtxt` undefined); with `type=0` it also needs `gname` and `tex_gname`.
-- q2a with `aux` and no realtime stops: `plot_shock_decomposition.m` asks for the auxiliary decomposition without
-  `get_decomp_only` and gets the whole `oo_`.
-- `plot_init_date` or `plot_end_date` outside the sample stops in the warning meant to report it.
-- q2a type 4 of a series that changes sign gives complex numbers.
-- `squeeze_shock_decomposition` stops when a q2a entry has no `aux` field.
+Dynare stops on these or gives nonsense; pydyn's corrections are in [DYNARE_BUGS.md](DYNARE_BUGS.md): `q2a-without-name-stops`,
+`q2a-aux-without-realtime-stops`, `q2a-entry-without-aux-stops`, `plot-dates-outside-sample-stop`, `q2a-type-4-complex`; the label and
+the Excel file name of the initial-condition decomposition: `initval-decomposition-label`, `initval-decomposition-file-names`.
 
 Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.
 

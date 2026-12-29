@@ -380,6 +380,8 @@ class FiguresMixin:
         data = None
         if timed or squeeze:
             data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft)
+            if data is None:                # the plot dates leave nothing
+                return
             z, ss, endo_names = data["z"], data["ss"], data["names"]
             i_var = np.arange(1, len(endo_names) + 1)
             fig_name += data["suffix"]
@@ -419,9 +421,18 @@ class FiguresMixin:
         freq = d0.freq
         initial_period = d0.year + (d0.subperiod - 1) / freq if freq != 1 else float(d0.time)
         x = initial_period - 1 / freq + np.arange(gend + 1) / freq
-        labels = shock_names + ["Initial values"]
+        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        last = "Initial values"
+        # in the initial-condition decomposition the last band is what the initial values leave: the shocks
+        if init_cond and (xls or draw) and not dynare_bug("initval-decomposition-label", rep, self.model):
+            last = "All shocks"
+        labels = shock_names + [last]
         if xls:
-            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond)
+            kind = "_shock_decomposition"
+            if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
+                kind = "_initval_decomposition"                  # the name of the figure files
+            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond,
+                                  last, kind)
         if not draw:
             return
         g = self.gfx
@@ -465,7 +476,7 @@ class FiguresMixin:
             self._fig_save(f"{self.name}/graphs/{self.name}{preamble_fig}{endo_names[j - 1]}{stem_name}",
                            self.opt("plot_shock_decomp.graph_format", "eps"))
 
-    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond):
+    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
         from .xlswrite import write_sheet, XlsWriteError
         R = _R_()
@@ -474,15 +485,15 @@ class FiguresMixin:
         screen = comp_nbr > 18 and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
         stem = fig_name + ("_screen" if screen else "")
         stem = stem.replace(" ", "_").replace(".", "")
-        path = self.dname_dir() / "Output" / f"{self.name}_shock_decomposition{stem}.xlsx"
+        path = self.dname_dir() / "Output" / f"{self.name}{kind}{stem}.xlsx"
         for j in i_var:
             z1 = z[j - 1]
-            labels = shock_names + ["Initial values"]
+            labels = shock_names + [last]
             if screen:
                 with np.errstate(invalid="ignore"):
                     size = np.mean(np.abs(z1[:-2]), axis=1)
                 isort = np.argsort(-np.where(np.isnan(size), np.inf, size), kind="stable")
-                labels = [shock_names[i] for i in isort[:16]] + ["Others", "Initial values"]
+                labels = [shock_names[i] for i in isort[:16]] + ["Others", last]
                 z1 = np.vstack([z1[isort[:16]], z1[isort[16:]].sum(axis=0), z1[comp_nbr - 1:]])
             rows = [["Decomposition"] + [s.rstrip() for s in labels] + ["Smoot Var", "Steady State"]]
             for t in range(z1.shape[1]):

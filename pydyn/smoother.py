@@ -2682,7 +2682,7 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     """
     file_opts, merged = _with_file_options(model, "realtime_shock_decomposition", options)
     _report_unused(model, "realtime_shock_decomposition",
-                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime"},
+                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime", "forecast_params"},
                    "realtime_shock_decomposition", file_opts)
     forecast = int(_scalar(file_opts.get("forecast", 0)) if forecast is None else forecast)
     my_presample = file_opts.get("presample") if presample is None else presample
@@ -2919,7 +2919,9 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         grouped = True
     if is_icd:
         screen_shocks = True                          # forced by Dynare's initial_condition_decomposition
-        labels = list(decomp.columns[:-2]) + ["Shocks"]
+        # the remainder is what the initial values leave (the shocks), and the initial values init2shocks moved into it
+        moved = f" + initial values of {', '.join(endo for endo, _ in pairs)}" if pairs else ""
+        labels = list(decomp.columns[:-2]) + ["All shocks" + moved]
     elif grouped:
         labels = list(decomp.columns[:-1])
     else:

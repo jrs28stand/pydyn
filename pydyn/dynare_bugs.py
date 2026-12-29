@@ -772,6 +772,20 @@ _LIST = [
        'heterogeneous agents: STEADY_STATE() in the aggregate equations stops the load'),
     _b("het-d-grid-row",
        'heterogeneous agents: grids given as rows stop the run when d.grids is given without that state'),
+    _b("q2a-without-name-stops",
+       'q2a (annual version of the shock decomposition figures) without name, or with type 0 without gname and tex_gname, stops'),
+    _b("q2a-aux-without-realtime-stops",
+       'q2a with an auxiliary variable stops without a realtime decomposition'),
+    _b("q2a-entry-without-aux-stops",
+       'squeeze_shock_decomposition stops when a q2a entry has no aux field'),
+    _b("plot-dates-outside-sample-stop",
+       'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
+    _b("q2a-type-4-complex",
+       'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("initval-decomposition-label",
+       "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
+    _b("initval-decomposition-file-names",
+       'the Excel and .tex files of initial_condition_decomposition have the names of those of the shock decomposition and overwrite them'),
 ]
 BUGS = {b.id: b for b in _LIST}
 

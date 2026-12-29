@@ -2187,3 +2187,38 @@ The comparison of the residuals with `tolf` is false for NaN. Dynare's own test 
 ## Grids given as rows (`het-d-grid-row`)
 
 A grid taken from `pol.grids` for the distribution stays a row and a later product stops with `nonconformant arguments`. pydyn takes it as a column. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-without-name-stops"></a>
+## `q2a` without `name` (`q2a-without-name-stops`)
+
+`annualized_shock_decomposition.m` defines the label of the growth rate only when `name` is given (with `type = 0`, `gname` and `tex_gname`). pydyn labels the rows as Dynare's naming would: `<variable>_A`, and `G` (`PHI` for type 2) before it. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-aux-without-realtime-stops"></a>
+## `q2a.aux` without a realtime decomposition (`q2a-aux-without-realtime-stops`)
+
+`plot_shock_decomposition.m` asks for the decomposition of the auxiliary variable without `get_decomp_only` and receives the whole `oo_`. pydyn takes the quarterly decomposition of the variable, as the realtime branch does. Dynare gives no number to compare with here. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-entry-without-aux-stops"></a>
+## A `q2a` entry without `aux` (`q2a-entry-without-aux-stops`)
+
+`squeeze_shock_decomposition.m` reads the field of every entry. pydyn takes a missing field as no auxiliary variable. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-plot-dates-outside-sample-stop"></a>
+## Plot dates outside the sample (`plot-dates-outside-sample-stop`)
+
+The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `plot_init_date` before the sample starts at the first period and a `plot_end_date` after it ends at the last; a date that leaves nothing to plot draws no figure. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-type-4-complex"></a>
+## `q2a` type 4 of a series that changes sign (`q2a-type-4-complex`)
+
+The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
+
+<a id="dynare-bug-initval-decomposition-label"></a>
+## The last band of the initial-condition decomposition (`initval-decomposition-label`)
+
+It is the smoothed value minus the contributions of the initial values, that is the contribution of all shocks. Dynare's legend and Excel file call it `Initial values`; pydyn calls it `All shocks`. With `init2shocks` (pydyn's Python figures) the band also holds the initial values of the variables listed there, and the label names them. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-initval-decomposition-file-names"></a>
+## File names of the initial-condition decomposition (`initval-decomposition-file-names`)
+
+The figure files are `..._initval_decomposition_...`, but the Excel file is `..._shock_decomposition...` and the `.tex` file `..._shock_decomp...`: they overwrite those of the shock decomposition. pydyn names the Excel file like the figures (it writes no `.tex` file for these figures). `replicate_dynare_bugs=True` does as Dynare does.
