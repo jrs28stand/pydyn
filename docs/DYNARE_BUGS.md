@@ -1910,3 +1910,73 @@ final particles with replacement, as for `hssmc`, in both modes (the particles o
 `execute_prior_posterior_function.m` calls `CutSample` for every sampler but DIME, and the SMC samplers write no Metropolis-Hastings
 files: Dynare stops ("I cannot find any mh-history file"). pydyn draws `sampling_draws` vectors from the final particles with
 replacement, in both modes.
+
+<a id="dynare-bug-bgp-params-12-decimals"></a>
+## `bgp.write`: parameters rounded to 12 decimals (`bgp-params-12-decimals`)
+
+`+bgp/write.m` prints the parameters into `bgpfun.m` with `%16.12f`: a parameter loses its digits after the twelfth decimal, and one
+below 5e-13 becomes 0, so `oo_.bgp` is computed at other parameters than the model's. In `tests/data/bgp/bp` (`theta = 1e-13`, equation
+`y = theta*x/1e-13`) the residual at `y = x = 1.02` is 1.02 instead of 0. pydyn writes `%.17g`; `replicate_dynare_bugs=True` reproduces
+Dynare. The warning fires when a parameter loses digits (with no such parameter the file is Dynare's). `pydyn.bgp.bgpfun` (the Python
+function) always used the parameters in full.
+
+<a id="dynare-bug-dime-posterior-mean-divisor"></a>
+## DIME: posterior mean and variance divided by the number of parameters (`dime-posterior-mean-divisor`)
+
+`GetPosteriorMeanVariance.m` transposes the draws to parameters x draws and then divides by `size(chains,1)`, the number of parameters:
+`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`), and the smoother and forecast at the posterior mean run at those values. pydyn divides by the number of
+draws; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-dime-initial-log-posterior"></a>
+## DIME: the chains start with the log likelihood as log posterior (`dime-initial-log-posterior`)
+
+`dime.m` takes the third output of `smc_samplers_initialization.m`, the log likelihood, as the log posterior of the starting ensemble:
+the log prior is missing until a chain first moves, which changes the accept/reject decisions against that value and the adaptive proposal.
+pydyn adds the log prior; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the log prior is not zero.
+
+<a id="dynare-bug-dime-logpost-index"></a>
+## DIME: log posterior of another draw with subsampled draws (`dime-logpost-index`)
+
+`get_posterior_subsample.m` numbers the draws among the kept iterations and reads `posterior.lprobs(DrawNumbers)`, an index into all
+iterations: when the analyses use a subsample of the draws, each draw is stored with the log posterior of another one, from the discarded
+iterations. pydyn takes the draw's own; `replicate_dynare_bugs=True` reproduces Dynare. The parameter draws are the same in both.
+
+<a id="dynare-bug-dime-tune-one-more"></a>
+## DIME: `tune+1` iterations kept (`dime-tune-one-more`)
+
+`GetAllPosteriorDraws.m` and the other readers take `chains(end-tune:end,:,:)`: `tune+1` iterations, and an index error with
+`tune = niter`. pydyn keeps exactly the last `tune` iterations (`tune = niter` keeps all; `tune` below 1 is refused);
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-online-pruning-states-stuck"></a>
+## Online sampler with pruning: the pruned states never move (`online-pruning-states-stuck`)
+
+`online_auxiliary_filter.m` computes the pruned states of the next period (`tmp_`) and never assigns them to `StateVectors_`: every
+period starts its second-order terms from the pruned states drawn before the first observation (resampled, never moved). pydyn moves
+them with their particle; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires at order 2 with pruning. In a linear model
+the second-order terms vanish and the two are the same.
+
+<a id="dynare-bug-online-student-weights"></a>
+## Online sampler: first-stage Student weights (`online-student-weights`)
+
+`online_auxiliary_filter.m` sets `z = sum(PredictionError.*(H\PredictionError),1)`, already a squared distance, and uses `(z^2)/3` in a
+Student density with 3 degrees of freedom: at a distance of 2 standard deviations the density is `(1+16/3)^-2` instead of
+`(1+4/3)^-2`. It also takes the density of one variable for several, with the measurement errors alone as scale. pydyn uses the
+corrected auxiliary particle filter's weights (`particle-apf-student-weights`): Student density in as many dimensions as observables,
+scale `ghu*Q*ghu' + H`, in logarithms. `replicate_dynare_bugs=True` reproduces Dynare.
+
+In an independent Liu and West filter of an AR(1) observed with noise (100 periods, exact posterior on a grid), the root mean square
+error of the two posterior means over 20 runs of 5000 particles was 0.71 and 0.76 posterior standard deviations with Dynare's weights,
+0.22 and 0.30 with the corrected ones.
+
+<a id="dynare-bug-online-percentile-index"></a>
+## Online sampler with `second_resampling`: particles not a multiple of 40 (`online-percentile-index`)
+
+The bounds are `temp(0.025*N)`, `temp(0.5*N)`, `temp(0.975*N)` of the sorted particles: Dynare stops unless `N` is a multiple of 40.
+pydyn takes the first order statistic at or above `p*N`; `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-online-subplot-grid"></a>
+## Online sampler: trajectory figure for 3, 7, 8, 13, ... parameters (`online-subplot-grid`)
+
+The figure's grid is `ceil(sqrt(n))` by `floor(sqrt(n))`, too small for some `n`: `subplot` stops after the whole filter has run, also
+with `nograph`. pydyn adds columns; `replicate_dynare_bugs=True` stops as Dynare does.

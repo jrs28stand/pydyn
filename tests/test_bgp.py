@@ -63,12 +63,27 @@ def test_python_function(name, tmp_path):
     np.testing.assert_allclose(J, num, rtol=1e-4, atol=1e-4)
 
 
-def test_parameters_in_full_when_the_key_is_lifted(tmp_path, monkeypatch):
-    monkeypatch.setattr(bgp, "AS_DYNARE", set())
-    res = run("bp", tmp_path)
-    np.testing.assert_allclose(np.asarray(res.oo_["bgp"]["F"], float).ravel(), [0, 0, 0, 0], atol=1e-12)
-    res = run("bp", tmp_path, replicate_dynare_bugs=True)
-    assert np.asarray(res.oo_["bgp"]["F"], float).ravel()[1] == pytest.approx(1.02)
+@pytest.mark.parametrize("rep", [False, True])
+def test_parameters_in_full(tmp_path, rep):
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        res = pydyn.dynare(shutil.copy(DATA / "bp" / "bp.mod", tmp_path), replicate_dynare_bugs=rep)
+    ws = [x for x in w if issubclass(x.category, pydyn.DynareBugWarning) and "bgp-params-12-decimals" in str(x.message)]
+    assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+    F = np.asarray(res.oo_["bgp"]["F"], float).ravel()
+    if rep:
+        assert F[1] == pytest.approx(1.02)
+    else:
+        np.testing.assert_allclose(F, 0, atol=1e-12)
+
+
+def test_no_warning_when_no_digit_is_lost(tmp_path):
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        mod = tmp_path / "back.mod"
+        mod.write_text("var x; parameters g; g = 1.02; model; x = g*x(-1); end;\nbgp.write(M_);")
+        pydyn.dynare(mod)
+    assert not [x for x in w if "bgp-params" in str(x.message)]
 
 
 @pytest.mark.parametrize("text, message", [

@@ -36,10 +36,7 @@ other levels (and, for `fs2000.mod` from a poor start, fail where Octave succeed
   it.  If the solver has to go on from such a point, pydyn stops: its interpreter has no complex numbers.
 - `bgp.write` for another model's `M_` is refused.
 
-## Dynare 7.2 behaviour awaiting a ruling
+## Dynare bug corrected
 
-- `bgp_params_12_decimals`: `write.m` prints the parameters into `bgpfun.m` with `%16.12f`, so a parameter loses its digits
-  after the twelfth decimal and one below 5e-13 becomes 0.  Case `tests/data/bgp/bp`: with `theta = 1e-13` the residual of
-  `y = theta*x/1e-13` at `y = 1.02, x = 1.02` is 1.02 instead of 0.  pydyn does as Dynare in both modes; taking the key out of
-  `pydyn.bgp.AS_DYNARE` writes `%.17g` in the default mode (tested).  Proposal: correct it.
-  `pydyn.bgp.bgpfun` (the Python function) uses the parameters in full.
+[`bgp-params-12-decimals`](DYNARE_BUGS.md#dynare-bug-bgp-params-12-decimals): `write.m` prints the parameters into `bgpfun.m` with 12
+decimals. pydyn writes them in full; `replicate_dynare_bugs=True` reproduces Dynare.

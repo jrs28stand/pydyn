@@ -43,16 +43,24 @@ Under `octave_exact=True` the chains, the log posteriors and the starting ensemb
 generator, so with beta, gamma or inverse gamma priors two Dynare runs differ from each other; the test replays a
 recording (`docs/REPLAY.md`).
 
-## Behaviour of Dynare that looks wrong (not yet ruled on)
+## Dynare bugs corrected
 
-pydyn does as Dynare in both modes. Removing a key from `pydyn.dime.AS_DYNARE` gives the default mode the corrected
-result.
+Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives Dynare's results.
 
-| Key | What Dynare 7.2 does |
+| Bug | What Dynare 7.2 does |
 |---|---|
-| `dime_initial_lprob` | The chains start with their log **likelihood** as the log posterior: the log prior is missing until the chain first moves |
-| `dime_tune_off_by_one` | `tune+1` iterations are kept; with `tune = niter` the run stops with an index error |
-| `dime_posterior_mean_divisor` | `oo_.posterior.metropolis.mean` and `.Variance` are divided by the number of parameters, not of draws |
-| `dime_logpost_index` | The log posterior attached to a subsampled draw is read at an index that counts only the kept iterations, in the array of all iterations |
+| [`dime-initial-log-posterior`](DYNARE_BUGS.md#dynare-bug-dime-initial-log-posterior) | The chains start with their log **likelihood** as the log posterior |
+| [`dime-tune-one-more`](DYNARE_BUGS.md#dynare-bug-dime-tune-one-more) | `tune+1` iterations are kept; with `tune = niter` the run stops |
+| [`dime-posterior-mean-divisor`](DYNARE_BUGS.md#dynare-bug-dime-posterior-mean-divisor) | `oo_.posterior.metropolis.mean` and `.Variance` are divided by the number of parameters |
+| [`dime-logpost-index`](DYNARE_BUGS.md#dynare-bug-dime-logpost-index) | A subsampled draw is given the log posterior of another draw |
+
+## The draws do not follow the posterior (not yet ruled on)
+
+`dime.m` moves the chains in transformed coordinates (`log((x-lb)/(ub-x))` between two bounds, `log(x-lb)` with one) but evaluates the
+posterior without the Jacobian of the transformation. The chains therefore sample the posterior divided by `(x-lb)(ub-x)` (by `x-lb`),
+for each bounded parameter, which pulls the draws towards the bounds. **pydyn does the same in both modes.** On a small model with a
+standard deviation near its lower bound (four parameters, uniform priors) the posterior means of two standard deviations are 0.755 and
+0.389 (grid integration and random-walk Metropolis-Hastings), and 0.838 and 0.256 from DIME (40000 draws), which is what the grid gives
+for the divided density. The bias does not vanish with more iterations: check DIME results against another sampler.
 
 With `nchain = 6`, which Dynare's own check allows, the run stops in `randi` ("require IMIN <= IMAX"). pydyn stops too.

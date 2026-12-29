@@ -74,17 +74,25 @@ Octave mode uses Octave's random numbers. With uniform priors every draw is Dyna
   80.7 as posterior mean (25 December 2026). With the jobs in the order they were made (`tools/fixed_order_korder_mex.sh`), two Octave runs
   are the same and pydyn's particles equal them bit for bit in all 50 periods. That run is the test's reference.
 
-## Behaviour of Dynare that looks wrong (not yet ruled on)
+## Dynare bugs corrected
 
-pydyn does as Dynare in both modes. Removing a key from `pydyn.online.AS_DYNARE` gives the default mode the corrected
-result.
+Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives Dynare's results.
 
-| Key | What Dynare 7.2 does |
+| Bug | What Dynare 7.2 does |
 |---|---|
-| `online_student_weights` | The first-stage Student weights square the quadratic form a second time |
-| `online_neff_sample_size` | The proposal covariance is frozen when the effective number of particles is below `threshold × periods`, not `threshold × particles` |
-| `online_pruning_state_not_updated` | At order 2 with pruning the pruned states are never moved forward |
-| `online_percentile_index` | With `second_resampling` the run stops unless `particles` is a multiple of 40 |
-| `online_subplot_grid` | The trajectory figure has too few panels for 3, 7, 8, 13, ... parameters and the run stops when figures are on |
+| [`online-student-weights`](DYNARE_BUGS.md#dynare-bug-online-student-weights) | The first-stage Student weights square the quadratic form a second time |
+| [`online-pruning-states-stuck`](DYNARE_BUGS.md#dynare-bug-online-pruning-states-stuck) | At order 2 with pruning the pruned states are never moved forward |
+| [`online-percentile-index`](DYNARE_BUGS.md#dynare-bug-online-percentile-index) | With `second_resampling` the run stops unless `particles` is a multiple of 40 |
+| [`online-subplot-grid`](DYNARE_BUGS.md#dynare-bug-online-subplot-grid) | The figure stops the run for 3, 7, 8, 13, ... parameters |
+
+## When the proposal covariance stops moving
+
+The kernel's covariance is recomputed from the particles each period until the effective number of particles falls below
+`resampling threshold x number of PERIODS`; then it is frozen. A count of particles would be the natural comparison, but **pydyn keeps
+Dynare's rule**: freezing is the harmful step, and comparing with the number of particles does it in the first period or two, with the
+covariance still near the prior's. In the independent filter used for `online-student-weights` (exact posterior known) that rule gave
+posterior standard deviations twice too large, with 5000 as with 50000 particles; Liu and West (2001), who never freeze it, gave ratios
+of 1.04 and 0.99. The same harm can happen under Dynare's rule when the particles are few relative to the periods: a threshold of zero
+(never freeze) is not reachable from a .mod file, `pydyn.online.online_filter(..., threshold=0)` does it from Python.
 
 The run also stops when the last allowed resampling try succeeds. pydyn does the same.
