@@ -240,7 +240,9 @@ def test_shock_decomposition_write_xls(tmp_path):
         r = pydyn.dynare(_copy_case(tmp_path, "shock_xls"))
     out = tmp_path / "shock_xls" / "Output"
     book = openpyxl.load_workbook(out / "shock_xls_shock_decomposition.xlsx")
-    assert book.sheetnames == ["y", "pi", "r"]                  # the initial-condition decomposition adds to the same file
+    assert book.sheetnames == ["y", "pi"]
+    # the initial-condition decomposition has a file of its own (Dynare adds its sheet to the one above)
+    assert openpyxl.load_workbook(out / "shock_xls_initval_decomposition.xlsx").sheetnames == ["r"]
     ws = book["y"]
     assert [c.value for c in ws[1]] == ["Decomposition", "e", "u", "v", "Initial values", "Smoot Var", "Steady State"]
     z = np.asarray(r.oo_.shock_decomposition)[0]
