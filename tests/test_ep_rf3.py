@@ -26,7 +26,8 @@ def runs(tmp_path_factory):
     for c in CASES:
         shutil.copy(REF / f"{c}.mod", d / f"{c}.mod")
         shutil.copy(REF / "fsdat_simul.m", d / "fsdat_simul.m")
-        out[c] = pydyn.dynare(d / f"{c}.mod")
+        # the variances Dynare leaves at zero with smoother_redux (smoother-redux-zero-variances) are compared as Dynare gives them
+        out[c] = pydyn.dynare(d / f"{c}.mod", replicate_dynare_bugs=c == "smoother_redux_fs")
     return out
 
 
