@@ -59,6 +59,25 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
+## Round of 29 December 2026: toolkits on medium-sized models (default mode)
+
+Dynare's test files are small; these gains show on models of 30 to 120 variables. Octave mode keeps every bit. Times are CPU seconds of a whole run on one
+core (`audit/perfB/bench.py`), measured with other work on the machine.
+
+| Area | What changed | Example |
+|---|---|---|
+| k-order solution, orders 2 and 3 (GMM, SMM, `stoch_simul`, identification, particle filters) | `pydyn/third_order.py`: the same equations by matrix products, sparse contractions in C and doubling for the Sylvester equations, in place of the C++ library, which still runs where this gives no answer | one solution at order 3: 28 equations, 11 states 0.094 -> 0.015 s; 121 equations 23 -> 2.6 s |
+| `identification`, collinearity | multiple cosines of all parameters and pairs from two QR decompositions; one least-squares problem each only where the condition number is above 1e8; one singular value decomposition per check | Smets-Wouters, 36 parameters: one point 8.1 -> 1.1 s and 1.4 -> 0.14 GB, 100 prior draws: more than 150 -> 12 s |
+| Parameter derivatives of the pruned moments, orders 2 and 3 (identification, GMM with `analytic_jacobian`) | the derivatives go on the imaginary axis through the small tensor equations of `pruned_moments.py`; the stacked state space (1,606 states at order 3 for 11 states of the model) is not solved | order 3, 28 equations, 12 parameters: 80 -> 8 s, 3.7 -> 2.4 GB |
+| `identification`, spectrum at orders 2 and 3 | one Schur form for all frequencies | order 2, 28 equations, 2,501 frequencies: 8 -> 3 s |
+| First-order parameter derivatives, more than 1,000 unknowns | Schur form in place of a Kronecker product | 90 equations, 35 states: 0.5 -> 0.015 s for each point |
+| Heterogeneous agents | the time iteration on all cores (the same bits, both modes) | 30,000 grid points: 30 of 34 s are shared out |
+| Steady states with helper functions or a `_steadystate.m` file | the block runs as one compiled code; the folder is listed and the files are parsed again only when they change (both modes) | 0.2 to 0.3 ms less for each evaluation |
+
+Differences from the former results: about 1e-15 relative, except the k-order solution (up to 1e-10; 1e-8 at order 3 of the 121-equation model, whose
+first-order solution is that ill-conditioned: both solutions leave the same residuals) and `ghs2` of `risky_ss/jermann98` (4e-4: there the C++ library is the
+inaccurate one, Dynare's own `dyn_second_order_solver.m` agrees with the new number to 1e-8).
+
 ## Principle: bit for bit, or behind an option
 
 Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.
