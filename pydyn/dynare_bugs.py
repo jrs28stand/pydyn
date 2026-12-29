@@ -698,6 +698,12 @@ _LIST = [
        "online sampler with second_resampling: stops unless particles is a multiple of 40"),
     _b("online-subplot-grid",
        "online sampler: the grid of the trajectory figure is too small for 3, 7, 8, 13, ... parameters and the run stops"),
+    _b("dime-missing-jacobian",
+       "DIME moves transformed parameters and leaves the Jacobian of the transformation out: the draws follow the posterior "
+       "divided by the distances to the bounds, not the posterior"),
+    _b("online-resampling-threshold",
+       "online sampler: the variance of the Liu and West kernel is frozen once the effective number of particles is below "
+       "resampling_threshold times the number of periods"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

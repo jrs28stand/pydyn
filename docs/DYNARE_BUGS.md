@@ -1980,3 +1980,21 @@ pydyn takes the first order statistic at or above `p*N`; `replicate_dynare_bugs=
 
 The figure's grid is `ceil(sqrt(n))` by `floor(sqrt(n))`, too small for some `n`: `subplot` stops after the whole filter has run, also
 with `nograph`. pydyn adds columns; `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-dime-missing-jacobian"></a>
+## DIME: the Jacobian of the transformation is left out (`dime-missing-jacobian`)
+
+`dime.m` moves the chains in `x`, with `theta = lb + (ub-lb)/(1+exp(-x))` between two bounds and `theta = lb + exp(x)` above one, and
+accepts and rejects with the posterior of `theta` alone. The density of `x` is that posterior times `|d theta / d x|`; without the factor
+the draws of `theta` follow the posterior divided by `(theta-lb)(ub-theta)` (by `theta-lb`), for each such parameter: they are pulled to
+the bounds, however long the chains. pydyn adds the log Jacobian to the acceptance ratio (differential and independence proposals) and
+to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode and the stored `lprobs` stay the log posterior of `theta`.
+`replicate_dynare_bugs=True` reproduces Dynare. Evidence in [DIME.md](DIME.md).
+
+<a id="dynare-bug-online-resampling-threshold"></a>
+## Online sampler: the kernel's variance is frozen (`online-resampling-threshold`)
+
+`online_auxiliary_filter.m` stops recomputing the variance of the Liu and West kernel once the effective number of particles is below
+`options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
+variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.

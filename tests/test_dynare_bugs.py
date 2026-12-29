@@ -25,7 +25,6 @@ PLUMBING = {
     # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
     # dseries: the model in the workspace carries the flag
     ("dseries.py", 'return key in AS_DYNARE or bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),
-    ("online.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # periodic solutions (noted bug pkf-cycle-two-states, no corrected path): pydyn's warning and option are not under replicate
     ("occbin_estimation.py", 'if getattr(self.model, "_replicate_dynare_bugs", False):'),
     ("occbin_filter.py", 'if v != "dynare" and getattr(model, "_replicate_dynare_bugs", False):'),

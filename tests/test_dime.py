@@ -11,7 +11,8 @@ import pytest
 from scipy.io import loadmat
 
 import pydyn
-from pydyn import replay
+from pydyn import dime, replay
+from pydyn.estimation import Estimation
 from pydyn.samplers import SamplerError, sampler_options
 
 DATA = Path(__file__).resolve().parent / "data" / "dime"
@@ -51,7 +52,8 @@ def reached(path, rep, **kw):
     return r, set(ids)
 
 
-DIME_BUGS = {"dime-tune-one-more", "dime-initial-log-posterior", "dime-posterior-mean-divisor", "dime-logpost-index"}
+DIME_BUGS = {"dime-tune-one-more", "dime-initial-log-posterior", "dime-posterior-mean-divisor", "dime-logpost-index",
+             "dime-missing-jacobian"}
 
 
 def chains(path):
@@ -124,6 +126,41 @@ def test_logpost_of_the_subsampled_draws(tmp_path, monkeypatch, rep):
     idx = [int(np.flatnonzero((kept == d).all(axis=1) & (own == v))[0]) if not rep else
            int(np.flatnonzero((kept == d).all(axis=1))[0]) for d, v in zip(draws, lp)]
     assert np.array_equal(own[idx], lp) != rep
+
+
+@pytest.mark.parametrize("lb, ub", [(0.2, 1.5), (0.2, np.inf), (-np.inf, np.inf)])
+def test_log_jacobian(lb, ub):
+    x, h = np.array([[-3.0], [0.1], [2.5]]), 1e-6
+    lo, hi = np.array([lb]), np.array([ub])
+    slope = (dime.ptransform(x + h, lo, hi, False) - dime.ptransform(x - h, lo, hi, False)) / (2 * h)
+    np.testing.assert_allclose(dime.log_jacobian(x, lo, hi), np.log(slope[:, 0]), rtol=1e-6, atol=1e-8)
+    assert np.all(np.isfinite(dime.log_jacobian(np.array([[800.0], [-800.0]]), lo, hi)))
+
+
+@pytest.mark.parametrize("rep", [False, True])
+def test_draws_follow_the_posterior(tmp_path, rep):
+    """One standard deviation with its posterior against the lower bound: the mean of the draws and the mean on a grid."""
+    mod = setup(tmp_path, "d1", [("rho, 0.5, 0, 0.99, uniform_pdf, , , 0, 0.99;\nkappa, normal_pdf, 0.2, 0.1;\nstderr e, normal_pdf, 0.6, 0.2;",
+                                  "stderr u, 0.3, uniform_pdf, , , 0.05, 1;")])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = pydyn.Model(pydyn.run_preprocessor(mod))
+        m._replicate_dynare_bugs = rep
+        est = Estimation(m, data=str(tmp_path / "dat.csv"), posterior_sampler_options="'niter',900,'tune',600,'nchain',10")
+        draws = est.sample(method="dime_mcmc").kept()[:, 0]
+    grid = 0.05 + (np.arange(400) + 0.5) * 0.95 / 400
+    lp = np.array([est.log_posterior(np.array([v])) for v in grid])
+
+    def mean_and_sd(weight):
+        p = np.exp(lp - lp.max()) * weight
+        p = p / p.sum()
+        mean = p @ grid
+        return mean, np.sqrt(p @ (grid - mean) ** 2)
+
+    exact, sd = mean_and_sd(1.0)
+    divided, _ = mean_and_sd(1 / ((grid - 0.04) * (1.01 - grid)))          # (the bounds widened by check_bounds)
+    assert abs(exact - divided) > 0.3 * sd
+    assert abs(draws.mean() - (divided if rep else exact)) < 0.15 * sd
 
 
 def test_tune_equal_to_niter_and_zero(tmp_path):
