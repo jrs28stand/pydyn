@@ -1,4 +1,5 @@
 """pydyn.third_order (the k-order solutions of the default mode by matrix products) against Dynare's k-order library."""
+import itertools
 import pathlib
 
 import numpy as np
@@ -82,7 +83,10 @@ def test_errors_are_the_library_s(model):
     assert str(new.value) == str(old.value)
 
 
-def test_contraction():
+@pytest.mark.parametrize("compiled", [True, False])
+def test_contraction(compiled, monkeypatch):
+    if not compiled:
+        monkeypatch.setattr(third_order._ckernel, "lib", lambda: None)
     rng = np.random.default_rng(0)
     n, nz = 4, 6
     for k in (2, 3):
@@ -92,7 +96,6 @@ def test_contraction():
             for c in {tuple(sorted(rng.integers(0, nz, k))) for _ in range(5)}:
                 v = rng.normal()
                 rows.append(r), cols.append(c), vals.append(v)
-                import itertools
                 for p in set(itertools.permutations(c)):
                     full[(r, *p)] = v
         z = [rng.normal(size=(nz, m)) * (rng.random((nz, m)) < .7) for m in (2, 3, 1)[:k]]

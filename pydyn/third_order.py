@@ -23,13 +23,15 @@ import warnings
 import numpy as np
 from scipy import linalg, sparse
 
+from . import _ckernel
 from .perturbation import BlanchardKahnError, SolverOptionError, dr_ordering, solve_linear_re
 
 __all__ = ["solve"]
 
 
 class _Contraction:
-    """A model's derivatives of order ``k`` (distinct entries, any one ordering of their indices), all symmetric entries, times ``k`` matrices."""
+    """A model's derivatives of order ``k`` (distinct entries, any one ordering of their indices), all symmetric entries, times ``k`` matrices.
+    Compiled (``_ckernels/pfold.c``), or with scipy's sparse products."""
 
     def __init__(self, rows, cols, n, nz):
         rows, cols = np.asarray(rows, np.int64), np.asarray(cols, np.int64)
@@ -44,19 +46,32 @@ class _Contraction:
         self.src, self.n, self.nz = src[first], n, nz
         lead, last = key // nz, key % nz
         u, pos = np.unique(lead, return_inverse=True)
-        self.first = last, np.concatenate([[0], np.cumsum(np.bincount(pos, minlength=len(u)))]), (len(u), nz)
+        self.first = last, np.concatenate([[0], np.cumsum(np.bincount(pos, minlength=len(u)))]), (len(u), nz), pos.astype(np.int64)
         self.steps = []
         for _ in range(k - 1):
             up, col = u // nz, u % nz
             u, pos = np.unique(up, return_inverse=True)
-            self.steps.append((col, pos, len(u)))
+            self.steps.append((col, pos.astype(np.int64), len(u)))
         self.rows = u
 
     def __call__(self, vals, *z):
         """``z``: one matrix (nz x m_j) per index; the array n x m_1 x ... x m_k."""
         if not len(self.rows):
             return np.zeros((self.n,) + tuple(a.shape[1] for a in z))
-        last, indptr, shape = self.first
+        last, indptr, shape, pos = self.first
+        L = _ckernel.lib()
+        if L is not None:
+            a = [np.ascontiguousarray(x, float) for x in z]
+            vals, p = np.ascontiguousarray(vals, float), _ckernel._addr
+            t = np.zeros((shape[0], a[-1].shape[1]))
+            L.pydyn_contract_first(len(last), p(pos), p(last), p(self.src), p(vals), p(a[-1]), t.shape[1], p(t))
+            for (col, pos, m), zz in zip(self.steps, a[-2::-1]):
+                new = np.zeros((m, zz.shape[1] * t.shape[1]))
+                L.pydyn_contract_step(len(col), p(pos), p(col), p(zz), zz.shape[1], p(t), t.shape[1], p(new))
+                t = new
+            out = np.zeros((self.n, t.shape[1]))
+            out[self.rows] = t
+            return out.reshape((self.n,) + tuple(x.shape[1] for x in a))
         t = np.asarray(sparse.csr_matrix((vals[self.src], last, indptr), shape=shape) @ z[-1])
         for (col, pos, m), zz in zip(self.steps, z[-2::-1]):
             # t[l, rest] zz[col(l), a] summed over the l of one group: a sparse matrix whose column l holds the non-zeros of zz[col(l)]

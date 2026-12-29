@@ -122,6 +122,9 @@ def lib():
     L.pydyn_lssi2_vec.argtypes = [_i] * 4 + [_vp] * 12
     L.pydyn_lssi2_np.restype = None
     L.pydyn_lssi2_np.argtypes = [_vp] + [_vp, ctypes.c_int64, ctypes.c_int64] * 3 + [_vp, _vp]
+    L.pydyn_contract_first.restype = L.pydyn_contract_step.restype = None
+    L.pydyn_contract_first.argtypes = [ctypes.c_int64] + [_vp] * 5 + [ctypes.c_int64, _vp]
+    L.pydyn_contract_step.argtypes = [ctypes.c_int64, _vp, _vp, _vp, ctypes.c_int64, _vp, ctypes.c_int64, _vp]
     L.pydyn_pf_move.restype = None
     L.pydyn_pf_move.argtypes = [_vp, _i] + [_vp, ctypes.c_int64, ctypes.c_int64] * 2 + [_vp, _vp, _vp, _i, _vp, _vp]
     L.pydyn_pf_weigh.restype = _i
