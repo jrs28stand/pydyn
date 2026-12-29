@@ -598,6 +598,9 @@ _LIST = [
        "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
     _b("extended-path-mc-initial-column",
        "extended_path_mc.m starts every replication from the first column of the initial conditions, not from its own"),
+    _b("loglinear-varexo-det-levels",
+       "with loglinear and varexo_det, oo_.dr.ghud stays in levels, and the forecast after estimation(loglinear) goes around the "
+       "steady state in levels while the smoothed state is in logs", "pydyn.varexo_det.decision_rules(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

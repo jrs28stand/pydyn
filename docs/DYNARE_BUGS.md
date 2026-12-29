@@ -1626,3 +1626,19 @@ from `initialconditions(:,1)`.
 
 **What pydyn does.** Replication `i` starts from column `i`. `replicate_dynare_bugs=True` starts all from the first. The warning
 fires only when the columns differ. The steady state and the settings of the run are still taken from the first column.
+
+<a id="dynare-bug-loglinear-varexo-det-levels"></a>
+## `loglinear` with `varexo_det` (`loglinear-varexo-det-levels`)
+
+**What Dynare does.** Under `loglinear`, `stoch_simul/stochastic_solvers.m` puts `ghx` and `ghu` in log deviations (the block
+`if options_.loglinear` after line 345). The effects of the deterministic exogenous variables, `ghud` (computed at line 259 ff.),
+stay in levels. This reaches `oo_.dr.ghud`, `forecast` after `stoch_simul`, and `estimation(forecast=)`. After estimation there is a
+second half: `simult_varexo_det.m` takes `oo_.dr.ys`, which `estimation` does not log, while the smoothed state it starts from is in logs.
+
+**Example.** `log(y) = 0.2*log(2) + 0.8*log(y(-1)) + e + 0.1*(z-1)` with `varexo_det z` at 1.1 in periods 1 and 2. In logs `z`
+moves `y` by 0.1 per unit; Dynare's `ghud` says 0.2, which is in levels (times the steady state 2). After estimation, Dynare's
+forecast of `log(y)`, about 0.69, is 0.97 in period 1, then 1.20, 1.36, 1.48, 1.59, 1.67.
+
+**What pydyn does.** `ghud` is divided by the steady state of the logged variables, and the forecast after estimation goes around the
+logged steady state. The results are those of the same model written in logs by hand. `replicate_dynare_bugs=True` gives Dynare's
+numbers. The warning fires only when a logged variable that a deterministic shock moves has a steady state other than 1.
