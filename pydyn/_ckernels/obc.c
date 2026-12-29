@@ -487,6 +487,15 @@ int pydyn_obc_solve(lcp_t *o, int R, const double *Q, const int *jb, double *W, 
     return all;
 }
 
+enum { Row = 101, NoT = 111, Tr = 112 };
+typedef void (*gemm_t)(int, int, int, bint, bint, bint, double, const double *, bint, const double *, bint, double, double *, bint);
+static gemm_t c_gemm;
+static void mul(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc)
+{
+    if (m && n && k) c_gemm(Row, ta ? Tr : NoT, tb ? Tr : NoT, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+    else if (be == 0.0) for (int i = 0; i < m; i++) for (int j = 0; j < n; j++) C[(size_t)i * (size_t)ldc + (size_t)j] = 0.0;
+}
+
 /* ================================================================================================= the particle filter's search */
 enum { KM = 32, PM = 32 };
 /* what belongs to a regime (order 1) or to a point (order 2): whitened Jacobian J (p x k), A = J' J + 1 with its Cholesky factor L, inverse S and half
@@ -495,6 +504,16 @@ typedef struct piece { double *J, *A, *L, *S, *gf, *b[2], *Sb[2], s[2], ld; int 
 /* one evaluation: phi, side, margin c, whitened residual r */
 typedef struct { double phi, c, r[PM]; piece_t *P, own; int fl; } ev_t;
 
+/* the solver's inputs of N particles: q(z) = q0 + G Zu + (row0: add0) + QL z + z' H z / 2 with QL = lin + x' K.  The same for the functions of the path when
+ * the conditions are affine (nd > 0), and then the inputs row by row where they are needed */
+typedef struct {
+    int nu, ns, n0, nd;                                  /* columns of Zu, of x, rows with an addition, functions */
+    const double *Zu, *add0, *x;                         /* N x nu, N x n0, N x ns (order 2) */
+    const double *G, *Gt, *q0, *lin, *K, *KT;            /* nr x nu, nu x nr, nr, k x nr, ns x (k nr), (k nr) x ns */
+    const double *Gft, *d0, *linf, *Kf, *Hf;             /* nu x nd, nd, k x nd, ns x (k nd), k x k x nd */
+    const int *row0;
+} inp_t;
+
 typedef struct {
     int p, k, order, nr, nd;                             /* nd: length of the path's functions, 0 if the conditions are not affine */
     const double *H;                                     /* nr x k x k (by k, k, nr): second derivatives of the solver's inputs */
@@ -502,9 +521,10 @@ typedef struct {
     const double *V0o;                                   /* p x ns */
     const double *Li, *y;                                /* p x p, p (all by rows) */
     const int *jb;
-    /* one particle (order 1: QL, OL, DL are the same for all) */
+    /* one particle (order 1: QL, OL, DL are the same for all).  With nd > 0 qc and QL are filled by want() */
     const double *qc, *QL, *oc, *OL;                     /* nr; k x nr; p; p x k */
-    double *dc, *DL, *Hf;                                /* the functions of the path: nd; k x nd; k x k x nd */
+    const double *dc, *DL, *Hf;                          /* the functions of the path: nd; k x nd; k x k x nd */
+    const inp_t *in; int i; double *block, *qw, *Qw; uint64_t *have;      /* the particles' inputs, i: this one; work */
     double *q, *w, *d;                                   /* work: nr, ns, nd */
     /* the solution at the last point */
     const fac_t *f; double x[64 * WORDS]; int fast;      /* the set and its wedges; fast: found by regime_fast */
@@ -641,10 +661,26 @@ static double slope(const srch_t *s, const double *z, int n, const double *L, co
     return t;
 }
 
+static void want(const srch_t *s, int row)
+{
+    const inp_t *a = s->in;
+    const int k = s->k;
+    if (!s->nd || s->have[row >> 6] >> (row & 63) & 1) return;
+    s->have[row >> 6] |= 1ull << (row & 63);
+    double t = a->q0[row] + dotp(a->nu, a->G + (size_t)row * (size_t)a->nu, a->Zu + (size_t)s->i * (size_t)a->nu);
+    for (int c = 0; c < a->n0; c++) if (a->row0[c] == row) t += a->add0[s->i * a->n0 + c];
+    s->qw[row] = t;
+    if (s->order == 2) for (int j = 0; j < k; j++) {
+        const size_t r = (size_t)j * (size_t)s->nr + (size_t)row;
+        s->Qw[r] = a->lin[r] + dotp(a->ns, a->KT + r * (size_t)a->ns, a->x + (size_t)s->i * (size_t)a->ns);
+    }
+}
+
 static double input_row(const void *s_, const double *z, int row)
 {
     const srch_t *s = (const srch_t *)s_;
     const int k = s->k;
+    want(s, row);
     double t = s->qc[row];
     for (int j = 0; j < k; j++) {
         double a = 0.0;
@@ -680,6 +716,7 @@ static int solve_at(lcp_t *o, srch_t *s, const double *z)
         s->fast = ok != -2;
     }
     if (ok == -2) {
+        for (int r = 0; s->nd && r < s->nr; r++) want(s, r);
         quadratic(s, z, s->nr, s->qc, s->QL, s->H, s->q);
         ok = o->regime ? regime_solve_(o, s->jb, s->q, NULL, 60, s->w, &s->f) : lcp_solve(o, s->q, 60, s->w, &s->f);
         if (s->f) for (int i = 0; i < s->f->n; i++) s->x[i] = s->w[s->f->ix[i]];
@@ -828,44 +865,52 @@ static double log_ndtr(double x)
 
 static int finite_k(int k, const double *x) { int ok = 1; for (int i = 0; i < k; i++) ok &= isfinite(x[i]) != 0; return ok; }
 
-/* functions of the path from condition variables given period by period (n columns of nr rows, stride `step`), without their constants */
-static void functions_of(const lcp_t *o, const double *q, double *d)
-{
-    for (int f = 0; f < o->nf; f++) for (int t = 0; t < o->N; t++) {
-        double a = 0.0;
-        for (int v = 0; v < o->k; v++) a += o->cf[f * o->k + v] * q[o->ns + t * o->k + v];
-        d[f * o->N + t] = a;
-    }
-}
-
 static uint64_t mix(uint64_t h, size_t n, const double *x)
 {
     for (size_t i = 0; i < n; i++) { uint64_t u; memcpy(&u, x + i, 8); h = (h ^ u) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
     return h;
 }
 
-/* what is the same for all particles; the work arrays */
-static void search_begin(lcp_t *o, srch_t *s)
+enum { BLOCK = 32 };
+/* the work arrays and what is the same for all particles */
+static void search_begin(lcp_t *o, srch_t *s, const inp_t *in)
 {
-    const int k = s->k, nr = s->nr, nd = s->nd = o->regime ? o->nf * o->N : 0;
-    s->q = (double *)xmalloc(sizeof(double) * ((size_t)(nr + o->ns + 2 * nd) + (size_t)(k + (s->order == 2 ? k * k : 0)) * (size_t)nd + 1));
-    s->w = s->q + nr; s->d = s->w + o->ns; s->dc = s->d + nd; s->DL = s->dc + nd; s->Hf = s->DL + (size_t)k * (size_t)nd;
-    if (!nd) return;
-    if (s->order == 1) for (int j = 0; j < k; j++) functions_of(o, s->QL + (size_t)j * (size_t)nr, s->DL + (size_t)j * (size_t)nd);
-    else for (int j = 0; j < k * k; j++) functions_of(o, s->H + (size_t)j * (size_t)nr, s->Hf + (size_t)j * (size_t)nd);
+    const int k = s->k, nr = s->nr, nd = s->nd = in->nd, m = nd ? nd : nr;
+    const size_t two = s->order == 2, kr = (size_t)k * (size_t)nr;
+    s->in = in;
+    s->q = (double *)xmalloc(sizeof(double) * ((size_t)(2 * nr + o->ns + nd + nr / 64 + 1) + two * kr + (size_t)BLOCK * (size_t)m * (1 + two * (size_t)k)));
+    s->w = s->q + nr; s->d = s->w + o->ns; s->qw = s->d + nd; s->have = (uint64_t *)(s->qw + nr); s->Qw = s->qw + nr + nr / 64 + 1; s->block = s->Qw + two * kr;
+    s->QL = in->lin; s->DL = in->linf; s->Hf = in->Hf;
+    if (nd) { s->qc = s->qw; if (two) s->QL = s->Qw; }
 }
-static void search_particle(lcp_t *o, srch_t *s)
+/* particle i of N */
+static void search_particle(srch_t *s, int i, int N)
 {
-    if (!s->nd) return;
-    functions_of(o, s->qc, s->dc);
-    for (int f = 0; f < o->nf; f++) for (int t = 0; t < o->N; t++) s->dc[f * o->N + t] += o->f0[f];
-    if (s->order == 2) for (int j = 0; j < s->k; j++) functions_of(o, s->QL + (size_t)j * (size_t)s->nr, s->DL + (size_t)j * (size_t)s->nd);
+    const inp_t *a = s->in;
+    const int j = i % BLOCK, m = s->nd ? s->nd : s->nr, k = s->k, two = s->order == 2;
+    double *q = s->block, *Q = q + BLOCK * m;
+    s->i = i;
+    if (!j) {
+        const int B = N - i < BLOCK ? N - i : BLOCK;
+        const double *c = s->nd ? a->d0 : a->q0, *l = s->nd ? a->linf : a->lin;
+        mul(0, 0, B, m, a->nu, 1.0, a->Zu + (size_t)i * (size_t)a->nu, a->nu, s->nd ? a->Gft : a->Gt, m, 0.0, q, m);
+        for (int b = 0; b < B; b++) {
+            double *x = q + b * m;
+            for (int r = 0; r < m; r++) x[r] += c[r];
+            if (!s->nd) for (int r = 0; r < a->n0; r++) x[a->row0[r]] += a->add0[(i + b) * a->n0 + r];
+        }
+        if (two) {
+            mul(0, 0, B, k * m, a->ns, 1.0, a->x + (size_t)i * (size_t)a->ns, a->ns, s->nd ? a->Kf : a->K, k * m, 0.0, Q, k * m);
+            for (int b = 0; b < B; b++) { double *x = Q + b * k * m; for (int r = 0; r < k * m; r++) x[r] += l[r]; }
+        }
+    }
+    if (s->nd) { memset(s->have, 0, sizeof(uint64_t) * (size_t)(s->nr / 64 + 1)); s->dc = q + j * m; if (two) s->DL = Q + j * k * m; }
+    else { s->qc = q + j * m; if (two) s->QL = Q + j * k * m; }
 }
 
 /* obc_pf._sides: for N particles and the two sides the log evidence (N x 2, -inf where nothing was found), mean (N x 2 x k), covariance
- * (N x 2 x k x k).  Per particle: qc (nr), oc (p), and at order 2 QL (k x nr), OL (p x k), which at order 1 are given once.  cst: the constant of
- * the density.  Returns the solves. */
-int64_t pydyn_obc_sides(lcp_t *o, int N, int p, int k, int order, int iterations, const double *qc, const double *QL, const double *H, const double *oc,
+ * (N x 2 x k x k).  Per particle: oc (p), and at order 2 OL (p x k), which at order 1 is given once.  cst: the constant of the density.  Returns the solves. */
+int64_t pydyn_obc_sides(lcp_t *o, int N, int p, int k, int order, int iterations, const inp_t *in, const double *H, const double *oc,
                         const double *OL, const double *OQ, const double *V0o, const double *Li, const double *y, const int *jb, double cst,
                         double *logZ, double *mean, double *cov)
 {
@@ -874,18 +919,18 @@ int64_t pydyn_obc_sides(lcp_t *o, int N, int p, int k, int order, int iterations
     const size_t each = order == 2;
     srch_t s;
     memset(&s, 0, sizeof s);
-    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.Li = Li; s.y = y; s.jb = jb; s.QL = QL; s.OL = OL;
-    search_begin(o, &s);
+    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.Li = Li; s.y = y; s.jb = jb; s.OL = OL;
+    search_begin(o, &s, in);
     if (order == 1) {                                    /* the pieces kept with the factors: for these observables only */
-        uint64_t h = mix(mix(mix(mix((uint64_t)(p * 64 + k), (size_t)(p * p), Li), (size_t)(p * o->ns), V0o), (size_t)(p * k), OL), (size_t)k * (size_t)nr, QL);
+        uint64_t h = mix(mix(mix(mix((uint64_t)(p * 64 + k), (size_t)(p * p), Li), (size_t)(p * o->ns), V0o), (size_t)(p * k), OL), (size_t)k * (size_t)nr, in->lin);
         if (h != o->tag) { forget_pieces(o); o->tag = h; }
     }
     ev_t *ev = (ev_t *)xmalloc(sizeof(ev_t) * 4);
     double *mem[4];
     for (int i = 0; i < 4; i++) { mem[i] = (double *)piece_new(p, k, o->nf, 0); piece_set(&ev[i].own, mem[i], p, k); }
     for (int i = 0; i < N; i++) {
-        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + each * (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
-        search_particle(o, &s);
+        s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
+        search_particle(&s, i, N);
         if (o->n > 10000 || o->bytes > 128000000u) clear(o);
         o->hold = 1;                                     /* (the evaluations below point into the table of factors) */
         double z0[KM] = {0.0}, zt[KM], zc[KM], g[KM], d[KM], h[PM], R[PM * KM];
@@ -1017,20 +1062,19 @@ void pydyn_obc_draw(int N, int k, const int64_t *anc, const int64_t *comp, const
 }
 
 /* The observables (p x N, by rows) of N members at the shocks z (k x N, by rows): enkf._guided's obs.  ok: 0 where the solver found nothing */
-void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const double *qc, const double *QL, const double *H, const double *oc, const double *OL,
+void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const inp_t *in, const double *H, const double *oc, const double *OL,
                        const double *OQ, const double *V0o, const int *jb, const double *z, double *out, uint8_t *ok)
 {
-    const int nr = o->nr;
     const size_t each = order == 2;
     srch_t s;
     memset(&s, 0, sizeof s);
-    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.jb = jb; s.QL = QL; s.OL = OL;
-    search_begin(o, &s);
+    s.p = p; s.k = k; s.order = order; s.nr = o->nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.jb = jb; s.OL = OL;
+    search_begin(o, &s, in);
     for (int i = 0; i < N; i++) {
         double x[KM], h[PM];
         for (int j = 0; j < k; j++) x[j] = z[j * N + i];
-        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + each * (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
-        search_particle(o, &s);
+        s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
+        search_particle(&s, i, N);
         ok[i] = (uint8_t)solve_at(o, &s, x);
         smooth(&s, x, h, NULL);
         add_wedges(o, &s, h);
@@ -1203,20 +1247,11 @@ int pydyn_obc_first_order(lcp_t *l, int n, int m, int nx, const int *st, const d
  * enkf.enkf_filter for an EngineTransition of order 1 or 2 without cubature, square-root update, Gaussian density.  Carried: the state variables s of
  * the total (ns x N, by rows), at order 2 also those of the first-order component x1; the rows of the result (all blocks of all variables) only
  * when asked for.  Every matrix by rows. */
-enum { Row = 101, NoT = 111, Tr = 112 };
-typedef void (*gemm_t)(int, int, int, bint, bint, bint, double, const double *, bint, const double *, bint, double, double *, bint);
 typedef void (*syevd_t)(const char *, const char *, bint *, double *, bint *, double *, double *, bint *, bint *, bint *, bint *);
 typedef void (*gesdd_t)(const char *, bint *, bint *, double *, bint *, double *, double *, bint *, double *, bint *, double *, bint *, bint *, bint *);
-static gemm_t c_gemm;
 static syevd_t f_syevd;
 static gesdd_t f_gesdd;
 void pydyn_enkf_set(void *gemm, void *syevd, void *gesdd) { c_gemm = (gemm_t)gemm; f_syevd = (syevd_t)syevd; f_gesdd = (gesdd_t)gesdd; }
-
-static void mul(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc)
-{
-    if (m && n && k) c_gemm(Row, ta ? Tr : NoT, tb ? Tr : NoT, m, n, k, al, A, lda, B, ldb, be, C, ldc);
-    else if (be == 0.0) for (int i = 0; i < m; i++) for (int j = 0; j < n; j++) C[(size_t)i * (size_t)ldc + (size_t)j] = 0.0;
-}
 
 /* eigenvalues w (ascending) and vectors of the symmetric A (n x n), vectors in the ROWS of A */
 static int eigh(int n, double *A, double *w)

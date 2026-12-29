@@ -12,7 +12,6 @@ import ctypes
 
 import numpy as np
 
-from . import _ckernel as _ck
 from . import obc_kernel as _ok
 
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
@@ -33,13 +32,6 @@ _ready = [False]
 def library():
     L = _ok.library()
     if L is not None and not _ready[0]:
-        B = _ck._numpy_blas()
-        names = ("scipy_cblas_dgemm64_", "scipy_dsyevd_64_", "scipy_dgesdd_64_")
-        if not all(hasattr(B, s) for s in names):
-            return None
-        L.pydyn_enkf_set.restype = None
-        L.pydyn_enkf_set.argtypes = [_vp] * 3
-        L.pydyn_enkf_set(*[ctypes.cast(getattr(B, s), _vp) for s in names])
         for f in (L.pydyn_enkf_run, L.pydyn_enkf_step):
             f.restype, f.argtypes = _i, [_vp, _vp]
         L.pydyn_enkf_burnin.restype = None
@@ -238,7 +230,7 @@ def step(trans, X, U):
     rules = _rules(trans, ())
     if not rules.ok:
         return None
-    n, dim, nws, nc, nx, ns = trans.n, trans.dim, h.nws, h.n_c, trans.n_exo, len(h.ist)
+    n, dim, nws, nc, ns = trans.n, trans.dim, h.nws, h.n_c, len(h.ist)
     X = np.array(X, float, order="C")
     c = _Filter(N=N, T=1, p=0, orth=0, dim=dim, **rules.dims)
     d = dict(rules.maps, **rules.full, s=X[dim - n:][rules.sv], x1=X[h.ist], U=_dbl(U), Uz=np.zeros((ns, N)), share=np.zeros((1, nc)), open=np.zeros(N, np.int32),
@@ -268,7 +260,6 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     """The filter: a dict of ``lik`` (T,), ``share`` (T, n_c), ``stats`` (T, 2), ``failed`` [(period, members)], ``last_error`` and, with
     ``everything``, ``predicted``, ``filtered`` (T, dim), with ``store`` also the smoother's arrays; None: the Python code has to run."""
     from .enkf import EnKFError
-    from .obc import OBCError
     h = trans.h
     L = library()
     N, (p, T) = draws.N, Y.shape

@@ -28,6 +28,14 @@ def library():
             L.pydyn_obc_set.restype = None
             L.pydyn_obc_set.argtypes = [_vp]
             L.pydyn_obc_set(ctypes.cast(_ck._numpy_blas().scipy_dgesv_64_, _vp))
+            B = _ck._numpy_blas()
+            names = ("scipy_cblas_dgemm64_", "scipy_dsyevd_64_", "scipy_dgesdd_64_")
+            if not all(hasattr(B, k) for k in names):
+                _ready[0] = False
+                return None
+            L.pydyn_enkf_set.restype = None
+            L.pydyn_enkf_set.argtypes = [_vp] * 3
+            L.pydyn_enkf_set(*[ctypes.cast(getattr(B, k), _vp) for k in names])
             L.pydyn_obc_new.restype = _vp
             L.pydyn_obc_new.argtypes = [_i, _i, _vp, _d] + [_i] * 5 + [_vp] * 3 + [_i]
             L.pydyn_obc_free.restype = None
@@ -37,13 +45,13 @@ def library():
             L.pydyn_obc_solve.restype = _i
             L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
             L.pydyn_obc_sides.restype = _q
-            L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
+            L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 9 + [_d] + [_vp] * 3
             L.pydyn_obc_simulate.restype = _i
             L.pydyn_obc_simulate.argtypes = [_vp, _vp, _i, _i] + [_vp] * 11
             L.pydyn_obc_first_order.restype = _i
             L.pydyn_obc_first_order.argtypes = [_vp] + [_i] * 3 + [_vp] * 6 + [_i, _i] + [_vp] * 5
             L.pydyn_obc_observe.restype = None
-            L.pydyn_obc_observe.argtypes = [_vp] + [_i] * 4 + [_vp] * 11
+            L.pydyn_obc_observe.argtypes = [_vp] + [_i] * 4 + [_vp] * 10
             L.pydyn_obc_draw.restype = None
             L.pydyn_obc_draw.argtypes = [_i, _i] + [_vp] * 5 + [_d] * 3 + [_vp] * 5
         _ready[0] = L or False
@@ -189,6 +197,10 @@ def _inputs(h):
     return h._Gall[rows], const, np.arange(nb) * T, h._aCb, h._aJb
 
 
+class _Inputs(ctypes.Structure):
+    _fields_ = [(k, _i) for k in ("nu", "ns", "n0", "nd")] + [(k, _vp) for k in ("Zu", "add0", "x", "G", "Gt", "q0", "lin", "K", "KT", "Gft", "d0", "linf", "Kf", "Hf", "row0")]
+
+
 class Search:
     """The inputs of the solver and the observables of ``obc_pf._Local`` as quadratic functions of the standardised shocks z of every
     particle: ``q(z) = qc + QL z + z' H z / 2`` with ``qc`` and ``QL`` affine in the particle's state and ``H`` the same for all."""
@@ -210,7 +222,7 @@ class Search:
         nr = self.nr = G.shape[0]
         Gv, Gx = G[:, :n], G[:, n:G.shape[1] - n]
         self.used = np.flatnonzero((G != 0).any(axis=0))             # columns that are not exactly zero
-        self.Gt = np.ascontiguousarray(G[:, self.used].T)
+        G = np.ascontiguousarray(G[:, self.used])
         self.const, self.row0, self.aC = const, np.asarray(row0, int), aC
         lin = (Gv @ loc.gB).T                                        # (k, nr)
         lin[:, self.row0] += (aJ @ loc.B).T
@@ -232,25 +244,37 @@ class Search:
         self.H, self.OQ = np.ascontiguousarray(H), OQ
         self.OL0 = np.ascontiguousarray(loc.pick(loc.gB))
         self.V0o = np.ascontiguousarray(loc.V0o)
+        # the inputs, and those of the functions of the path (affine conditions), as pydyn's inp_t
+        one = np.zeros((1, 1))
+        fun, nd = self.solver.functions, 0
+        Gft = d0 = linf = Kf = Hf = one
+        K = one if self.K is None else self.K
+        if fun is not None:
+            N, kv, nd = h.N, len(h.rb._cv), len(fun[1]) * h.N
+
+            def path(A):                                             # (..., nr) -> (..., nd)
+                return np.einsum("fv,...tv->...ft", fun[0], A[..., h.nws:].reshape(A.shape[:-1] + (N, kv))).reshape(A.shape[:-1] + (nd,))
+            Gft, d0, linf, Hf = path(G.T), path(const) + np.repeat(fun[1], N), path(lin), path(H)
+            if self.two:
+                Kf = path(K.reshape(ns, k, nr)).reshape(ns, k * nd)
+        self.arrays = [np.ascontiguousarray(x, float) for x in (G, G.T, const, lin, K, K.T, Gft, d0, linf, Kf, Hf)] + [np.ascontiguousarray(row0, np.int32)]
+        self.inp = _Inputs(self.used.size, ns, len(self.arrays[-1]), nd, None, None, None, *[x.ctypes.data for x in self.arrays])
 
     def _particles(self):
-        """(qc, QL, oc, OL) of the particles given to ``_Local.prepare``; QL and OL without a dimension for the particles at order 1."""
+        """The inputs of the particles given to ``_Local.prepare`` (in ``self.inp``), and their (oc, OL); OL without a dimension for the particles
+        at order 1."""
         loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.V0o.shape[0]
-        x1p, x1c, N = loc.x1, loc.y1c[h.ist], loc.vc.shape[1]
+        x1c, N = loc.y1c[h.ist], loc.vc.shape[1]
         Z = np.vstack([loc.vc] + ([x1c[h._iu] * x1c[h._ju]] if self.two else []) + [loc.o_pre])
-        qc = Z[self.used].T @ self.Gt
-        qc += self.const
-        qc[:, self.row0] += (self.aC @ loc.prev).T
+        x = np.ascontiguousarray(loc.x1.T)
+        self.given = np.ascontiguousarray(Z[self.used].T), np.ascontiguousarray((self.aC @ loc.prev).T), x
+        self.inp.Zu, self.inp.add0, self.inp.x = (a.ctypes.data for a in self.given)
+        OL = self.OL0
         if self.two:
-            QL, OL = np.empty((N, k * self.nr)), np.empty((N, p * k))
-            x = np.ascontiguousarray(x1p.T)
-            np.dot(x, self.K, out=QL)
-            QL += self.lin.ravel()
+            OL = np.empty((N, p * k))
             np.dot(x, self.OK, out=OL)
             OL += self.OL0.ravel()
-        else:                                                        # the same for all particles
-            QL, OL = np.ascontiguousarray(self.lin), self.OL0
-        return qc, QL, np.ascontiguousarray((loc.pick(loc.vc) + (loc.o_pre[loc.obs] if loc.C is None else loc.offset(np.arange(N)))).T), OL
+        return np.ascontiguousarray((loc.pick(loc.vc) + (loc.o_pre[loc.obs] if loc.C is None else loc.offset(np.arange(N)))).T), OL
 
     def observe(self, z):
         """The observables (p, N) at the shocks ``z`` (k, N), and where the solver found a solution without its complete search."""
@@ -258,24 +282,24 @@ class Search:
         k, N = z.shape
         if loc.inputs is None:
             loc.inputs = self._particles()
-        qc, QL, oc, OL = loc.inputs
+        oc, OL = loc.inputs
         p = loc.V0o.shape[0]
         z, out, ok = np.ascontiguousarray(z, float), np.empty((p, N)), np.empty(N, np.uint8)
-        self.L.pydyn_obc_observe(s.h, N, p, k, loc.h.order, *[x.ctypes.data for x in (qc, QL, self.H, oc, OL, self.OQ, self.V0o)],
+        self.L.pydyn_obc_observe(s.h, N, p, k, loc.h.order, ctypes.byref(self.inp), *[x.ctypes.data for x in (self.H, oc, OL, self.OQ, self.V0o)],
                                  None if s.jb is None else s.jb.ctypes.data, z.ctypes.data, out.ctypes.data, ok.ctypes.data)
         return out, ok != 0
 
     def __call__(self, y, Li, iterations):
         """``obc_pf._sides`` for the particles given to ``_Local.prepare``."""
         loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.V0o.shape[0]
-        qc, QL, oc, OL = self._particles()
-        N = qc.shape[0]
+        oc, OL = self._particles()
+        N = oc.shape[0]
         logZ = np.full((N, 2), -np.inf)
         mean, cov = np.zeros((N, 2, k)), np.tile(np.eye(k), (N, 2, 1, 1))
         const = np.log(np.diag(Li)).sum() - 0.5 * p * np.log(2 * np.pi)
         Li, y = np.ascontiguousarray(Li, float), np.ascontiguousarray(y, float)
         s = self.solver
-        a = [x.ctypes.data for x in (qc, QL, self.H, oc, OL, self.OQ, self.V0o, Li, y)]
+        a = [ctypes.addressof(self.inp)] + [x.ctypes.data for x in (self.H, oc, OL, self.OQ, self.V0o, Li, y)]
         loc.nsolve += self.L.pydyn_obc_sides(s.h, N, p, k, h.order, int(iterations), *a, None if s.jb is None else s.jb.ctypes.data, float(const),
                                              logZ.ctypes.data, mean.ctypes.data, cov.ctypes.data)
         return logZ, mean, cov
