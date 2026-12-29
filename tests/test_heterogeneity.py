@@ -167,6 +167,9 @@ def test_each_shock_alone(tmp_path, relative):
     for e, sd in (("Z", 0.01), ("D", 0.002)):
         np.testing.assert_allclose(np.ravel(r.oo_["irfs"][f"Y_{e}"]), (100 if relative else sd) * G(r, "Y", e)[:20, 0],
                                    rtol=1e-12)
+    want = np.ravel(r.oo_["irfs"]["Y_D"]).copy()
+    r.heterogeneity_simulate(irf_shock_alone=True, irf=20, relative_irf=relative)        # the same from Python
+    np.testing.assert_allclose(np.ravel(r.oo_["irfs"]["Y_D"]), want, rtol=1e-12)
 
 
 def test_news_with_a_lead(tmp_path):
