@@ -291,17 +291,19 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...),
     and with ``system="only"`` nothing else."""
     only = system == "only"
-    if derivs is not None and order > 1 and not only and not replicate_dynare_bugs and _rl.regroup():
-        if order == 3:                      # the mistakes that a run of Dynare would reach here are named (none of them is repeated)
+    if order > 1 and (derivs is not None or not system) and not only and not replicate_dynare_bugs and _rl.regroup():
+        bugs = []
+        if order == 3 and derivs is not None:                      # the mistakes that a run of Dynare would reach here are named
             if derivs["n_shock_params"] > 0:
-                dynare_bug("ident-fourth-moments-last-shock", False)
+                bugs.append(dynare_bug("ident-fourth-moments-last-shock", False))
             if nlags:
-                dynare_bug("ident-autocovariance-derivative-lag", False)
-        from .pruned_moments import derivatives
-        out = derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
-        if system:
-            out.update(pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=derivs, system="only"))
-        return out
+                bugs.append(dynare_bug("ident-autocovariance-derivative-lag", False))
+        if not any(bugs):
+            from .pruned_moments import derivatives
+            out = derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
+            if system:
+                out.update(pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=derivs, system="only"))
+            return out
     octave_derivs = derivs is not None and order <= 2 and _rl.exact()
     npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
 

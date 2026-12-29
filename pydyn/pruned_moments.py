@@ -661,18 +661,20 @@ class _RowRules:
         self.nspred, self.nexo, self.inv_order_var = len(states), dr["ghu"].shape[1], np.arange(len(dr["ghx"]))
 
 
-def derivatives(dr, Sigma, states, obs, order, nlags, o, derivs, replicate=False):
+def derivatives(dr, Sigma, states, obs, order, nlags, o, derivs=None, replicate=False):
     """``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and their parameter derivatives ``dE_y``, ``dVar_y``, ``dVar_yi`` (parameters on the last axis), as
     :func:`pydyn.pruned_octave.pruned_system` returns them, at orders 2 and 3.  Everything in :class:`Order2` and :class:`Order3` is a polynomial or the limit
     of one, so that a parameter's direction put on the imaginary axis comes out as the derivative, without a rounding error of differences.
-    ``states``, ``obs``: rows of the decision rules."""
+    ``states``, ``obs``: rows of the decision rules.  Without ``derivs`` the values alone."""
     names = ["ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2"] + (["ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss"] if order == 3 else [])
     n = len(dr["ghx"])
     val = {k: np.asarray(dr[k], float).reshape(n, -1) for k in names}
-    npar = derivs["dghx"].shape[-1]
-    der = {k: np.asarray(derivs["d" + k], float).reshape(n, -1, npar) for k in names}
-    Sigma, dSigma = np.asarray(Sigma, float), np.asarray(derivs["dSigma_e"], float)
-    ys, dys = np.asarray(dr["ys"], float)[np.asarray(dr["order_var"], int)][obs], np.asarray(derivs["dYss"], float)[obs]
+    Sigma, ys = np.asarray(Sigma, float), np.asarray(dr["ys"], float)[np.asarray(dr["order_var"], int)][obs]
+    npar = 0
+    if derivs is not None:
+        npar = derivs["dghx"].shape[-1]
+        der = {k: np.asarray(derivs["d" + k], float).reshape(n, -1, npar) for k in names}
+        dSigma, dys = np.asarray(derivs["dSigma_e"], float), np.asarray(derivs["dYss"], float)[obs]
     _refuse_unit_roots(val["ghx"][states], o)
 
     def run(rules, S):
@@ -699,6 +701,8 @@ def derivatives(dr, Sigma, states, obs, order, nlags, o, derivs, replicate=False
     # a parameter at which a term that Dynare leaves out is zero and its derivative is not counts as well
     if omitted and not use_complete(omitted + [d[:, :, j] for d in dleft for j in range(npar)], V, replicate):
         Vi, dVi = [a - b for a, b in zip(Vi, omitted)], [a - b for a, b in zip(dVi, dleft)]
+    if derivs is None:
+        return {"E_y": ys + E, "Var_y": V, "Var_yi": Vi}
     return {"E_y": ys + E, "Var_y": V, "Var_yi": Vi, "dE_y": dE, "dVar_y": dV, "dVar_yi": dVi}
 
 

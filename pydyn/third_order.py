@@ -303,10 +303,10 @@ def solve(model, derivatives, ys, Sigma, qz_criterium, pruning):
                    pruning_g_2=np.asfortranarray(flat(U2) / 2))
     if len(derivatives) == 3:
         T3 = _full([rules[k] for k in ("ghxxx", "ghxxu", "ghxuu", "ghuuu")], n, ns, nu)
-        res["g_3"] = np.asfortranarray(flat(T3)[:, _folded(N, 3)[0]] / 6)
+        res["g_3"] = np.asfortranarray(1 / 6 * flat(T3)[:, _folded(N, 3)[0]])         # 1/6*ghxxx, as the library's: a .mod file can test it
         if pruning:
             U3 = np.zeros((n, N + 1, N + 1, N + 1))
             U3[:, :N, :N, :N] = T3
             U3[:, :N, N, N] = U3[:, N, :N, N] = U3[:, N, N, :N] = sig
-            res["pruning_g_3"] = np.asfortranarray(flat(U3) / 6)
+            res["pruning_g_3"] = np.asfortranarray(1 / 6 * flat(U3))
     return res

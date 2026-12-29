@@ -4,7 +4,7 @@ Dynare 7.2 (`stochastic_solvers.m`) solves order 2 in two ways:
 
 | | Dynare | pydyn |
 |---|---|---|
-| `options_.k_order_solver` true (the option, or order >= 3) | `k_order_pert.m`, C++ k-order library | `pydyn.korder.k_order` (same library, `korder/`) |
+| `options_.k_order_solver` true (the option, or order >= 3) | `k_order_pert.m`, C++ k-order library | `pydyn.korder.k_order` (same library, `korder/`; the default mode solves the same equations in `pydyn/third_order.py`) |
 | default at order 2 | `dyn_first_order_solver.m` (QZ, or cycle/logarithmic reduction), then `dyn_second_order_solver.m` (mex: `gensylv`, `A_times_B_kronecker_C`, `sparse_hessian_times_B_kronecker_C`); stores `oo_.dr.fuu` | `pydyn.second_order.second_order` (new) |
 
 pydyn used the library for every order >= 2. It now offers both, chosen by `pydyn.dynare(..., order2_solver='dynare' | 'korder')`

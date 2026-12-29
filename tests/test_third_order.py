@@ -71,6 +71,17 @@ def test_symmetric(model):
     np.testing.assert_array_equal(X, X.transpose(0, 2, 1, 3))
 
 
+def test_tensors_are_exact_multiples(model):
+    """What burnside_3_order_PertParamsDerivs.mod asks for with isequal."""
+    r = korder.k_order(model, order=3)
+    ns, nu = r["ghx"].shape[1], r["ghu"].shape[1]
+    np.testing.assert_array_equal(r["g_0"], 1 / 2 * r["ghs2"])
+    np.testing.assert_array_equal(r["g_1"], np.hstack([r["ghx"], r["ghu"]]) + 3 / 6 * np.hstack([r["ghxss"], r["ghuss"]]))
+    at = [i for i, c in enumerate(itertools.combinations_with_replacement(range(ns + nu), 3)) if max(c) < ns]
+    full = [np.ravel_multi_index(c, (ns,) * 3) for c in itertools.combinations_with_replacement(range(ns), 3)]
+    np.testing.assert_array_equal(r["g_3"][:, at], 1 / 6 * r["ghxxx"][:, full])
+
+
 def test_errors_are_the_library_s(model):
     p = np.array(model.params)
     p[model.param_names.index("rho")] = 1.2                              # an explosive exogenous process

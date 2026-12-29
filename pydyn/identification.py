@@ -615,6 +615,8 @@ def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, or
     r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
                       system=system)
     out = {**r, "indx": indx, "indy": indy}
+    if system == "only":
+        return out
     out["Var_yi"] = np.stack(r["Var_yi"], axis=2) if nlags else np.zeros((*r["Var_y"].shape, 0))
     sd = np.sqrt(np.diag(r["Var_y"]))
     sy = np.outer(sd, sd)
@@ -1719,7 +1721,7 @@ class Identification:
             Yss = r["ys"][self.order_var]
             if self.opts["order"] > 1:
                 pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"],
-                                         replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+                                         system=False if flag == 1 else "only", replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
             else:
                 pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
                                         self.nspred)
