@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "ms_gibbs.c", "hank.c"]
+            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "csn_ss.c", "ms_gibbs.c", "hank.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -114,6 +114,8 @@ def lib():
     L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
     L.pydyn_skewed_filter.restype = _i
     L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 6 + [_i] + [_vp] * 7 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
+    L.pydyn_skewed_filter_ss.restype = _i
+    L.pydyn_skewed_filter_ss.argtypes = [_i] * 5 + [_vp] * 7 + [_i] + [_vp] * 7 + [_d, _i, _d, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -1971,6 +1973,19 @@ def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, resc
         nseen = np.ascontiguousarray(seen.sum(axis=0), dtype=np.int32)
         rows = np.asfortranarray(np.argsort(~seen, axis=0, kind="stable"), dtype=np.int32)       # the observed ones first
     seen_at = [None if x is None else _addr(x) for x in (nseen, rows)]
+    if fast and cdf == 0:                              # the same filter in the space of the states (_ckernels/csn_ss.c)
+        W, Ce, nu = F2[3], F2[4], F2[5]
+        off = Ce - np.diag(np.diag(Ce))
+        # a normal shock: its skewness dimensions multiply both distribution functions by the same number
+        k = np.flatnonzero(W.any(axis=1) | off.any(axis=0) | off.any(axis=1))
+        s = np.flatnonzero(F[3].any(axis=0)).astype(np.int32)
+        if len(s):
+            G2 = [np.asfortranarray(x) for x in (F[3][:, s], W[k], Ce[np.ix_(k, k)], nu[k])]
+            st = L.pydyn_skewed_filter_ss(pp, smpl, n, len(s), len(k), _addr(F[0]), _addr(F[1]), _addr(F[2]), _addr(G2[0]), _addr(s), _addr(z), _addr(F2[0]),
+                                          int(predicted), *seen_at, _addr(F2[1]), _addr(F2[2]), *map(_addr, G2[1:]), kalman_tol,
+                                          int(bool(rescale)), prune_tol, _addr(lik), ctypes.addressof(top))
+            if st < 2:
+                return lik if st == 0 else False
     q = max(_gesvd[2], n + 8 * ne)
     lwork = _svd_work(fn, n)
     while True:
