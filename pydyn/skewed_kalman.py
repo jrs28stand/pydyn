@@ -226,6 +226,8 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
             out = False
         if out is not None:
             return (math.inf, None) if out is False else (-1 * float(_sn._seq(out[presample:])), -1 * out)
+    if not transform and mvnlogcdf == _sn.MENDELL and _rl.regroup():
+        return _filter_moments(Y, a, P, T, z, np.zeros((pp, pp)) + H, mu_e, S_e, GS_e, D22, nu_e, presample, kalman_tol, rescale, prune_tol, seen, predicted)
     rng = _stream(rng, mvnlogcdf)
     Zall, Hall = np.zeros((pp, n)), np.zeros((pp, pp)) + H
     Zall[np.arange(pp), z] = 1.0
@@ -284,6 +286,175 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
     return -1 * float(_sn._seq(lik[presample:])), -1 * lik
 
 
+def _filter_moments(Y, a, P, T, z, H, mu_e, S_e, W, Ce, nu_e, presample, kalman_tol, rescale, prune_tol, seen, predicted):
+    """:func:`kalman_filter` of the default mode, what ``_ckernels/csn_ss.c`` calculates with structured matrices: the skewness dimensions as normal
+    variables ``w`` next to the state ``x``, in terms of ``M = cov(w, x)`` (``Gamma*Sigma``) and ``C = var(w)`` (``Delta + Gamma*Sigma*Gamma'``), both
+    given the data.  The pseudo-inverse of the variance of ``x`` that Dynare's formulas take cancels in these; with a singular variance (more variables
+    than shocks and states) it amplifies rounding errors from period to period."""
+    al, n = _sn._NUMPY, len(a)
+    used = np.flatnonzero(W.any(axis=1) | (Ce - np.diag(np.diag(Ce))).any(axis=1))      # a normal shock has the same factor in both functions
+    W, Ce, nu_e = W[used], Ce[np.ix_(used, used)], nu_e[used]
+    m, S, M, C, nu = np.asarray(a, float), P, np.zeros((0, n)), np.zeros((0, 0)), np.zeros(0)
+    lik = np.zeros(Y.shape[1])
+    for t in range(Y.shape[1]):
+        if t or not predicted:
+            m, scale = T @ m + mu_e, (T @ S) * T
+            S = T @ S @ T.T + S_e
+            S = 0.5 * (S + S.T)
+            M, C, nu = np.vstack([M @ T.T, W]), _blkdiag(C, Ce), np.concatenate([nu, nu_e])
+            if prune_tol > 0:
+                d = np.diag(S)
+                varies = d > 1e-14 * (np.abs(scale).sum(axis=1) + np.abs(np.diag(S_e)))        # a constant has no correlations
+                with np.errstate(all="ignore"):
+                    top = np.max(np.abs(M[:, varies]) / np.sqrt(d[varies]), axis=1, initial=0.0)
+                k = ~(top < prune_tol * np.sqrt(np.abs(np.diag(C))))
+                M, C, nu = M[k], C[np.ix_(k, k)], nu[k]
+        o = np.arange(len(z)) if seen is None else np.flatnonzero(seen[:, t])
+        if not o.size:
+            continue
+        zo = z[o]
+        e = Y[o, t] - m[zo]
+        Omega = S[np.ix_(zo, zo)] + H[np.ix_(o, o)]
+        inn = _innovation(al, Omega, kalman_tol, rescale)
+        if inn is None:
+            return math.inf, None
+        logdet, iO = inn
+        PZ, MZ = S[:, zo], M[:, zo]
+        G = MZ @ iO
+        Cy = C - G @ MZ.T
+        nuy = nu - G @ e
+        try:
+            top, bottom = (_log_cdf(0.5 * (c + c.T), np.zeros(len(v)), v, _sn.MENDELL, None) for c, v in ((Cy, nuy), (C, nu)))
+        except _sn.CSNError:
+            return math.inf, None
+        lik[t] = top - bottom - 0.5 * o.size * LOG2PI - 0.5 * logdet - 0.5 * float(e @ iO @ e)
+        m, M, C, nu = m + PZ @ (iO @ e), M - G @ PZ.T, 0.5 * (Cy + Cy.T), nuy
+        S = S - PZ @ iO @ PZ.T
+        S = 0.5 * (S + S.T)
+    return -1 * float(_sn._seq(lik[presample:])), -1 * lik
+
+
+def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, Q, note):
+    """:func:`kalman_smoother` of the default mode in terms of the moments of :func:`_filter_moments`.
+
+    The skewness dimensions ``w`` of all periods have one mean and one covariance matrix given all the data, and a smoothed expectation is that of the normal
+    smoother plus ``cov(x(t), w) * psi``, where ``psi`` (the gradient of the distribution function over its value) depends only on which dimensions
+    ``csn_prune_distribution`` keeps for period ``t``.  Few sets occur (27 for the 400 expectations of 200 periods of the Smets-Wouters model), so
+    ``psi`` is calculated once for each.  ``r``, ``N``, ``L``: de Jong's backward recursion."""
+    al = _sn._NUMPY
+    pp, smpl = Y.shape
+    n, neta = T.shape[0], len(csn.mu)
+    mu_e, S_e, _, nu_e, _ = eta
+    used = np.flatnonzero(W.any(axis=1) | (Ce - np.diag(np.diag(Ce))).any(axis=1))
+    W, Ce, nu_e = W[used], Ce[np.ix_(used, used)], nu_e[used]
+    ne, off = len(used), 0 if Q is None else 1                            # with Q the shocks of period 1 count as normal
+    to_eta = np.linalg.solve(R.T @ R, R.T)
+    m, S = mu0, S0
+    mp, Sp, Ls, news = [], [], [], []
+    for t in range(smpl):
+        if t == 0 and Q is not None:
+            m = T @ mu0
+        else:
+            m, S = T @ m + mu_e, T @ S @ T.T + S_e
+            S = 0.5 * (S + S.T)
+        mp.append(m)
+        Sp.append(S)
+        if t < 3:                                                         # says so where Dynare inverts singular values that are rounding errors
+            note(S)
+        o = np.arange(pp) if seen is None else np.flatnonzero(seen[:, t])
+        zo = z[o]
+        if o.size:
+            e, iO = Y[o, t] - m[zo], _inv(al, S[np.ix_(zo, zo)] + H[np.ix_(o, o)])
+            K = S[:, zo] @ iO
+            L = T.copy()
+            L[:, zo] -= T @ K
+            news.append((zo, iO @ e, iO))
+            m, S = m + K @ e, S - K @ S[zo]
+            S = 0.5 * (S + S.T)
+        else:
+            L = T
+            news.append((zo, np.zeros(0), np.zeros((0, 0))))
+        Ls.append(L)
+    r, N = [None] * smpl, [None] * smpl                                   # what the data from period t on say about the state of t
+    rt, Nt = np.zeros(n), np.zeros((n, n))
+    for t in range(smpl - 1, -1, -1):
+        zo, ie, iO = news[t]
+        rt, Nt = Ls[t].T @ rt, Ls[t].T @ Nt @ Ls[t]
+        rt[zo] += ie
+        Nt[np.ix_(zo, zo)] += iO
+        r[t], N[t] = rt, 0.5 * (Nt + Nt.T)
+    q = ne * (smpl - off)
+    at = [slice(ne * (t - off), ne * (t - off + 1)) for t in range(smpl)]
+    nu, C = np.empty(q), np.empty((q, q))
+    WN = [W @ N_ for N_ in N]
+    st = np.flatnonzero(T.any(axis=0))                                    # the states: the columns of T that are not zero
+    Ts = T[:, st]
+    A, old = np.zeros((0, n)), [None] * smpl                              # A = cov(w, x(t) | data before t) for the w up to period t = [old[t] * Ts', W]
+    for t in range(off, smpl):
+        i = at[t]
+        if t > off:
+            zo, _, iO = news[t - 1]
+            old[t] = A[:, st] - (A[:, zo] @ iO) @ Sp[t - 1][np.ix_(zo, st)]
+            A = np.vstack([old[t] @ Ts.T, W])
+        else:
+            A = W
+        nu[i] = nu_e - W @ r[t]
+        C[i, i] = Ce - WN[t] @ W.T
+        C[:i.start, i] = -A[:i.start] @ WN[t].T
+        C[i, :i.start] = C[:i.start, i].T
+    C = 0.5 * (C + C.T)
+    psi = {}
+
+    def weights(keep):
+        key = keep.tobytes()
+        v = psi.get(key)
+        if v is None:
+            v = psi[key] = np.zeros(q)
+            if keep.any():
+                k = np.flatnonzero(keep)
+                v[k] = _sn.gradient_ratio(C[np.ix_(k, k)], nu[k])
+        return v
+
+    def expect(m, var, cov, scale):
+        """``m`` plus the effect of the skewness: ``var`` the variances, ``cov`` the covariances with w (q x variables)."""
+        if prune_tol > 0:
+            varies = ~(var < 1e-10 * scale)
+            with np.errstate(all="ignore"):
+                top = np.fmax.reduce(np.abs(cov[:, varies]) / np.sqrt(np.abs(var[varies])), axis=1, initial=0.0) if varies.any() else np.zeros(q)
+            kept = ~(top < prune_tol * np.sqrt(np.abs(np.diag(C))))
+        else:
+            kept = np.ones(q, bool)
+        return m + weights(kept) @ cov
+    scale_x = np.max([np.diag(s) for s in ([S0] + Sp if Q is None else Sp[1:])], axis=0)
+    scale_e = np.diag(csn.Sigma)
+    alphahat, etahat, alphahat0 = np.empty((n, smpl)), np.empty((neta, smpl)), None
+    ES = to_eta @ S_e
+    B = np.zeros((q, n))                                                  # cov(w, x(t) | data) = -B * var(x(t) | data before t) for the w after period t
+    for t in range(smpl - 1, -1, -1):
+        upto = ne * max(t - off + 1, 0)
+        if t < smpl - 1:
+            B[at[t + 1]] = WN[t + 1]
+            B[upto:] = B[upto:] @ Ls[t]
+        cov, cu = np.empty((q, n)), np.empty((q, neta))
+        cov[upto:], cu[upto:] = -B[upto:] @ Sp[t], -B[upto:] @ ES.T
+        if t >= off:
+            A = W if t == off else np.vstack([old[t] @ Ts.T, W])
+            AN = A @ N[t]
+            cov[:upto], cu[:upto] = A - AN @ Sp[t], -AN @ ES.T
+            cu[at[t]] += W @ to_eta.T
+        ms = mp[t] + Sp[t] @ r[t]
+        SN = Sp[t] @ N[t]
+        alphahat[:, t] = expect(ms, np.diag(Sp[t]) - np.einsum("ij,ij->i", SN, Sp[t]), cov, scale_x)
+        if t or Q is None:
+            var = np.einsum("ij,ij->i", ES, to_eta) - np.einsum("ij,ij->i", ES @ N[t], ES)
+            etahat[:, t] = expect(to_eta @ (mu_e + S_e @ r[t]), var, cu, scale_e)
+    if Q is None:
+        TS = S0 @ T.T
+        B[at[0]] = WN[0]
+        alphahat0 = expect(mu0 + TS @ r[0], np.diag(S0) - np.einsum("ij,ij->i", TS @ N[0], TS), -B @ TS.T, scale_x)
+    return alphahat, etahat, alphahat0, mp[0], Sp[0]
+
+
 def _blkdiag(A, B):
     out = np.zeros((A.shape[0] + B.shape[0], A.shape[1] + B.shape[1]))
     out[:A.shape[0], :A.shape[1]] = A
@@ -335,6 +506,13 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     D22 = D_e + al.mul(GS_e, G_e.T)
     iRR = _inv(al, al.mul(R.T, R))
     A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
+    if not replicate and mvnlogcdf == _sn.MENDELL and _rl.regroup():
+        alphahat, etahat, alphahat0, m1, S1 = _smoother_moments(Y, np.asarray(a, float), np.asarray(P, float), T, R, z, csn, np.zeros((pp, pp)) + H, eta,
+                                                                GS_e, D22, prune_tol, seen, Q, pinv)
+        if Q is not None:
+            r = pinv(S1) @ (alphahat[:, 0] - m1)
+            etahat[:, 0], alphahat0 = Q @ (R.T @ r), np.asarray(a, float) + P @ (T.T @ r)
+        return alphahat, Y - al.mul(Z, alphahat), etahat, alphahat0
     mu0, S0, G0, n0, D0 = np.asarray(a, float), np.asarray(P, float), np.zeros((n, n)), np.zeros(n), np.eye(n)
     m_p, S_p, m_f, S_f, G_f, D_f = [], [], [], [], [], []
     Zall, Hall = Z, np.zeros((pp, pp)) + H
