@@ -16,7 +16,7 @@ from . import reflapack as _rl
 
 _i, _d, _vp, _q = ctypes.c_int, ctypes.c_double, ctypes.c_void_p, ctypes.c_int64
 _ready = [None]
-MAX_WEDGES, MAX_PERIODS, MAX_DIM = 256, 512, 8
+MAX_WEDGES, MAX_PERIODS, MAX_DIM = 256, 512, 32
 
 
 def library():
@@ -234,24 +234,22 @@ class Search:
         self.V0o = np.ascontiguousarray(loc.V0o)
 
     def _particles(self):
-        """(qc, QL, oc, OL) of the particles given to ``_Local.prepare``."""
+        """(qc, QL, oc, OL) of the particles given to ``_Local.prepare``; QL and OL without a dimension for the particles at order 1."""
         loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.V0o.shape[0]
         x1p, x1c, N = loc.x1, loc.y1c[h.ist], loc.vc.shape[1]
         Z = np.vstack([loc.vc] + ([x1c[h._iu] * x1c[h._ju]] if self.two else []) + [loc.o_pre])
         qc = Z[self.used].T @ self.Gt
         qc += self.const
         qc[:, self.row0] += (self.aC @ loc.prev).T
-        QL = np.empty((N, k * self.nr))
-        OL = np.empty((N, p * k))
         if self.two:
+            QL, OL = np.empty((N, k * self.nr)), np.empty((N, p * k))
             x = np.ascontiguousarray(x1p.T)
             np.dot(x, self.K, out=QL)
             QL += self.lin.ravel()
             np.dot(x, self.OK, out=OL)
             OL += self.OL0.ravel()
-        else:
-            QL[:] = self.lin.ravel()
-            OL[:] = self.OL0.ravel()
+        else:                                                        # the same for all particles
+            QL, OL = np.ascontiguousarray(self.lin), self.OL0
         return qc, QL, np.ascontiguousarray((loc.pick(loc.vc) + (loc.o_pre[loc.obs] if loc.C is None else loc.offset(np.arange(N)))).T), OL
 
     def observe(self, z):

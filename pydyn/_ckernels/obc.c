@@ -43,7 +43,8 @@ enum { WORDS = 4, SEEN = 64 };
 typedef struct { uint64_t w[WORDS]; } key_t_;
 
 /* the factor of a guessed set: kind 0 singular, 1 the operator -A^-1 (by columns), 2 A itself (ill-conditioned: solved afresh) */
-typedef struct { key_t_ key; int used, kind, n; int *ix; double *op; } fac_t;
+struct piece;
+typedef struct { key_t_ key; int used, kind, n; int *ix; double *op; struct piece *piece; } fac_t;      /* piece: see the particle filter's search */
 
 /* M: nr x ns by columns (LCP: gap rows, wedges).  Regime formulation: M holds [R; Wcv], occ/cond the test of OccBin */
 typedef struct {
@@ -57,6 +58,7 @@ typedef struct {
      * (x in deviations); constraint j binds (relaxes) where sb[j] (sr[j]) times function fb[j] (fr[j]) is negative; fr = -1: where it does not bind.
      * MD: the wedges' effect on the functions (nf N x ns, by columns); tie: values closer to zero are left to the conditions as written */
     int nc, nf, fb[3], fr[3]; double sb[3], sr[3], *cf, *f0, *tie, *MD, *d;
+    struct piece *piece0; uint64_t tag; int hold;        /* the piece of the empty set, what the pieces belong to; hold: the table must not be emptied */
 } lcp_t;
 
 int pydyn_occ_conditions(void *o, int L, const double *z, int ldz, const int *map, uint8_t *bind, uint8_t *rel, double *eb, double *er);
@@ -83,8 +85,15 @@ lcp_t *pydyn_obc_new(int nr, int ns, const double *M, double scale, int regime, 
     return o;
 }
 
+static void forget_pieces(lcp_t *o)
+{
+    for (int i = 0; i < o->cap; i++) if (o->tab[i].used) { free(o->tab[i].piece); o->tab[i].piece = NULL; }
+    free(o->piece0); o->piece0 = NULL; o->tag = 0;
+}
+
 static void clear(lcp_t *o)
 {
+    forget_pieces(o);
     for (int i = 0; i < o->cap; i++) if (o->tab[i].used) { free(o->tab[i].ix); free(o->tab[i].op); }
     memset(o->tab, 0, sizeof(fac_t) * (size_t)o->cap);
     o->n = 0; o->bytes = 0;
@@ -124,7 +133,7 @@ static size_t hash(const key_t_ *k)
 /* a = -A^-1 b for the block of a set; the block is factorised once.  NULL: singular (or a pivot of at most 1e-10 times the largest entry of M) */
 static const fac_t *factor(lcp_t *o, const key_t_ *key, int n, const int *ix)
 {
-    if (o->n > 20000 || o->bytes > 256000000u) clear(o);
+    if (!o->hold && (o->n > 20000 || o->bytes > 256000000u)) clear(o);
     if (2 * o->n > o->cap) {
         fac_t *old = o->tab; int c = o->cap;
         o->cap *= 2;
@@ -312,7 +321,8 @@ static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_
 /* HigherOrderRegime._guess_verify_many for one point and one or more constraints (at most 8): q = (pa (nb T), condition variables (N k)).
  * jb: the constraint of every block.  z: NULL, or the inputs of the wedge equations are not in q yet and are computed there when a guess needs them */
 /* row i: c[i] + G(i, :) x, G by rows (nz columns): the first m of them, and all in the current period's rows (multiples of T) */
-typedef struct { const double *G, *c, *x; int m, nz, T; key_t_ have; } lazy_t;
+typedef struct { const double *G, *c, *x; int m, nz, T; const void *s; key_t_ have; } lazy_t;      /* s: a srch_t, whose inputs at x are meant instead */
+static double input_row(const void *s, const double *z, int row);
 
 CLONES
 static double dotp(int n, const double *a, const double *b)
@@ -330,7 +340,8 @@ static void need(lazy_t *z, double *q, int n, const int *ix)
         const int i = ix[j];
         if (z->have.w[i >> 6] >> (i & 63) & 1) continue;
         z->have.w[i >> 6] |= 1ull << (i & 63);
-        q[i] = z->c[i] + dotp(i % z->T ? z->m : z->nz, z->G + (size_t)i * (size_t)z->nz, z->x);
+        if (z->s) q[i] = input_row(z->s, z->x, i);
+        else q[i] = z->c[i] + dotp(i % z->T ? z->m : z->nz, z->G + (size_t)i * (size_t)z->nz, z->x);
     }
 }
 
@@ -477,80 +488,119 @@ int pydyn_obc_solve(lcp_t *o, int R, const double *Q, const int *jb, double *W, 
 }
 
 /* ================================================================================================= the particle filter's search */
-enum { KM = 8, PM = 8 };
-/* one evaluation: phi, whitened residual r (p), whitened Jacobian J (p x k), side, margin c, its gradient b (k) */
-typedef struct { double phi, c, r[PM], J[PM * KM], b[KM]; int fl; } ev_t;
+enum { KM = 32, PM = 32 };
+/* what belongs to a regime (order 1) or to a point (order 2): whitened Jacobian J (p x k), A = J' J + 1 with its Cholesky factor L, inverse S and half
+ * log determinant ld, gradients b of the margin on either side, S b, sqrt(b' S b) */
+typedef struct piece { double *J, *A, *L, *S, *gf, *b[2], *Sb[2], s[2], ld; int has_L, has_S, has_b[2]; } piece_t;
+/* one evaluation: phi, side, margin c, whitened residual r */
+typedef struct { double phi, c, r[PM]; piece_t *P, own; int fl; } ev_t;
 
 typedef struct {
-    int p, k, order, nr;
+    int p, k, order, nr, nd;                             /* nd: length of the path's functions, 0 if the conditions are not affine */
     const double *H;                                     /* nr x k x k (by k, k, nr): second derivatives of the solver's inputs */
     const double *OQ;                                    /* p x k x k: of the observables without the bound */
     const double *V0o;                                   /* p x ns */
     const double *Li, *y;                                /* p x p, p (all by rows) */
     const int *jb;
-    /* one particle */
+    /* one particle (order 1: QL, OL, DL are the same for all) */
     const double *qc, *QL, *oc, *OL;                     /* nr; k x nr; p; p x k */
-    double *q, *w, *dw;                                  /* work */
+    double *dc, *DL, *Hf;                                /* the functions of the path: nd; k x nd; k x k x nd */
+    double *q, *w, *d;                                   /* work: nr, ns, nd */
+    /* the solution at the last point */
+    const fac_t *f; double x[64 * WORDS]; int fast;      /* the set and its wedges; fast: found by regime_fast */
     int64_t solves;
 } srch_t;
 
-/* A = J' J + 1, its Cholesky factor's inverse gives S; g, d, S b, s, cm: obc_pf._gauss */
-typedef struct { double A[KM * KM], S[KM * KM], g[KM], d[KM], Sb[KM], s, cm, ld; } gs_t;
-
-static void gauss(int p, int k, const double *z, const ev_t *e, const double *bb, double c, gs_t *o)
+static void *piece_new(int p, int k, int nf, int head)   /* head: bytes in front (0: the arrays only, piece filled by the caller) */
 {
-    double L[KM * KM], I[KM * KM];
-    for (int i = 0; i < k; i++) for (int j = 0; j <= i; j++) {
-        double t = i == j ? 1.0 : 0.0;
-        for (int l = 0; l < p; l++) t += e->J[l * k + i] * e->J[l * k + j];
-        o->A[i * k + j] = o->A[j * k + i] = t;
-    }
-    o->ld = 0.0;
-    for (int j = 0; j < k; j++) {
-        double d = o->A[j * k + j];
-        for (int l = 0; l < j; l++) d -= L[j * k + l] * L[j * k + l];
-        d = sqrt(d);
-        L[j * k + j] = d; o->ld += log(d);
-        for (int i = j + 1; i < k; i++) {
-            double t = o->A[i * k + j];
+    return xmalloc((size_t)head + sizeof(double) * (size_t)(p * k + 3 * k * k + 4 * k + (nf + 2) * k));
+}
+static void piece_set(piece_t *P, double *a, int p, int k)
+{
+    P->J = a; a += p * k; P->A = a; a += k * k; P->L = a; a += k * k; P->S = a; a += k * k;
+    P->b[0] = a; P->b[1] = a + k; P->Sb[0] = a + 2 * k; P->Sb[1] = a + 3 * k; P->gf = a + 4 * k;
+    P->has_L = P->has_S = P->has_b[0] = P->has_b[1] = 0;
+}
+
+static void with_L(piece_t *P, int p, int k)
+{
+    if (P->has_L) return;
+    double *A = P->A, *L = P->L;
+    for (int i = 0; i < k * k; i++) A[i] = 0.0;
+    for (int l = 0; l < p; l++) { const double *j = P->J + l * k; for (int a = 0; a < k; a++) { const double t = j[a]; for (int b = 0; b <= a; b++) A[a * k + b] += t * j[b]; } }
+    for (int a = 0; a < k; a++) { A[a * k + a] += 1.0; for (int b = 0; b < a; b++) A[b * k + a] = A[a * k + b]; }
+    P->ld = 0.0;
+    for (int i = 0; i < k; i++) {
+        for (int j = 0; j <= i; j++) {
+            double t = A[i * k + j];
             for (int l = 0; l < j; l++) t -= L[i * k + l] * L[j * k + l];
-            L[i * k + j] = t / d;
+            L[i * k + j] = i == j ? sqrt(t) : t / L[j * k + j];
         }
+        P->ld += log(L[i * k + i]);
     }
+    P->has_L = 1;
+}
+
+/* x = A^-1 g */
+static void solve_A(const piece_t *P, int k, const double *g, double *x)
+{
+    const double *L = P->L;
+    if (P->has_S) { for (int i = 0; i < k; i++) { double t = 0.0; for (int j = 0; j < k; j++) t += P->S[i * k + j] * g[j]; x[i] = t; } return; }
+    for (int i = 0; i < k; i++) { double t = g[i]; for (int j = 0; j < i; j++) t -= L[i * k + j] * x[j]; x[i] = t / L[i * k + i]; }
+    for (int i = k - 1; i >= 0; i--) { double t = x[i]; for (int j = i + 1; j < k; j++) t -= L[j * k + i] * x[j]; x[i] = t / L[i * k + i]; }
+}
+
+static void with_S(piece_t *P, int p, int k)
+{
+    if (P->has_S) return;
+    with_L(P, p, k);
+    double I[KM * KM];
+    const double *L = P->L;
     for (int j = 0; j < k; j++) {
         I[j * k + j] = 1.0 / L[j * k + j];
         for (int i = j + 1; i < k; i++) { double t = 0.0; for (int l = j; l < i; l++) t -= L[i * k + l] * I[l * k + j]; I[i * k + j] = t / L[i * k + i]; }
     }
-    for (int i = 0; i < k; i++) for (int j = 0; j <= i; j++) {
-        double t = 0.0;
-        for (int l = i; l < k; l++) t += I[l * k + i] * I[l * k + j];
-        o->S[i * k + j] = o->S[j * k + i] = t;
-    }
-    for (int i = 0; i < k; i++) { double t = z[i]; for (int l = 0; l < p; l++) t -= e->J[l * k + i] * e->r[l]; o->g[i] = t; }
-    double sb = 0.0, bd = 0.0;
-    for (int i = 0; i < k; i++) {
-        double t = 0.0, u = 0.0;
-        for (int j = 0; j < k; j++) { t += o->S[i * k + j] * o->g[j]; if (bb) u += o->S[i * k + j] * bb[j]; }
-        o->d[i] = -t; o->Sb[i] = u;
-    }
-    if (bb) for (int i = 0; i < k; i++) { sb += o->Sb[i] * bb[i]; bd += bb[i] * o->d[i]; }
-    o->s = sqrt(sb > 1e-300 || isnan(sb) ? sb : 1e-300);
-    o->cm = c + bd;
+    for (int i = 0; i < k * k; i++) P->S[i] = 0.0;
+    for (int l = 0; l < k; l++) for (int i = 0; i <= l; i++) { const double t = I[l * k + i]; for (int j = 0; j <= i; j++) P->S[i * k + j] += t * I[l * k + j]; }
+    for (int i = 0; i < k; i++) for (int j = 0; j < i; j++) P->S[j * k + i] = P->S[i * k + j];
+    P->has_S = 1;
 }
 
-/* residual and Jacobian in the metric of the measurement errors */
-static void whiten(const srch_t *s, const double *h, const double *J, ev_t *e)
+static void with_b(piece_t *P, int k, int fl)
+{
+    if (P->has_b[fl]) return;
+    double t = 0.0;
+    solve_A(P, k, P->b[fl], P->Sb[fl]);
+    for (int i = 0; i < k; i++) t += P->Sb[fl][i] * P->b[fl][i];
+    P->s[fl] = sqrt(t > 1e-300 || isnan(t) ? t : 1e-300);
+    P->has_b[fl] = 1;
+}
+
+/* obc_pf._gauss: gradient g, step d and the margin at its end */
+static double gauss(const srch_t *s, const double *z, const ev_t *e, double *g, double *d)
+{
+    const int p = s->p, k = s->k;
+    piece_t *P = e->P;
+    double c = e->c;
+    with_L(P, p, k); with_b(P, k, e->fl);
+    for (int i = 0; i < k; i++) g[i] = z[i];
+    for (int l = 0; l < p; l++) { const double r = e->r[l], *j = P->J + l * k; for (int i = 0; i < k; i++) g[i] -= j[i] * r; }
+    solve_A(P, k, g, d);
+    for (int i = 0; i < k; i++) { d[i] = -d[i]; c += P->b[e->fl][i] * d[i]; }
+    return c;
+}
+
+/* J = Li R for a lower triangular Li */
+static void whiten_J(const srch_t *s, const double *R, double *J)
 {
     const int p = s->p, k = s->k;
     for (int i = 0; i < p; i++) {
-        double t = 0.0;
-        for (int l = 0; l <= i; l++) t += s->Li[i * p + l] * (s->y[l] - h[l]);
-        e->r[i] = t;
-        for (int j = 0; j < k; j++) { double u = 0.0; for (int l = 0; l <= i; l++) u += s->Li[i * p + l] * J[l * k + j]; e->J[i * k + j] = u; }
+        for (int j = 0; j < k; j++) J[i * k + j] = 0.0;
+        for (int l = 0; l <= i; l++) { const double t = s->Li[i * p + l]; if (t != 0.0) for (int j = 0; j < k; j++) J[i * k + j] += t * R[l * k + j]; }
     }
 }
 
-/* the observables without the bound and their derivatives (_Local.base_obs) */
+/* the observables without the bound (_Local.base_obs) and their derivatives (J: NULL or p x k) */
 static void smooth(const srch_t *s, const double *z, double *h, double *J)
 {
     const int p = s->p, k = s->k;
@@ -560,29 +610,47 @@ static void smooth(const srch_t *s, const double *z, double *h, double *J)
             double a = 0.0;
             if (s->order == 2) for (int l = 0; l < k; l++) a += s->OQ[(i * k + j) * k + l] * z[l];
             t += (s->OL[i * k + j] + 0.5 * a) * z[j];
-            J[i * k + j] = s->OL[i * k + j] + a;
+            if (J) J[i * k + j] = s->OL[i * k + j] + a;
         }
         h[i] = t;
     }
 }
 
-static void inputs(const srch_t *s, const double *z)
+static void residual(const srch_t *s, const double *h, double *r)
 {
-    const int nr = s->nr, k = s->k;
-    const double *c[KM + KM * (KM + 1) / 2];
-    double t[KM + KM * (KM + 1) / 2];
-    int n = 0;
-    for (int j = 0; j < k; j++) { t[n] = z[j]; c[n++] = s->QL + j * nr; }
-    if (s->order == 2) for (int j = 0; j < k; j++) for (int l = 0; l <= j; l++) {
-        t[n] = (l == j ? 0.5 : 1.0) * z[j] * z[l]; c[n++] = s->H + (size_t)(j * k + l) * (size_t)nr;
-    }
-    combine(nr, n, c, t, s->qc, s->q);
+    for (int i = 0; i < s->p; i++) { double t = 0.0; for (int l = 0; l <= i; l++) t += s->Li[i * s->p + l] * (s->y[l] - h[l]); r[i] = t; }
 }
 
-static double dinput(const srch_t *s, const double *z, int row, int j)
+/* out = c + L' z + z' H z / 2 for n outputs: L k x n, H k x k x n */
+static void quadratic(const srch_t *s, const double *z, int n, const double *c0, const double *L, const double *H, double *out)
 {
-    double t = s->QL[j * s->nr + row];
-    if (s->order == 2) for (int l = 0; l < s->k; l++) t += s->H[(size_t)(j * s->k + l) * (size_t)s->nr + (size_t)row] * z[l];
+    const int k = s->k;
+    const double *c[KM + KM * (KM + 1) / 2];
+    double t[KM + KM * (KM + 1) / 2];
+    int m = 0;
+    for (int j = 0; j < k; j++) { t[m] = z[j]; c[m++] = L + (size_t)j * (size_t)n; }
+    if (s->order == 2) for (int j = 0; j < k; j++) for (int l = 0; l <= j; l++) { t[m] = (l == j ? 0.5 : 1.0) * z[j] * z[l]; c[m++] = H + (size_t)(j * k + l) * (size_t)n; }
+    combine(n, m, c, t, c0, out);
+}
+
+/* the derivative of output `row` of such a function with respect to z_j */
+static double slope(const srch_t *s, const double *z, int n, const double *L, const double *H, int row, int j)
+{
+    double t = L[(size_t)j * (size_t)n + (size_t)row];
+    if (s->order == 2) for (int l = 0; l < s->k; l++) t += H[(size_t)(j * s->k + l) * (size_t)n + (size_t)row] * z[l];
+    return t;
+}
+
+static double input_row(const void *s_, const double *z, int row)
+{
+    const srch_t *s = (const srch_t *)s_;
+    const int k = s->k;
+    double t = s->qc[row];
+    for (int j = 0; j < k; j++) {
+        double a = 0.0;
+        if (s->order == 2) for (int l = 0; l < k; l++) a += s->H[(size_t)(j * k + l) * (size_t)s->nr + (size_t)row] * z[l];
+        t += (s->QL[(size_t)j * (size_t)s->nr + (size_t)row] + 0.5 * a) * z[j];
+    }
     return t;
 }
 
@@ -599,82 +667,152 @@ static double distance(lcp_t *o, const double *c, int fl)
     return fl ? (r ? -er : er) : nb;
 }
 
-/* obc_pf._sides' ev at one point: 1 if the model has a solution there */
-static int evaluate(lcp_t *o, srch_t *s, const double *z, ev_t *e)
+/* the solution at z: s->f, s->x; 1 if there is one */
+static int solve_at(lcp_t *o, srch_t *s, const double *z)
 {
-    const int p = s->p, k = s->k, ns = o->ns, nr = s->nr, T = o->T;
-    double h[PM], J[PM * KM];
-    const fac_t *f = NULL;
-    s->solves++;
-    inputs(s, z);
-    int ok = (o->regime ? regime_solve(o, s->jb, s->q, 60, s->w, &f) : lcp_solve(o, s->q, 60, s->w, &f)) == 1;
-    const double *w = s->w;
-    smooth(s, z, h, J);
-    const int n = f ? f->n : 0;
-    double wm = 1.0;
-    if (n) wm = absmax(ns, w) > 1.0 ? absmax(ns, w) : 1.0;
-    e->fl = 0;
-    if (n) {
-        if (o->regime) { for (int b = 0; b < o->nb; b++) e->fl |= fabs(w[b * T]) > 1e-9 * wm; }
-        else e->fl = w[0] > 1e-9 * wm;
-        double b[64 * WORDS * KM];
-        double *rhs = n * k <= 64 * WORDS * KM ? b : (double *)xmalloc(sizeof(double) * (size_t)(n * k));
-        for (int j = 0; j < k; j++) for (int i = 0; i < n; i++) rhs[j * n + i] = dinput(s, z, f->ix[i], j);
-        apply(o, f, k, rhs, s->dw);
-        if (rhs != b) free(rhs);
-        for (int i = 0; i < p; i++) {
-            const double *V = s->V0o + i * ns;
-            double t = 0.0;
-            for (int l = 0; l < n; l++) t += V[f->ix[l]] * w[f->ix[l]];
-            h[i] += t;
-            for (int j = 0; j < k; j++) { double u = 0.0; for (int l = 0; l < n; l++) u += V[f->ix[l]] * s->dw[j * n + l]; J[i * k + j] += u; }
-        }
+    int ok = -2;
+    s->fast = 0;
+    s->f = NULL;
+    if (s->nd) {
+        lazy_t lz = {NULL, NULL, z, 0, 0, o->T, s, {{0}}};
+        quadratic(s, z, s->nd, s->dc, s->DL, s->Hf, s->d);
+        ok = regime_fast(o, s->jb, s->d, s->q, &lz, 60, NULL, s->x, &s->f);
+        s->fast = ok != -2;
     }
-    whiten(s, h, J, e);
-    double phi = 0.0, pz = 0.0;
-    for (int i = 0; i < p; i++) phi += e->r[i] * e->r[i];
-    for (int j = 0; j < k; j++) pz += z[j] * z[j];
-    e->phi = 0.5 * phi + 0.5 * pz;
-    if (!ok || !isfinite(e->phi)) e->phi = INFINITY;
-    /* the margin to the bound in the current period and its gradient */
-    if (o->regime) {
-        double c[64] = {0.0}, dc[64], g[64 * KM];
+    if (ok == -2) {
+        quadratic(s, z, s->nr, s->qc, s->QL, s->H, s->q);
+        ok = o->regime ? regime_solve_(o, s->jb, s->q, NULL, 60, s->w, &s->f) : lcp_solve(o, s->q, 60, s->w, &s->f);
+        if (s->f) for (int i = 0; i < s->f->n; i++) s->x[i] = s->w[s->f->ix[i]];
+    }
+    return ok == 1;
+}
+
+static void add_wedges(const lcp_t *o, const srch_t *s, double *h)
+{
+    if (s->f) for (int i = 0; i < s->p; i++) { const double *V = s->V0o + i * o->ns; double t = 0.0; for (int l = 0; l < s->f->n; l++) t += V[s->f->ix[l]] * s->x[l]; h[i] += t; }
+}
+
+/* the sides' margin is this times function *v of the path (regime_fast) */
+static double side_function(const lcp_t *o, int fl, int *v)
+{
+    *v = fl && o->fr[0] >= 0 ? o->fr[0] : o->fb[0];
+    return !fl ? o->sb[0] : o->fr[0] >= 0 ? o->sr[0] : -o->sb[0];
+}
+
+/* the piece of the last solution (solve_at) at z; c: its margin */
+static void fill(lcp_t *o, srch_t *s, const double *z, int fl, piece_t *P)
+{
+    const int p = s->p, k = s->k, ns = o->ns, nr = s->nr, n = s->f ? s->f->n : 0;
+    double h[PM], *R = (double *)xmalloc(sizeof(double) * (size_t)(p * k + 2 * n * k + 1)), *rhs = R + p * k, *dw = rhs + n * k;
+    const int *ix = n ? s->f->ix : NULL;
+    smooth(s, z, h, R);
+    if (n) {
+        for (int j = 0; j < k; j++) for (int i = 0; i < n; i++) rhs[j * n + i] = slope(s, z, nr, s->QL, s->H, ix[i], j);
+        apply(o, s->f, k, rhs, dw);
+        for (int i = 0; i < p; i++) { const double *V = s->V0o + i * ns; for (int j = 0; j < k; j++) { double u = 0.0; for (int l = 0; l < n; l++) u += V[ix[l]] * dw[j * n + l]; R[i * k + j] += u; } }
+    }
+    whiten_J(s, R, P->J);
+    P->has_L = P->has_S = P->has_b[0] = P->has_b[1] = 0;
+    if (s->fast) {
+        for (int v = 0; v < o->nf; v++) for (int j = 0; j < k; j++) {
+            double u = slope(s, z, s->nd, s->DL, s->Hf, v * o->N, j);
+            for (int l = 0; l < n; l++) u += o->MD[(size_t)ix[l] * (size_t)s->nd + (size_t)(v * o->N)] * dw[j * n + l];
+            P->gf[v * k + j] = u;
+        }
+        for (int side = 0; side < 2; side++) { int v; const double a = side_function(o, side, &v); for (int j = 0; j < k; j++) P->b[side][j] = a * P->gf[v * k + j]; }
+    } else if (o->regime) {                              /* conditions as written: numerical derivatives of the distance */
+        double c[64], dc[64], g[64 * KM];
         const int kk = o->k;
         for (int v = 0; v < kk; v++) {
             const int row = ns + v;                      /* period 0, variable v */
             double t = s->q[row];
-            for (int l = 0; l < n; l++) t += o->M[(size_t)f->ix[l] * (size_t)nr + (size_t)row] * w[f->ix[l]];
+            for (int l = 0; l < n; l++) t += o->M[(size_t)ix[l] * (size_t)nr + (size_t)row] * s->x[l];
             c[v] = t;
             for (int j = 0; j < k; j++) {
-                double u = dinput(s, z, row, j);
-                for (int l = 0; l < n; l++) u += o->M[(size_t)f->ix[l] * (size_t)nr + (size_t)row] * s->dw[j * n + l];
+                double u = slope(s, z, nr, s->QL, s->H, row, j);
+                for (int l = 0; l < n; l++) u += o->M[(size_t)ix[l] * (size_t)nr + (size_t)row] * dw[j * n + l];
                 g[v * k + j] = u;
             }
         }
-        e->c = distance(o, c, e->fl);
         for (int v = 0; v < kk; v++) {
             const double c0 = c[v];
-            c[v] = c0 + 1e-6; const double a = distance(o, c, e->fl);
-            c[v] = c0 - 1e-6; const double b = distance(o, c, e->fl);
+            c[v] = c0 + 1e-6; const double a = distance(o, c, fl);
+            c[v] = c0 - 1e-6; const double b = distance(o, c, fl);
             c[v] = c0; dc[v] = (a - b) / 2e-6;
         }
-        for (int j = 0; j < k; j++) { double u = 0.0; for (int v = 0; v < kk; v++) u += dc[v] * g[v * k + j]; e->b[j] = u; }
-    } else if (e->fl) {
-        e->c = w[0];
-        int at = 0;
-        while (f->ix[at] != 0) at++;
-        for (int j = 0; j < k; j++) e->b[j] = s->dw[j * n + at];
+        for (int j = 0; j < k; j++) { double u = 0.0; for (int v = 0; v < kk; v++) u += dc[v] * g[v * k + j]; P->b[fl][j] = u; }
     } else {
-        double t = s->q[0];
-        for (int l = 0; l < n; l++) t += o->M[(size_t)f->ix[l] * (size_t)nr] * w[f->ix[l]];
-        e->c = t;
         for (int j = 0; j < k; j++) {
-            double u = dinput(s, z, 0, j);
-            for (int l = 0; l < n; l++) u += o->M[(size_t)f->ix[l] * (size_t)nr] * s->dw[j * n + l];
-            e->b[j] = u;
+            double u = slope(s, z, nr, s->QL, s->H, 0, j);
+            for (int l = 0; l < n; l++) u += o->M[(size_t)ix[l] * (size_t)nr] * dw[j * n + l];
+            P->b[0][j] = u;
+            P->b[1][j] = n && ix[0] == 0 ? dw[j * n] : 0.0;
         }
     }
-    return isfinite(e->phi);
+    free(R);
+}
+
+/* obc_pf._sides' ev at one point: 1 if the model has a solution there.  The derivatives: complete(), before the next evaluation */
+static int evaluate(lcp_t *o, srch_t *s, const double *z, ev_t *e)
+{
+    const int p = s->p, k = s->k, nr = s->nr;
+    double h[PM], phi = 0.0, pz = 0.0;
+    s->solves++;
+    e->phi = INFINITY; e->fl = 0; e->c = 0.0;
+    if (!solve_at(o, s, z)) return 0;
+    const int n = s->f ? s->f->n : 0, *ix = n ? s->f->ix : NULL;
+    smooth(s, z, h, NULL);
+    add_wedges(o, s, h);
+    residual(s, h, e->r);
+    for (int i = 0; i < p; i++) phi += e->r[i] * e->r[i];
+    for (int j = 0; j < k; j++) pz += z[j] * z[j];
+    phi = 0.5 * phi + 0.5 * pz;
+    if (!isfinite(phi)) return 0;
+    e->phi = phi;
+    if (n) {
+        const double m = absmax(n, s->x), wm = m > 1.0 ? m : 1.0;
+        if (o->regime) { for (int i = 0; i < n; i++) if (ix[i] % o->T == 0) e->fl |= fabs(s->x[i]) > 1e-9 * wm; }
+        else e->fl = ix[0] == 0 && s->x[0] > 1e-9 * wm;
+    }
+    /* the margin to the bound in the current period */
+    if (s->fast) {
+        int v;
+        const double a = side_function(o, e->fl, &v);
+        e->c = a * (n ? o->d : s->d)[v * o->N];
+    } else if (o->regime) {
+        double c[64];
+        for (int v = 0; v < o->k; v++) {
+            double t = s->q[o->ns + v];
+            for (int l = 0; l < n; l++) t += o->M[(size_t)ix[l] * (size_t)nr + (size_t)(o->ns + v)] * s->x[l];
+            c[v] = t;
+        }
+        e->c = distance(o, c, e->fl);
+    } else if (e->fl) e->c = s->x[0];
+    else {
+        double t = s->q[0];
+        for (int l = 0; l < n; l++) t += o->M[(size_t)ix[l] * (size_t)nr] * s->x[l];
+        e->c = t;
+    }
+    return 1;
+}
+
+/* the derivatives at the point just evaluated; at order 1 those of a regime are the same everywhere and kept with its factor */
+static void complete_ev(lcp_t *o, srch_t *s, const double *z, ev_t *e)
+{
+    if (s->order == 1 && (s->fast || !o->regime)) {
+        piece_t **at = s->f ? &((fac_t *)s->f)->piece : &o->piece0;
+        if (!*at) {
+            piece_t *P = (piece_t *)piece_new(s->p, s->k, o->nf, (int)sizeof(piece_t));
+            piece_set(P, (double *)(P + 1), s->p, s->k);
+            fill(o, s, z, e->fl, P);
+            with_S(P, s->p, s->k);
+            *at = P;
+        }
+        e->P = *at;
+        return;
+    }
+    e->P = &e->own;
+    fill(o, s, z, e->fl, &e->own);
 }
 
 /* log of the normal distribution function */
@@ -690,88 +828,144 @@ static double log_ndtr(double x)
 
 static int finite_k(int k, const double *x) { int ok = 1; for (int i = 0; i < k; i++) ok &= isfinite(x[i]) != 0; return ok; }
 
+/* functions of the path from condition variables given period by period (n columns of nr rows, stride `step`), without their constants */
+static void functions_of(const lcp_t *o, const double *q, double *d)
+{
+    for (int f = 0; f < o->nf; f++) for (int t = 0; t < o->N; t++) {
+        double a = 0.0;
+        for (int v = 0; v < o->k; v++) a += o->cf[f * o->k + v] * q[o->ns + t * o->k + v];
+        d[f * o->N + t] = a;
+    }
+}
+
+static uint64_t mix(uint64_t h, size_t n, const double *x)
+{
+    for (size_t i = 0; i < n; i++) { uint64_t u; memcpy(&u, x + i, 8); h = (h ^ u) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    return h;
+}
+
+/* what is the same for all particles; the work arrays */
+static void search_begin(lcp_t *o, srch_t *s)
+{
+    const int k = s->k, nr = s->nr, nd = s->nd = o->regime ? o->nf * o->N : 0;
+    s->q = (double *)xmalloc(sizeof(double) * ((size_t)(nr + o->ns + 2 * nd) + (size_t)(k + (s->order == 2 ? k * k : 0)) * (size_t)nd + 1));
+    s->w = s->q + nr; s->d = s->w + o->ns; s->dc = s->d + nd; s->DL = s->dc + nd; s->Hf = s->DL + (size_t)k * (size_t)nd;
+    if (!nd) return;
+    if (s->order == 1) for (int j = 0; j < k; j++) functions_of(o, s->QL + (size_t)j * (size_t)nr, s->DL + (size_t)j * (size_t)nd);
+    else for (int j = 0; j < k * k; j++) functions_of(o, s->H + (size_t)j * (size_t)nr, s->Hf + (size_t)j * (size_t)nd);
+}
+static void search_particle(lcp_t *o, srch_t *s)
+{
+    if (!s->nd) return;
+    functions_of(o, s->qc, s->dc);
+    for (int f = 0; f < o->nf; f++) for (int t = 0; t < o->N; t++) s->dc[f * o->N + t] += o->f0[f];
+    if (s->order == 2) for (int j = 0; j < s->k; j++) functions_of(o, s->QL + (size_t)j * (size_t)s->nr, s->DL + (size_t)j * (size_t)s->nd);
+}
+
 /* obc_pf._sides: for N particles and the two sides the log evidence (N x 2, -inf where nothing was found), mean (N x 2 x k), covariance
- * (N x 2 x k x k).  Per particle: qc (nr), QL (k x nr), oc (p), OL (p x k).  cst: the constant of the density.  Returns the solves. */
+ * (N x 2 x k x k).  Per particle: qc (nr), oc (p), and at order 2 QL (k x nr), OL (p x k), which at order 1 are given once.  cst: the constant of
+ * the density.  Returns the solves. */
 int64_t pydyn_obc_sides(lcp_t *o, int N, int p, int k, int order, int iterations, const double *qc, const double *QL, const double *H, const double *oc,
                         const double *OL, const double *OQ, const double *V0o, const double *Li, const double *y, const int *jb, double cst,
                         double *logZ, double *mean, double *cov)
 {
     static const double push[4] = {0.1, 0.5, 2.0, 5.0}, fracs[3] = {0.5, 0.25, 0.0};
-    const int nr = o->nr, ns = o->ns;
+    const int nr = o->nr, kk = k * k;
+    const size_t each = order == 2;
     srch_t s;
     memset(&s, 0, sizeof s);
-    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.Li = Li; s.y = y; s.jb = jb;
-    s.q = (double *)xmalloc(sizeof(double) * (size_t)(nr + ns + ns * k + 1)); s.w = s.q + nr; s.dw = s.w + ns;
+    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.Li = Li; s.y = y; s.jb = jb; s.QL = QL; s.OL = OL;
+    search_begin(o, &s);
+    if (order == 1) {                                    /* the pieces kept with the factors: for these observables only */
+        uint64_t h = mix(mix(mix(mix((uint64_t)(p * 64 + k), (size_t)(p * p), Li), (size_t)(p * o->ns), V0o), (size_t)(p * k), OL), (size_t)k * (size_t)nr, QL);
+        if (h != o->tag) { forget_pieces(o); o->tag = h; }
+    }
+    ev_t *ev = (ev_t *)xmalloc(sizeof(ev_t) * 4);
+    double *mem[4];
+    for (int i = 0; i < 4; i++) { mem[i] = (double *)piece_new(p, k, o->nf, 0); piece_set(&ev[i].own, mem[i], p, k); }
     for (int i = 0; i < N; i++) {
-        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + (size_t)i * (size_t)(p * k);
-        double z0[KM] = {0.0}, zt[KM], h[PM], J[PM * KM];
-        ev_t E0, E, Et;
-        gs_t G;
+        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + each * (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
+        search_particle(o, &s);
+        if (o->n > 10000 || o->bytes > 128000000u) clear(o);
+        o->hold = 1;                                     /* (the evaluations below point into the table of factors) */
+        double z0[KM] = {0.0}, zt[KM], zc[KM], g[KM], d[KM], h[PM], R[PM * KM];
+        ev_t *E0 = ev, *Et = ev + 1, *spare = ev + 2, *E;
         for (int r = 0; r < (order == 2 ? 3 : 1); r++) { /* the mode without the bound */
-            smooth(&s, z0, h, J);
-            whiten(&s, h, J, &Et);
-            gauss(p, k, z0, &Et, NULL, 0.0, &G);
-            for (int j = 0; j < k; j++) z0[j] += G.d[j];
+            smooth(&s, z0, h, R);
+            residual(&s, h, Et->r);
+            whiten_J(&s, R, Et->own.J);
+            Et->own.has_L = Et->own.has_S = 0; Et->own.has_b[0] = 1;
+            for (int j = 0; j < k; j++) Et->own.b[0][j] = 0.0;
+            Et->P = &Et->own; Et->fl = 0; Et->c = 0.0;
+            gauss(&s, z0, Et, g, d);
+            for (int j = 0; j < k; j++) z0[j] += d[j];
         }
-        if (!evaluate(o, &s, z0, &E0)) for (int f = 0; f < 3; f++) {
+        int found = evaluate(o, &s, z0, E0);
+        for (int f = 0; f < 3 && !found; f++) {
             for (int j = 0; j < k; j++) zt[j] = z0[j] * fracs[f];
-            if (evaluate(o, &s, zt, &Et)) { memcpy(z0, zt, sizeof zt); E0 = Et; break; }
+            if ((found = evaluate(o, &s, zt, E0))) memcpy(z0, zt, sizeof zt);
         }
-        double best = E0.phi;
+        if (!found) continue;
+        complete_ev(o, &s, z0, E0);
+        double best = E0->phi;
         for (int side = 0; side < 2; side++) {
-            double zc[KM];
             memcpy(zc, z0, sizeof zc);
-            E = E0;
-            int have = E.fl == side && isfinite(E.phi), todo = !have && isfinite(E.phi);
+            E = E0; Et = ev + 1; spare = ev + 2;
+            int have = E->fl == side, todo = !have;
             if (todo) {
                 double nb = 0.0;
-                for (int j = 0; j < k; j++) nb += E.b[j] * E.b[j];
+                const double *b = E->P->b[E->fl];
+                for (int j = 0; j < k; j++) nb += b[j] * b[j];
                 nb = sqrt(nb);
-                const double dist = fabs(E.c) / (nb > 1e-300 ? nb : 1e-300);
+                const double dist = fabs(E->c) / (nb > 1e-300 ? nb : 1e-300);
                 todo = 0.5 * dist * dist < best + 20;
             }
+#define ACCEPT(z_) do { ev_t *t_ = E; complete_ev(o, &s, z_, Et); memcpy(zc, z_, sizeof zc); E = Et; Et = t_ == E0 ? spare : t_; } while (0)
             for (int q = 0; q < 4 && todo; q++) {
-                gauss(p, k, zc, &E, E.b, E.c, &G);
-                const double a = (E.c / G.s + push[q]) / G.s;
+                piece_t *P = E->P;
+                with_L(P, p, k); with_b(P, k, E->fl);
+                const double a = (E->c / P->s[E->fl] + push[q]) / P->s[E->fl], *Sb = P->Sb[E->fl];
                 int bad = 0;
-                for (int j = 0; j < k; j++) { zt[j] = zc[j] - G.Sb[j] * a; bad |= !(fabs(zt[j]) <= 40); }
+                for (int j = 0; j < k; j++) { zt[j] = zc[j] - Sb[j] * a; bad |= !(fabs(zt[j]) <= 40); }
                 if (bad) break;
-                if (!evaluate(o, &s, zt, &Et)) break;
-                memcpy(zc, zt, sizeof zc); E = Et;
-                if (Et.fl == side) { have = 1; todo = 0; }
+                if (!evaluate(o, &s, zt, Et)) break;
+                ACCEPT(zt);
+                if (E->fl == side) { have = 1; todo = 0; }
             }
             if (!have) continue;
             double alpha = 1.0;
             int conv = 0;
             for (int it = 0; it < iterations; it++) {
-                gauss(p, k, zc, &E, E.b, E.c, &G);
-                const double up = 0.02 * G.s - G.cm;
-                double d[KM], len2 = 0.0;
-                for (int j = 0; j < k; j++) d[j] = G.d[j] + G.Sb[j] * ((up > 0.0 ? up : 0.0) / (G.s * G.s));
-                for (int j = 0; j < k; j++) for (int l = 0; l < k; l++) len2 += d[j] * G.A[j * k + l] * d[l];
+                const double cm = gauss(&s, zc, E, g, d), sd = E->P->s[E->fl], up = 0.02 * sd - cm, *Sb = E->P->Sb[E->fl], *A = E->P->A;
+                double len2 = 0.0;
+                for (int j = 0; j < k; j++) d[j] += Sb[j] * ((up > 0.0 ? up : 0.0) / (sd * sd));
+                for (int j = 0; j < k; j++) { double t = 0.0; for (int l = 0; l < k; l++) t += A[j * k + l] * d[l]; len2 += d[j] * t; }
                 if (len2 < 0.02) conv = 1;
                 if (!(len2 >= 0.02 && alpha > 0.02)) break;
                 for (int j = 0; j < k; j++) zt[j] = zc[j] + alpha * d[j];
-                evaluate(o, &s, zt, &Et);
-                if (Et.phi < E.phi && Et.fl == side) { memcpy(zc, zt, sizeof zc); E = Et; alpha = 2 * alpha < 1.0 ? 2 * alpha : 1.0; }
+                evaluate(o, &s, zt, Et);
+                if (Et->phi < E->phi && Et->fl == side) { ACCEPT(zt); alpha = 2 * alpha < 1.0 ? 2 * alpha : 1.0; }
                 else alpha *= 0.35;
             }
-            if (E.phi < best) best = E.phi;
-            gauss(p, k, zc, &E, E.b, E.c, &G);
-            const double delta = G.cm / G.s, lPhi = log_ndtr(delta), lam = exp(-0.5 * delta * delta - 0.91893853320467274178 - lPhi);
-            double gain = 0.0, mu[KM], C[KM * KM], shr = lam * (lam + delta);
-            for (int j = 0; j < k; j++) gain -= G.g[j] * G.d[j];
-            const double lz = -E.phi + (conv ? 0.5 * gain + lPhi : 0.0) - G.ld;
+            if (E->phi < best) best = E->phi;
+            with_S(E->P, p, k);
+            const double cm = gauss(&s, zc, E, g, d), sd = E->P->s[E->fl], *Sb = E->P->Sb[E->fl], *S = E->P->S;
+            const double delta = cm / sd, lPhi = log_ndtr(delta), lam = exp(-0.5 * delta * delta - 0.91893853320467274178 - lPhi);
+            double gain = 0.0, *mu = mean + (size_t)(2 * i + side) * (size_t)k, *C = cov + (size_t)(2 * i + side) * (size_t)kk, shr = lam * (lam + delta), m1[KM];
+            for (int j = 0; j < k; j++) gain -= g[j] * d[j];
+            const double lz = -E->phi + (conv ? 0.5 * gain + lPhi : 0.0) - E->P->ld;
             shr = shr < 0.0 ? 0.0 : shr > 0.999 ? 0.999 : shr;
-            for (int j = 0; j < k; j++) mu[j] = conv ? zc[j] + G.d[j] + G.Sb[j] * (lam / G.s) : zc[j];
-            for (int j = 0; j < k; j++) for (int l = 0; l < k; l++) C[j * k + l] = conv ? G.S[j * k + l] - G.Sb[j] * G.Sb[l] * (shr / (G.s * G.s)) : G.S[j * k + l];
-            if (!isfinite(lz) || !finite_k(k, mu)) continue;
+            for (int j = 0; j < k; j++) m1[j] = conv ? zc[j] + d[j] + Sb[j] * (lam / sd) : zc[j];
+            if (!isfinite(lz) || !finite_k(k, m1)) continue;
             logZ[2 * i + side] = lz + cst;
-            memcpy(mean + (size_t)(2 * i + side) * (size_t)k, mu, sizeof(double) * (size_t)k);
-            memcpy(cov + (size_t)(2 * i + side) * (size_t)(k * k), C, sizeof(double) * (size_t)(k * k));
+            memcpy(mu, m1, sizeof(double) * (size_t)k);
+            for (int j = 0; j < k; j++) { const double a = conv ? Sb[j] * (shr / (sd * sd)) : 0.0; for (int l = 0; l < k; l++) C[j * k + l] = S[j * k + l] - a * Sb[l]; }
         }
     }
-    free(s.q);
+#undef ACCEPT
+    o->hold = 0;
+    for (int i = 0; i < 4; i++) free(mem[i]);
+    free(ev); free(s.q);
     return s.solves;
 }
 
@@ -782,10 +976,11 @@ void pydyn_obc_draw(int N, int k, const int64_t *anc, const int64_t *comp, const
                     double dof, double cst, const double *eta, const double *chi, double *z, double *lp, double *lq)
 {
     const double l2pi = 0.5 * k * 1.8378770664093454836;
+    double L[2][KM * KM], ld[2];
     for (int i = 0; i < N; i++) {
         const int64_t a = anc[i];
-        double L[2][KM * KM], ld[2], x[KM], v[3], zz = 0.0, mx = -INFINITY, s = 0.0;
-        for (int c = 0; c < 2; c++) {
+        double x[KM], v[3], zz = 0.0, mx = -INFINITY, s = 0.0;
+        if (!i || a != anc[i - 1]) for (int c = 0; c < 2; c++) {
             const double *C = cov + (size_t)(2 * a + c) * (size_t)(k * k);
             double *l = L[c];
             ld[c] = 0.0;
@@ -825,24 +1020,21 @@ void pydyn_obc_draw(int N, int k, const int64_t *anc, const int64_t *comp, const
 void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const double *qc, const double *QL, const double *H, const double *oc, const double *OL,
                        const double *OQ, const double *V0o, const int *jb, const double *z, double *out, uint8_t *ok)
 {
-    const int nr = o->nr, ns = o->ns;
+    const int nr = o->nr;
+    const size_t each = order == 2;
     srch_t s;
     memset(&s, 0, sizeof s);
-    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.jb = jb;
-    s.q = (double *)xmalloc(sizeof(double) * (size_t)(nr + ns)); s.w = s.q + nr;
+    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.jb = jb; s.QL = QL; s.OL = OL;
+    search_begin(o, &s);
     for (int i = 0; i < N; i++) {
-        double x[KM], h[PM], J[PM * KM];
-        const fac_t *f = NULL;
+        double x[KM], h[PM];
         for (int j = 0; j < k; j++) x[j] = z[j * N + i];
-        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + (size_t)i * (size_t)(p * k);
-        inputs(&s, x);
-        ok[i] = (o->regime ? regime_solve(o, jb, s.q, 60, s.w, &f) : lcp_solve(o, s.q, 60, s.w, &f)) == 1;
-        smooth(&s, x, h, J);
-        for (int l = 0; l < p; l++) {
-            double t = h[l];
-            if (f) for (int j = 0; j < f->n; j++) t += V0o[l * ns + f->ix[j]] * s.w[f->ix[j]];
-            out[l * N + i] = t;
-        }
+        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + each * (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + each * (size_t)i * (size_t)(p * k);
+        search_particle(o, &s);
+        ok[i] = (uint8_t)solve_at(o, &s, x);
+        smooth(&s, x, h, NULL);
+        add_wedges(o, &s, h);
+        for (int l = 0; l < p; l++) out[l * N + i] = h[l];
     }
     free(s.q);
 }
@@ -1280,7 +1472,7 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
         const double *x = k->Zq + (size_t)i * (size_t)nz;
         const fac_t *f;
         int ok, have = 0;                                /* have: the wedges are in xs already */
-        lazy_t z = {h->G, h->q0, x, m1, nz, l->T, {{0}}};
+        lazy_t z = {h->G, h->q0, x, m1, nz, l->T, NULL, {{0}}};
         if (nd) {
             for (int j = 0; j < nd; j++) q[j] += h->q0f[j];
             ok = regime_fast(l, h->jb, q, k->q, &z, 60, NULL, xs, &f);
