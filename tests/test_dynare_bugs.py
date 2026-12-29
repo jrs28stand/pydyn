@@ -23,9 +23,6 @@ PLUMBING = {
     ("sur.py", "rep = report if report is not None else Report(replicate_dynare_bugs=replicate_dynare_bugs)"),
     ("sur.py", "replicate = replicate_dynare_bugs or rep._replicate"),
     ("host.py", "create_sur_report(sur, Report(files=ModFiles(ws), replicate_dynare_bugs=replicates(ws)) if sur else None)"),
-    # Heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE and
-    # docs/HETEROGENEITY.md; registered once ruled
-    ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
     # dseries: the model in the workspace carries the flag
     ("dseries.py", 'return key in AS_DYNARE or bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),

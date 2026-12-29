@@ -224,6 +224,7 @@ HONOURED_MATLAB_OPTIONS = {
     "initialize_estimated_parameters_with_the_prior_mode": "estimation", "marginal_data_density.harmonic_mean.tolerance": "estimation",
     "mc_marginal_density": "model_comparison", "simul.incomplete_lu": "perfect_foresight",
     "partial_information_measurement_error": "stoch_simul(partial_information)",       # pydyn's own
+    "irf_shock_alone": "heterogeneity_simulate",                                        # pydyn's own
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
 MATLAB_COSMETIC = COSMETIC | {"nograph", "nodisplay", "console_mode", "TeX", "tex", "dirname"}

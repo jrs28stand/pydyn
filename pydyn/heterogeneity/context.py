@@ -13,7 +13,7 @@ import numpy as np
 
 from ..matlab import Cell, MatlabError, Struct, farr
 from ..preprocessor import HET_M_FILE
-from .bugs import as_dynare
+from ..dynare_bugs import dynare_bug
 from .tape import Builder
 
 
@@ -129,7 +129,7 @@ class Context:
         """load_steady_state.m hands [] as ``steady_state`` to the generated functions."""
         used = sorted({i for _, r, a, b in tape.list for q in (a, b) for i in tape.b.deps[q] if isinstance(i, int)
                        and 0 <= i - tape.b.first["steady_state"] < tape.b.sizes["steady_state"]})
-        if used and as_dynare("het_steady_state_operator", self.model):
+        if used and dynare_bug("het-steady-state-operator", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             i = used[0] - tape.b.first["steady_state"] + 1
             raise MatlabError(f"steady_state({i}): out of bound 0 (dimensions are 0x0) (Dynare evaluates the equations of a model with heterogeneous "
                               "agents without the steady state, so STEADY_STATE() stops)")

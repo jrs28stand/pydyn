@@ -372,7 +372,7 @@ SPECS = {
     ),
     'heterogeneity_solve': dict(honoured=frozenset({'truncation_horizon'}), harmless=frozenset(), refused=frozenset()),
     'heterogeneity_simulate': dict(
-        honoured=frozenset({'irf', 'periods', 'irf_shocks', 'relative_irf', 'drop'}),
+        honoured=frozenset({'irf', 'periods', 'irf_shocks', 'relative_irf', 'drop', 'irf_shock_alone'}),
         harmless=frozenset({'nograph', 'nodisplay', 'graph_format', 'TeX', 'impulse_responses.plot_threshold', 'noprint'}), refused=frozenset(),
     ),
     # the Markov-switching SBVARs: pydyn/ms_sbvar, docs/MS_SBVAR.md.  In SPECS each option is honoured, or without effect as in Dynare (NO_EFFECT)

@@ -18,7 +18,6 @@ from . import kernels as K
 from . import simulate as sim
 from .check import check, number
 from .context import Context, names_of, vector
-from .bugs import as_dynare
 from .load import load, model_indices
 from .solve import solve
 from .steady import compute
@@ -189,7 +188,7 @@ def f_check(ws, args, nargout):
     opt = plain(args[1])
     H = Context(ws.model, args[0])
     out = check(H, opt, args[2] if len(args) > 2 else None, len(args) > 3 and bool(truth(args[3])), warner(ws),
-                as_dynare("het_d_grid_row", ws.model))
+                getattr(ws.model, "_replicate_dynare_bugs", False), ws.model)
     return list(out)[:max(nargout, 1)]
 
 

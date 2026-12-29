@@ -18,7 +18,7 @@ import numpy as np
 
 from ..matlab import Cell, MatlabError, SparseMatrix, Struct, _F, ret
 from . import kernels as K
-from .bugs import as_dynare
+from ..dynare_bugs import dynare_bug
 from .check import cellstr, check, number
 
 
@@ -123,7 +123,7 @@ def _values(pol, names, N):
 def load(H, opt, given, guess=False, warn=lambda t: None, out=None):
     """``oo_het = load_steady_state(M_, options_het, oo_het, steady_state, flag_initial_guess)``: ``(fields, arrays)``, the four structs of
     ``oo_.heterogeneity`` and the same matrices as plain arrays for the solvers.  ``out``: prints the steady state and the residuals."""
-    ss, sizes, indices = check(H, opt["check"], given, guess, warn, as_dynare("het_d_grid_row", H.model))
+    ss, sizes, indices = check(H, opt["check"], given, guess, warn, getattr(H.model, "_replicate_dynare_bugs", False), H.model)
     model_indices(H, indices, sizes)
     states, shocks, nh, no = H.states, H.shocks, H.nh, H.n_orig
     Ne, Nsp, Na_d, ns = int(sizes["N_e"]), int(sizes["N_sp"]), int(sizes["d"]["N_a"]), len(states)
@@ -216,11 +216,21 @@ def load(H, opt, given, guess=False, warn=lambda t: None, out=None):
     if out is not None:
         show(H, fields, A, out)
     if H.n_agg_orig > 0:
-        nan = np.isnan(A["G"]).any()
-        if (np.max(np.abs(A["G"])) > opt["check"]["tolf"]) if not nan else not as_dynare("het_nan_residuals_pass", H.model):
+        refuse_nan(H, A["G"], "heterogeneity_load_steady_state")
+        if not np.isnan(A["G"]).any() and np.max(np.abs(A["G"])) > opt["check"]["tolf"]:
             raise MatlabError("heterogeneity_load_steady_state: residuals too large on aggregate equations. Consider increasing the value of "
                               "\"tolf\" option if you nevertheless want to use the provided values.")
     return fields, A
+
+
+def refuse_nan(H, G, command):
+    """Stops when residuals of the aggregate equations are NaN (Dynare 7.2 lets them pass its comparison with ``tolf``)."""
+    nan = np.flatnonzero(np.isnan(np.ravel(G)))
+    if nan.size and not dynare_bug("het-nan-residuals-pass", getattr(H.model, "_replicate_dynare_bugs", False), H.model):
+        which = ", ".join(str(int(i) + 1) for i in nan)
+        raise MatlabError(f"{command}: the residuals of the aggregate equations {which} are NaN at this steady state. A parameter has no "
+                          "value, or a value of the steady-state structure is missing or outside the domain of the equations. (Dynare 7.2 "
+                          "accepts such a steady state, and the responses are then NaN.)")
 
 
 def _g(v):

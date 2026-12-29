@@ -752,6 +752,26 @@ _LIST = [
     _b("realtime-decomp-backward-model",
        "realtime_shock_decomposition with forecast_params stops in a model without forward-looking variables: "
        "options_.qz_criterium is empty"),
+    _b("het-irf-correlated-shocks",
+       'heterogeneity_simulate: with correlated shocks a response leaves the shocks correlated with the impulse at zero'),
+    _b("het-news-last-shock-lost",
+       'heterogeneity_simulate: after a known sequence of shocks a model with leads loses the last period'),
+    _b("het-irf-shocks-in-simulation",
+       'heterogeneity_simulate: irf_shocks also removes the other shocks from the random path'),
+    _b("het-top-of-grid-derivative",
+       'heterogeneous agents, two states or more: the derivative of a policy is lost where a choice is at the last grid point'),
+    _b("het-dr-j-overwritten",
+       'oo_.heterogeneity.dr.J keeps one date where a variable has several and misfiles the auxiliary equations'),
+    _b("het-time-iteration-unconverged",
+       'heterogeneity_compute_steady_state: policies that have not converged are accepted without a word'),
+    _b("het-nan-residuals-pass",
+       'heterogeneous agents: a steady state with NaN residuals of the aggregate equations passes the check'),
+    _b("het-lagged-input-stops",
+       "heterogeneity_solve stops when an aggregate variable has a lag in the agents' equations only"),
+    _b("het-steady-state-operator",
+       'heterogeneous agents: STEADY_STATE() in the aggregate equations stops the load'),
+    _b("het-d-grid-row",
+       'heterogeneous agents: grids given as rows stop the run when d.grids is given without that state'),
 ]
 BUGS = {b.id: b for b in _LIST}
 

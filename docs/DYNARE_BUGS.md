@@ -2137,3 +2137,53 @@ data periods are unchanged. `replicate_dynare_bugs=True` stops as Dynare does.
 The same call stops earlier in a model without forward-looking variables when `options_.qz_criterium` is empty (`check` and
 `stoch_simul` do not leave it set): `stochastic_solvers.m` compares the eigenvalues with an empty number
 (`nonconformant arguments`). pydyn runs it. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-het-irf-correlated-shocks"></a>
+## Responses with correlated shocks (`het-irf-correlated-shocks`)
+
+`simulate_irfs.m` gives the shock the size `cs(i,i)` of the diagonal of the Cholesky factor `cs` of the covariance matrix and leaves all other shocks at zero: the first shock does not carry over to the others, and later ones are too small (13 % with a correlation of 0.5). pydyn does as `stoch_simul`: the whole column `cs(:,i)`, and with `relative_irf` that column over `cs(i,i)`, times 100. A setting of pydyn's own gives each shock alone at its full standard deviation, whatever the order of declaration: `options_.irf_shock_alone = true;` in a .mod file, `heterogeneity_simulate(irf_shock_alone=True)` in Python (off by default). `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-news-last-shock-lost"></a>
+## The last period of known shocks (`het-news-last-shock-lost`)
+
+In a model with a lead, `simulate_news_shocks.m` has no rows for the leads after the last shock: the path is one period short, and a single shock in period 1 stops with `Invalid simulation horizon`. pydyn adds the rows. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-irf-shocks-in-simulation"></a>
+## `irf_shocks` and the random simulation (`het-irf-shocks-in-simulation`)
+
+`irf_shocks` chooses the responses to compute; `simulate.m` also passes the list to the stochastic simulation, which then leaves out the other shocks. pydyn simulates with all shocks. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-top-of-grid-derivative"></a>
+## Derivatives at the last grid point (`het-top-of-grid-derivative`)
+
+`compute_expected_dx` and `compute_curlyDs` give zero for the slope with respect to a state whose choice is exactly at the last point of its grid, when there are two states or more; with one state, and in the time iteration, the slope is there. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-dr-j-overwritten"></a>
+## `oo_.heterogeneity.dr.J` (`het-dr-j-overwritten`)
+
+`solve.m` overwrites the entry of a variable that appears in an equation with several dates, and files the auxiliary equations under the last equation of the model. Nothing else reads the field. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-time-iteration-unconverged"></a>
+## Time iteration that has not converged (`het-time-iteration-unconverged`)
+
+`compute_steady_state.m` uses the policies when the time iteration reaches its iteration limit (the report shows memory that was never set). pydyn stops and says so. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-nan-residuals-pass"></a>
+## NaN residuals (`het-nan-residuals-pass`)
+
+The comparison of the residuals with `tolf` is false for NaN. Dynare's own test `ks_commands` never sets its parameters and all its responses are NaN. pydyn stops and names the equations. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-lagged-input-stops"></a>
+## A lag in the agents' equations only (`het-lagged-input-stops`)
+
+`solve.m` stops with an index error when an aggregate variable appears with a lag in the agents' equations and in no aggregate equation. pydyn solves the model: the responses are those with an auxiliary variable. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-steady-state-operator"></a>
+## `STEADY_STATE()` (`het-steady-state-operator`)
+
+`load_steady_state.m` evaluates the equations with an empty steady state and stops. pydyn runs. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-d-grid-row"></a>
+## Grids given as rows (`het-d-grid-row`)
+
+A grid taken from `pol.grids` for the distribution stays a row and a later product stops with `nonconformant arguments`. pydyn takes it as a column. `replicate_dynare_bugs=True` does as Dynare does.
