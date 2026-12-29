@@ -275,8 +275,8 @@ UNREAD_OPTIONS = (
     ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
      "ep.replic_nbr ep.stochastic.method global_init_file irf_matching_file.path lmmcp.lb lmmcp.ub "
      "marginal_data_density number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
-     "plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex plot_shock_decomp.expand "
-     "plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp plot_shock_decomp.initval "
+     "plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex "
+     "plot_shock_decomp.filepath plot_shock_decomp.initval "
      "plot_shock_decomp.orig_varlist plot_shock_decomp.steady_state plot_shock_decomp.zfull trunc opt_gsa "
      "opt_gsa.alpha2_stab opt_gsa.lik_only opt_gsa.load_stab opt_gsa.morris opt_gsa.ppost opt_gsa.pprior "
      "opt_gsa.pvalue_corr opt_gsa.pvalue_ks opt_gsa.useautocorr options_ident options_ident.ar "

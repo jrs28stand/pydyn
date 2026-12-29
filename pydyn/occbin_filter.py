@@ -108,6 +108,18 @@ def periodic_solution_warning(model, periods, first_date, options, ppf=False, fi
         "See docs/DYNARE_BUGS.md, #dynare-bug-pkf-cycle-two-states.", PeriodicSolutionWarning)
 
 
+#: places where Dynare 7.2 looks wrong and no ruling has been given: pydyn does as Dynare in both modes (a key taken out of this set
+#: gives the default mode the corrected behaviour)
+AS_DYNARE = {
+    "smoother_binding_indicator_overwritten",     # the smoother replaces init_binding_indicator by zeros without a regime history
+}
+
+
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 # ====================================================================== options
 #: set_default_options.m, flags 'likelihood', 'filter', 'smoother', 'simul' (the fields used here)
 DEFAULTS = {
@@ -118,6 +130,8 @@ DEFAULTS = {
     "likelihood.first_period_binding_regime_allowed": 1,
     "likelihood.first_period_occbin_update": 1,
     "likelihood.IF_likelihood": False,
+    "likelihood.init_binding_indicator": None,
+    "likelihood.init_regime_history": None,
     "likelihood.inversion_filter": False,
     "likelihood.IVF_shock_observable_mapping": None,
     "likelihood.loss_function_regime_guess": False,
@@ -131,6 +145,7 @@ DEFAULTS = {
     "likelihood.restrict_state_space": True,
     "likelihood.use_updated_regime": True,
     # filter
+    "filter.guess_regime": False,
     "filter.periodic_solution": True,
     "filter.periodic_solution_state": "dynare",
     "filter.use_relaxation": False,
@@ -157,6 +172,9 @@ DEFAULTS = {
     "smoother.debug": False,
     "smoother.fast": False,
     "smoother.first_period_occbin_update": 1,
+    "smoother.init_binding_indicator": None,
+    "smoother.init_regime_history": None,
+    "smoother.store_results": True,
     "smoother.inversion_filter": False,
     "smoother.linear_smoother": True,
     "smoother.maxit": 30,
@@ -265,7 +283,8 @@ def matlab_lines(model) -> list:
                 if v is None:
                     break
             else:
-                if key not in ("likelihood.IVF_shock_observable_mapping", "filter.periodic_solution_state") and not isinstance(v, str):
+                if key not in ("likelihood.IVF_shock_observable_mapping", "filter.periodic_solution_state") \
+                        and not key.endswith(("init_regime_history", "init_binding_indicator")) and not isinstance(v, str):
                     a = np.asarray(v, dtype=object).ravel()
                     v = a[0] if a.size == 1 else None if a.size == 0 else v
                 now[key] = v
@@ -419,6 +438,72 @@ def backward_map_regime(regime, start):
     for i in range(len(regime) - 1):
         ind[int(start[i]) - 1:int(start[i + 1]) - 1] = bool(regime[i])
     return ind
+
+
+def _regime_entries(history, k):
+    """``options_.occbin.*.init_regime_history``: a struct array (fields regime, regimestart; with two constraints regime1, ...), a
+    list of such dicts, or a list of pydyn's regimes ``((regime, start), ...)``."""
+    if history is None:
+        return []
+    items = getattr(history, "elems", None)                    # a MATLAB struct array
+    if items is None:
+        if hasattr(history, "get"):
+            items = [history]
+        else:
+            items = list(history.ravel()) if isinstance(history, np.ndarray) else list(history)
+    out = []
+    names = [("regime", "regimestart")] if k == 1 else [(f"regime{j}", f"regimestart{j}") for j in (1, 2)]
+    for e in items:
+        if hasattr(e, "get"):
+            if any(a not in e or b not in e for a, b in names):
+                raise ValueError("options_.occbin.*.init_regime_history: each period needs the fields "
+                                 + ", ".join(x for pair in names for x in pair))
+            e = [(np.ravel(np.asarray(e[a], float)), np.ravel(np.asarray(e[b], float))) for a, b in names]
+        out.append(as_regime(e))
+    return out
+
+
+def initial_regimes(ctx, prefix, smpl):
+    """The regimes the piecewise Kalman filter starts from: ``options_.occbin.<prefix>.init_regime_history`` and
+    ``.init_binding_indicator`` through check_regimes.m, as missing_observations_kalman_filter.m (likelihood) and
+    missing_DiffuseKalmanSmootherH3_Z.m (smoother) build them.  None when neither is given."""
+    o, k = ctx.o, ctx.k
+    hist = _regime_entries(o.get(f"{prefix}.init_regime_history"), k)
+    bi = o.get(f"{prefix}.init_binding_indicator")
+    bi = np.zeros((0, k)) if bi is None else np.asarray(bi, float)
+    if prefix == "smoother":
+        if hist:
+            hist = [hist[0]] + hist
+        elif bi.size and _as_dynare("smoother_binding_indicator_overwritten", ctx.ob.model):
+            # missing_DiffuseKalmanSmootherH3_Z.m replaces the binding indicator by zeros when there is no regime history
+            from .dynare_bugs import warn_outer
+            warn_outer("options_.occbin.smoother.init_binding_indicator has no effect without init_regime_history: Dynare 7.2's "
+                       "smoother replaces it by zeros", UserWarning)
+            bi = np.zeros((0, k))
+    if not hist and not bi.size:
+        return None
+    if bi.size:
+        bi = bi.reshape(-1, 1) if bi.ndim == 1 and k == 1 else np.atleast_2d(bi)
+        if bi.shape[1] != k:
+            raise ValueError(f"options_.occbin.{prefix}.init_binding_indicator needs one column per constraint ({k})")
+        gend = bi.shape[0]
+        if not hist:
+            hist = [base_regime(k)] * max(gend - 1, 1)
+        if len(hist) < gend - 1:
+            raise ValueError(f"options_.occbin.{prefix}: init_binding_indicator has {gend} rows but init_regime_history only "
+                             f"{len(hist)} periods")
+        for j in range(gend - 1):
+            new = []
+            for c, (reg, start) in enumerate(hist[j]):
+                flag = int(bool(bi[j + 1, c]))
+                if reg[0] != flag:
+                    reg, start = (flag,) + tuple(reg), (1,) + tuple(s + 1 for s in start)
+                new.append((tuple(reg), tuple(start)))
+            hist[j] = tuple(new)
+    need = int(o[f"{prefix}.first_period_occbin_update"]) + 1
+    if len(hist) < min(need, smpl + 1):
+        raise ValueError(f"options_.occbin.{prefix}: the initial regimes cover {len(hist)} periods; the filter reads {need}")
+    return hist[:smpl + 3]
 
 
 def _shift_regime(reg):
@@ -1081,7 +1166,8 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
     brute = bool(o["likelihood.brute_force_regime_guess"])
     brute_extra = bool(o["likelihood.brute_force_extra_regime_guess"])
     loss_fn = bool(o["likelihood.loss_function_regime_guess"])
-    best = _algo(ctx, step)
+    guess = bool(o["filter.guess_regime"])          # options_.occbin.filter.guess_regime, for the first tries
+    best = _algo(ctx, step, guess_regime=guess)
     likvec, regvec = [], []
     if best.error_flag == 0:
         likvec, regvec = [best.lik], [best.regimes[0]]
@@ -1091,7 +1177,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
     is_base_pair = tuple(regimes_pair[:2]) == (base, base)
     if best.error_flag:
         if not is_base_pair:
-            best = _algo(ctx, step, regimes0=list(regimes_pair[:2]))
+            best = _algo(ctx, step, regimes0=list(regimes_pair[:2]), guess_regime=guess)
         if best.error_flag == 0:
             likvec, regvec = [best.lik], [best.regimes[0]]
         else:
@@ -1099,7 +1185,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
         info1 = best.error_flag
     else:
         if not is_base_pair:
-            alt = _algo(ctx, step, regimes0=list(regimes_pair[:2]))
+            alt = _algo(ctx, step, regimes0=list(regimes_pair[:2]), guess_regime=guess)
             info1 = alt.error_flag
             if alt.error_flag == 0 and alt.regimes != best.regimes:
                 likvec.append(alt.lik)
@@ -1200,7 +1286,7 @@ def _findmin(ctx, step):
     at the minimum, or None if it fails."""
     di = step.di2
     Z = ctx.Z
-    err_index = np.flatnonzero(np.diag(ctx.Q) != 0)
+    err_index = np.flatnonzero(np.diag(step.Q2) != 0)         # findmin.m: Qt(:,:,2), the shocks of this period
     obs = np.argmax(Z[di] != 0, axis=1)
     obs_decl = ctx.r[obs]
     current_obs = step.y2[di] + ctx.ob.ys[obs_decl]
@@ -1353,7 +1439,7 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     last = len(data_index)
     lik = np.zeros(last)
     P = np.tril(P0) + np.tril(P0, -1).T                  # missing_observations_kalman_filter.m: P = tril(P) + tril(P,-1)'
-    QQ = mt(mt(R, Q), R, tb=True)
+    QQ = mt(mt(R, Q), R, tb=True)                        # heteroskedastic_filter: Q is the first period's, as Dynare
     if lik_init == 2 and harvey == 0 and fpou == 1:
         P = mt(mt(T, P), T, tb=True) + QQ
     oldK = None
@@ -1361,6 +1447,8 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     log_dF = 0.0
     for t in range(1, last + 1):
         di = np.asarray(data_index[t - 1], int)
+        if ctx.Qv is not None:                           # Qvec(:,:,t+1); no steady-state shortcut
+            QQ = mt(mt(R, ctx.Qv[:, :, t]), R, tb=True)
         if not notsteady:
             lik[t - 1] = log_dF + len(di) * LOG2PI
         elif di.size == 0:
@@ -1394,7 +1482,7 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
             lik[t - 1] = log_dF + len(di) * LOG2PI
             K = mt(mt(P, z.T), iF)
             P = mt(mt(T, P - mt(mt(K, z), P)), T, tb=True) + QQ
-            if t >= no_more_missing:
+            if t >= no_more_missing and ctx.Qv is None:
                 kv = K.ravel(order="F")
                 notsteady = oldK is None or float(np.max(np.abs(kv - oldK))) > riccati_tol
                 oldK = kv
@@ -1473,7 +1561,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
         return out
     compiled = None
-    if fpou == 1 and use_updated and likUB is None and ctx.Qv is None and nk == 1 and not want_PK:
+    if fpou == 1 and use_updated and likUB is None and ctx.Qv is None and nk == 1 and not want_PK and not o["filter.guess_regime"]:
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
@@ -1510,7 +1598,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         a1[:, i] = a
         P1[i] = P
         C, R, T = CC[t], RR[t], TT[t]
-        QQ = R @ ctx.Qt(i) @ R.T
+        QQ = R @ ctx.Qt(i) @ R.T          # univariate filter at t = 1 (missing_DiffuseKalmanSmootherH3_Z.m)
         if t == 1:
             Pinit, ainit = P1[0].copy(), a1[:, 0].copy()
         di = data_index[i]
@@ -1550,7 +1638,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                     PKk[j, :, :, t + j] = Pf
             continue
         if t < fpou or not use_updated:
-            # the linear branch (Dynare uses it before first_period_occbin_update)
+            # the linear branch (Dynare uses it before first_period_occbin_update): the prediction of period t + 1 has that
+            # period's shock covariance (heteroskedastic_filter: Qvec(:,:,t+1))
+            QQ = R @ ctx.Qt(t) @ R.T
             if len(di) == 0:
                 a = T @ a + C
                 P = T @ P @ T.T + QQ
@@ -1644,6 +1734,7 @@ def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presampl
     the initial prediction and covariance (period 1). ``LIK`` is minus the log likelihood."""
     if kalman_tol is not None:
         ctx.kalman_tol = float(kalman_tol)
+    kw.setdefault("regimes_init", initial_regimes(ctx, "likelihood", Y.shape[1]))
     res = _pkf_forward(ctx, Y, a, P, data_index, presample, **kw)
     if not res.error_code:
         res.regimes = res.regimes[:Y.shape[1]]
@@ -1994,6 +2085,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     # --- 2. real-time smoother
     rdf = ldf                                   # the diffuse periods ignore the constraints
     rt = _pkf_forward(ctx, Y, a_init, P_init, data_index, univariate=True, check_inf=False,
+                      regimes_init=initial_regimes(ctx, "smoother", T),
                       first_period_occbin_update=fpou_s, want_PK=want_PK, diffuse=rdf)
     rt_ok = rt.error_code == 0
     periodic = rt.periodic_periods if rt_ok else np.zeros(0, int)

@@ -934,7 +934,8 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
                                   "period Dynare stops: 'StateVector' undefined)")
     trace = [None] * last
     ctx.kalman_tol = float(kalman_tol)
-    res = _of._pkf_forward(ctx, Y, a, P, data_index, presample, trace=trace, check_inf=False)
+    res = _of._pkf_forward(ctx, Y, a, P, data_index, presample, trace=trace, check_inf=False,
+                           regimes_init=_of.initial_regimes(ctx, "likelihood", Y.shape[1]))
     use_updated = bool(o["likelihood.use_updated_regime"])
     stop = res.error_period if res.error_code else last + 1
     raw = 2.0 * np.asarray(res.lik) if not res.error_code else np.asarray(res.lik).copy()

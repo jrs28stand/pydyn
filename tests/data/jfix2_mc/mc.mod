@@ -1,0 +1,10 @@
+var y x; varexo e; parameters a b; a=0.5; b=0.9;
+model;
+y = a*y(+1) + x;
+x = b*x(-1) + e - 0.01*x(-1)^3;
+end;
+initval; y=0; x=0; end;
+steady;
+shocks; var e; stderr 0.1; end;
+init = [0 1 2; 0 0.5 1];
+S = extended_path_mc(init, 5, 3, [], options_, M_, oo_);

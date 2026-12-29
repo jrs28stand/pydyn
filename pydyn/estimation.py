@@ -4140,8 +4140,7 @@ class Estimation:
         elif loaded_hessian is not None:
             out.hessian = loaded_hessian
             self._finish_hessian(out)
-        elif compute_hessian and steps[-1] == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        elif compute_hessian and steps[-1] == 5 and self._newrat_keeps_hessian():
             # dynare_estimation_1.m: newrat with Hessian=0 or 2 keeps the outer product of gradients of the optimiser
             from . import newrat as _newrat
             out.hessian = _newrat.newrat_hessian(self, self.last_newrat, -out.log_posterior)
@@ -4174,11 +4173,17 @@ class Estimation:
         with _persistent_state_kept(self.model):     # Dynare takes fval from the optimiser
             lp = self.log_posterior(x)
         tmp = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp, success=True, message="", nfev=0)
-        if step == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        if step == 5 and self._newrat_keeps_hessian():
             from . import newrat as _newrat
             return _newrat.newrat_hessian(self, self.last_newrat, -lp)
         return self._hessian_at(tmp).hessian
+
+    def _newrat_keeps_hessian(self):
+        """dynare_estimation_1.m: after mode_compute=5 with Hessian=0 or 2 and dsge_likelihood (no other objective function) the
+        Hessian is the outer product of gradients; else hessian.m computes it."""
+        from . import newrat as _newrat
+        return not self.analytic_derivation and bool(getattr(self, "last_newrat", None)) \
+            and self.last_newrat.get("newratflag", 1) != 1 and _newrat.has_contributions(self)
 
     def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized

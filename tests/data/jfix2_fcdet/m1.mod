@@ -1,0 +1,11 @@
+var y x; varexo e; varexo_det z; parameters rho ybar; rho=0.8; ybar=2;
+model;
+log(y) = (1-rho)*log(ybar) + rho*log(y(-1)) + e + 0.1*(z-1);
+x = y + y(+1)*0.5;
+end;
+initval; y=2; x=3; z=1; end;
+steady;
+shocks; var e; stderr 0.02; var z; periods 1:2; values 1.1; end;
+estimated_params; stderr e, 0.02, 0.001, 1, inv_gamma_pdf, 0.02, inf; end;
+varobs y;
+estimation(datafile='d.m', mode_compute=0, loglinear, forecast=6, smoother, nograph) y x;

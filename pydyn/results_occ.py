@@ -556,6 +556,9 @@ class OccbinMixin:
             sm = R.struct_get(oo, "occbin.smoother")
             if not isinstance(sm, Struct):
                 raise MatlabError("occbin.irfs: smoother must be run before requesting GIRFs based on smoothed results")
+            if "etahat" not in sm:
+                raise MatlabError("occbin.irfs: GIRFs based on smoothed results need the smoother's results, which "
+                                  "options_.occbin.smoother.store_results = false left out of oo_")
             base[0] = _num(sm["etahat"])[:, t0]
             init = R.col(_num(sm["alphahat"])[_num(oo["dr"]["inv_order_var"]).ravel(order="F").astype(int) - 1, t0 - 1])
         options = R.struct_set(options, "occbin.simul.endo_init", init)

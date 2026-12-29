@@ -36,6 +36,18 @@ def _empty(v):
     return isinstance(v, np.ndarray) and v.size == 0
 
 
+#: places where Dynare 7.2 looks wrong and no ruling has been given: pydyn does as Dynare in both modes (a key taken out of this set
+#: gives the default mode the corrected behaviour)
+AS_DYNARE = {
+    "mc_initial_first_column",        # extended_path_mc.m: replication i starts from initialconditions(:,1), not (:,i)
+}
+
+
+def _as_dynare(key, model):
+    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 class ExtendedPathMixin:
     # ------------------------------------------------------------------------------ the statement
     def st_extended_path(self, st):
@@ -343,20 +355,30 @@ class ExtendedPathMixin:
         _ds.HOST = self
         m = self.model
         n, nx = m.n_endo, m.n_exo
-        c = self._ep_prepare(initial, samplesize, "extended_path_mc")
+        R = int(_ml.scalar(replic, "extended_path_mc: replic"))
+        given = None
+        if not _empty(initial):              # one column, or one per replication
+            given = np.atleast_2d(np.asarray(farr(initial), float))
+            if given.shape[0] != n:
+                raise MatlabError("extended_path: the initial conditions must have one row per endogenous variable")
+        c = self._ep_prepare(initial if given is None else _R().mat(given[:, :1]),
+                             samplesize, "extended_path_mc")
         sample, order, o, ss, xss, y0 = c["sample"], c["order"], c["o"], c["ss"], c["xss"], c["y0"]
         o_ = c["o_"]
         if order > 0:
             raise Unsupported("extended_path_mc with a stochastic extended path (options_.ep.stochastic.order > 0: Dynare's own "
                               "function does not set up the tree there)", "function")
-        R = int(_ml.scalar(replic, "extended_path_mc: replic"))
-        init = np.asarray(farr(initial), float) if not _empty(initial) else y0.reshape(-1, 1)
-        if init.ndim == 2 and init.shape[1] == 1:
+        init = y0.reshape(-1, 1) if given is None else given
+        if init.shape[1] == 1:
             init = np.tile(init, (1, R))
         elif init.shape[1] != R:
             raise MatlabError("extended_path_mc: Wrong size. Number of columns in first argument should match the value of the third argument!")
-        if init.shape[0] != n:
-            raise MatlabError("extended_path: the initial conditions must be a vector with one value per endogenous variable")
+        # extended_path_mc.m starts every replication from the first column (initialconditions(:,1)), whatever the others hold
+        if _as_dynare("mc_initial_first_column", m):
+            if np.any(init != init[:, :1]):
+                self.warnings.append("extended_path_mc: every replication starts from the first column of the initial conditions, "
+                                     "as in Dynare 7.2")
+            init = np.tile(init[:, :1], (1, R))
         if _empty(exogenous):
             exo3 = None
         else:
