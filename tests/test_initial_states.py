@@ -214,6 +214,9 @@ def test_dynare_bug_slice_init_state_missing_ys0_is_registered_and_replicated():
         rotated_draws = False
         calls = []
 
+        def tied(self, theta):
+            return False
+
         def ys_of(self, th):
             return np.zeros(3)
 

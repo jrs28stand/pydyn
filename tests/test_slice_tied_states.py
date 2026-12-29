@@ -125,3 +125,25 @@ def test_untied_models_are_not_concerned(tmp_path):
                          estimate_initial_states_endogenous_prior=True, posterior_sampling_method="slice")
         est.sample(replic=3, nblocks=1, seed=1)
     assert not any(BUG in str(w.message) for w in seen)
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_occbin_early_rejection_gives_the_same_draws(tmp_path):
+    from pydyn.occbin_estimation import OccbinEstimation
+    from test_init_state_draw import OBC, OBC_DATA2, _states
+    text = OBC.replace("var q r rlag rnot;", "var q r rlag rnot w;").replace("rhop*q(-1)", "rhop*(w(-1)/phip+q(-1))/2").replace(
+        "end; steady;", "w = phip*q; end; steady;", 1)
+    out = []
+    for fast in (False, True):
+        est, st, x, b = _states(tmp_path, text, series=OBC_DATA2, cls=OccbinEstimation, fast_rejection=fast)
+        assert st.tied(x)
+        r = Source(2)
+        rejection = (lambda v, thr: est.rejection_log_posterior(v, thr, bounds=b)) if fast else None
+        for _ in range(12):
+            x, lp, _, _ = slice_iteration(lambda v: est.log_posterior(v, bounds=b), x, b[0], b[1], np.full(est.n, 0.2), r, None, False, None,
+                                          rejection, init_states=st)
+        assert lp == pytest.approx(est.log_posterior(x, bounds=b), abs=1e-8)
+        w, phip, q = (x[est.names.index(v)] for v in ("init w", "phip", "init q"))
+        assert w == pytest.approx(phip * q, abs=1e-10)
+        out.append(x)
+    np.testing.assert_allclose(*out, rtol=0, atol=1e-10)
