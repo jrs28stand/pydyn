@@ -361,8 +361,8 @@ class _Batched:
     @property
     def last_error(self):
         """Why the last member without a solution has none (worked out when it is read, see ``obc_irf._Postponed``)."""
-        if not isinstance(self._last_error, str):
-            self._last_error = str(self._last_error.error())
+        if callable(self._last_error):
+            self._last_error = self._last_error()
         return self._last_error
 
     @last_error.setter
@@ -374,6 +374,14 @@ class _Batched:
 
     def step(self, X, U):
         N = U.shape[1]
+        if isinstance(self, EngineTransition) and self.eng.unsettled is None:
+            from . import enkf_kernel as _ek
+            got = _ek.step(self, X, U)
+            if got is not None:
+                Xn, failed, self.binding, error = got
+                if failed is not None:
+                    self.last_error = error
+                return Xn, failed
         eng = getattr(self, "eng", None) if _rl.regroup() else None      # (the products of the parts of a batch round differently)
         try:
             if eng is not None:                           # the engine names the members without a solution
@@ -387,8 +395,7 @@ class _Batched:
             err = eng.failures[max(eng.failures)]
             if isinstance(err, OBCError):
                 eng.h.annotate_horizon(err)
-                err = str(err)
-            self.last_error = err
+            self.last_error = str(err) if isinstance(err, Exception) else err.error
             Xn[:, failed], flags[failed] = 0.0, False
             return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:

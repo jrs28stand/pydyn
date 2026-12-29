@@ -1054,7 +1054,7 @@ typedef struct {
     double *share;                                       /* T x nc */
     double *stats;                                       /* T x 2: smallest eigenvalue (NaN: nothing observed), v' S^-1 v / number observed */
     /* members without a solution of the fast solver, handed over */
-    int *open; double *wopen; uint8_t *fopen_, *failed;  /* N; N x nws; N x nc; N */
+    int *open; double *wopen; uint8_t *fopen_, *failed, *flags;      /* N; N x nws; N x nc; N; NULL or N x nc: the binding constraints */
     int nopen, t, phase, spare, where;
     double info;
     /* everything of the result (dim > 0): X (dim x N) = y1, [y2], o, total */
@@ -1305,6 +1305,7 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
         unsigned on = 0;
         for (int j = 0; j < f->n; j++) if (f->ix[j] % h->len == 0 && (l->regime ? fabs(xs[j]) > tol : xs[j] > tol)) on |= 1u << h->jb[f->ix[j] / h->len];
         for (int c = 0; c < h->nc; c++) sh[c] += on >> c & 1;
+        if (h->flags) for (int c = 0; c < h->nc; c++) h->flags[i * h->nc + c] = on >> c & 1;
         const double *c[64 * WORDS];
         for (int j = 0; j < f->n; j++) c[j] = h->V0t + (size_t)f->ix[j] * (size_t)nt;
         for (int j = 0; j < nt; j++) dv[j] = 0.0;
@@ -1325,6 +1326,7 @@ static void settle(enkf_t *h, wk_t *k, int t)
         const double *w = h->wopen + (size_t)i * (size_t)nw;
         if (h->failed[m]) continue;
         for (int c = 0; c < h->nc; c++) sh[c] += h->fopen_[(size_t)i * (size_t)h->nc + (size_t)c] != 0;
+        if (h->flags) memcpy(h->flags + m * h->nc, h->fopen_ + i * h->nc, (size_t)h->nc);
         for (int j = 0; j < nw; j++) if (w[j] != 0.0) { const double *v = h->V0t + (size_t)j * (size_t)nt; for (int c = 0; c < nt; c++) k->tp[(size_t)c * nn + (size_t)m] += v[c] * w[j]; }
         if (h->dim) memcpy(k->W + (size_t)m * (size_t)nw, w, sizeof(double) * (size_t)nw);
     }
@@ -1438,12 +1440,10 @@ end:
     return code;
 }
 
-/* Periods from h->t on.  0: done; 1: members h->open[0 .. nopen-1] of period t need the complete search (their wedges into wopen, binding constraints
- * into fopen_, failed, which is 1 on return where a regime change beyond the horizon was asked for), then call again; 2: a series without spread (h->where); 3: singular forecast covariance (h->info); 4: not finite; 9: LAPACK */
-int pydyn_enkf_run(lcp_t *l, enkf_t *h)
+static wk_t *prepare(const lcp_t *l, enkf_t *h)
 {
-    const int N = h->N, ns = h->ns, nx = h->nx, m = ns + nx, p = h->p, dim = h->dim;
-    const size_t nn = (size_t)N, nz = (size_t)(h->ngt + h->nxx + m), rows = (size_t)(dim > m ? dim : m);
+    const int nx = h->nx, m = h->ns + nx, p = h->p, dim = h->dim;
+    const size_t nn = (size_t)h->N, nz = (size_t)(h->ngt + h->nxx + m), rows = (size_t)(dim > m ? dim : m);
     if (!h->work) {
         wk_t *k = (wk_t *)xmalloc(sizeof(wk_t));
         const size_t a = (size_t)(m > p ? m : p) * nn;
@@ -1464,7 +1464,16 @@ int pydyn_enkf_run(lcp_t *l, enkf_t *h)
         k->q = (double *)xmalloc(sizeof(double) * (size_t)l->nr);
         h->work = k;
     }
-    wk_t *k = (wk_t *)h->work;
+    return (wk_t *)h->work;
+}
+
+/* Periods from h->t on.  0: done; 1: members h->open[0 .. nopen-1] of period t need the complete search (their wedges into wopen, binding constraints
+ * into fopen_, failed, which is 1 on return where a regime change beyond the horizon was asked for), then call again; 2: a series without spread (h->where); 3: singular forecast covariance (h->info); 4: not finite; 9: LAPACK */
+int pydyn_enkf_run(lcp_t *l, enkf_t *h)
+{
+    const int N = h->N, ns = h->ns, nx = h->nx, dim = h->dim;
+    const size_t nn = (size_t)N;
+    wk_t *k = prepare(l, h);
     for (; h->t < h->T; h->t++) {
         const int t = h->t;
         if (!h->phase) {
@@ -1499,6 +1508,21 @@ int pydyn_enkf_run(lcp_t *l, enkf_t *h)
         }
         h->phase = 0;
     }
+    return 0;
+}
+
+/* One period of the members X at the shocks U, without data (enkf.EngineTransition.step): 1 and 0 as in pydyn_enkf_run */
+int pydyn_enkf_step(lcp_t *l, enkf_t *h)
+{
+    wk_t *k = prepare(l, h);
+    if (!h->phase) {
+        if (h->order == 2) memcpy(h->Uz, h->x1, sizeof(double) * (size_t)h->ns * (size_t)h->N);
+        transition(l, h, k, 0);
+        h->phase = 1;
+        if (h->nopen) return 1;
+    }
+    settle(h, k, 0);
+    complete(h, k, h->Uz);
     return 0;
 }
 

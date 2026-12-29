@@ -46,7 +46,7 @@ class _Postponed:
         except (OBCError, np.linalg.LinAlgError) as err:
             if isinstance(err, OBCError):
                 self.h.annotate_horizon(err)
-            return err
+            return str(err)
         raise AssertionError("a point given up as without a solution has one")            # (cannot happen: HigherOrderRegime.hopeless)
 
 

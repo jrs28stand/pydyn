@@ -18,7 +18,7 @@ from . import obc_kernel as _ok
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 _INTS = ("N", "T", "p", "ns", "nx", "nt", "order", "nq", "ngt", "nxx", "nws", "nc", "nb", "len", "orth", "n", "dim", "npc")
 _IN = ("Z", "rootQ", "H", "Y", "B", "Qd", "c2", "Fs", "qa", "qb", "gt", "xa", "xb", "G", "Gt", "q0", "Gf", "q0f", "V0t", "jb", "row0")
-_OUT = ("s", "x1", "U", "Uz", "lik", "share", "stats", "open", "wopen", "fopen", "failed")
+_OUT = ("s", "x1", "U", "Uz", "lik", "share", "stats", "open", "wopen", "fopen", "failed", "flags")
 _COUNT = ("nopen", "t", "phase", "spare", "where")
 _ALL = ("X", "ghx", "ghu", "Qf", "c2f", "P", "V0", "ist", "ov", "pc", "predicted", "filtered", "prior", "post", "shp", "shs")
 
@@ -40,8 +40,8 @@ def library():
         L.pydyn_enkf_set.restype = None
         L.pydyn_enkf_set.argtypes = [_vp] * 3
         L.pydyn_enkf_set(*[ctypes.cast(getattr(B, s), _vp) for s in names])
-        L.pydyn_enkf_run.restype = _i
-        L.pydyn_enkf_run.argtypes = [_vp, _vp]
+        for f in (L.pydyn_enkf_run, L.pydyn_enkf_step):
+            f.restype, f.argtypes = _i, [_vp, _vp]
         L.pydyn_enkf_burnin.restype = None
         L.pydyn_enkf_burnin.argtypes = [_i] * 6 + [_vp] * 11
         L.pydyn_enkf_free.restype = None
@@ -193,6 +193,77 @@ def _message(trans, last):
     return str(last)
 
 
+def _rules(trans, obs):
+    key = tuple(int(v) for v in obs)
+    kept = trans.__dict__.setdefault("_enkf_rules", {})
+    if key not in kept:
+        kept[key] = Rules(trans, obs)
+    return kept[key]
+
+
+def _settle(trans, c, d, limit, last):
+    """The complete search for the members that a period left open: those without a solution (it stops after more than ``limit``), and ``last`` or how to get
+    the last error (see ``_message``)."""
+    from .obc import OBCError
+    bad = []
+    for j in range(c.nopen):
+        i = int(d["open"][j])
+        beyond, d["failed"][i] = bool(d["failed"][i]), 0
+        got = err = None
+        try:
+            got = _complete_search(trans, d, i, beyond, False)
+        except (OBCError, np.linalg.LinAlgError) as exc:
+            err = exc
+        if got is not None:
+            d["wopen"][j], d["fopen"][j] = got
+        else:
+            bad.append(i)
+            d["failed"][i] = 1
+            if err is None:                            # not needed yet: how to get it
+                last = {k: d[k][:, i:i + 1].copy() for k in ("s", "U", "Uz")}, beyond
+            else:
+                last = err
+            if len(bad) > limit:
+                break
+    return bad, last
+
+
+def step(trans, X, U):
+    """``EngineTransition.step``: ``(X_new, failed or None, binding (N, n_c), last error)``, or None if the Python code has to run."""
+    h = trans.h
+    L = library()
+    N = U.shape[1]
+    if L is None or h.order > 2 or h.cubature:
+        return None
+    rules = _rules(trans, ())
+    if not rules.ok:
+        return None
+    n, dim, nws, nc, nx, ns = trans.n, trans.dim, h.nws, h.n_c, trans.n_exo, len(h.ist)
+    X = np.array(X, float, order="C")
+    c = _Filter(N=N, T=1, p=0, orth=0, dim=dim, **rules.dims)
+    d = dict(rules.maps, **rules.full, s=X[dim - n:][rules.sv], x1=X[h.ist], U=_dbl(U), Uz=np.zeros((ns, N)), share=np.zeros((1, nc)), open=np.zeros(N, np.int32),
+             fopen=np.zeros((N, nc), np.uint8), failed=np.zeros(N, np.uint8), flags=np.zeros((N, nc), np.uint8), X=X)
+    for k, x in d.items():
+        setattr(c, k, None if x is None else x.ctypes.data)
+    ref, last = ctypes.byref(c), ""
+    try:
+        if L.pydyn_enkf_step(rules.solver.h, ref):
+            d["wopen"] = np.zeros((c.nopen, nws))
+            c.wopen = d["wopen"].ctypes.data
+            bad, last = _settle(trans, c, d, trans.max_failed, last)
+            if len(bad) > trans.max_failed:
+                return None
+            L.pydyn_enkf_step(rules.solver.h, ref)
+    finally:
+        L.pydyn_enkf_free(ref)
+    trans.eng.counts["solves"] += N
+    failed = d["failed"] != 0
+    if failed.any():
+        X[:, failed] = 0.0
+        return X, failed, d["flags"] != 0, lambda: _message(trans, last)
+    return X, None, d["flags"] != 0, ""
+
+
 def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     """The filter: a dict of ``lik`` (T,), ``share`` (T, n_c), ``stats`` (T, 2), ``failed`` [(period, members)], ``last_error`` and, with
     ``everything``, ``predicted``, ``filtered`` (T, dim), with ``store`` also the smoother's arrays; None: the Python code has to run."""
@@ -204,11 +275,7 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     ns, nx = len(h.ist), trans.n_exo
     if L is None or h.order > 2 or h.cubature or N <= ns + nx + 2 or not T or not p:
         return None
-    key = tuple(int(v) for v in obs)
-    kept = trans.__dict__.setdefault("_enkf_rules", {})
-    if key not in kept:
-        kept[key] = Rules(trans, obs)
-    rules = kept[key]
+    rules = _rules(trans, obs)
     if not rules.ok:
         return None
     X = np.ascontiguousarray(trans.initial(draws), float)
@@ -235,26 +302,7 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
             code = L.pydyn_enkf_run(rules.solver.h, ref)
             if code != 1:
                 break
-            bad = []
-            for j in range(c.nopen):
-                i = int(d["open"][j])
-                beyond, d["failed"][i] = bool(d["failed"][i]), 0
-                got = err = None
-                try:
-                    got = _complete_search(trans, d, i, beyond, False)
-                except (OBCError, np.linalg.LinAlgError) as exc:
-                    err = exc
-                if got is not None:
-                    d["wopen"][j], d["fopen"][j] = got
-                else:
-                    bad.append(i)
-                    d["failed"][i] = 1
-                    if err is None:                            # not needed yet: how to get it
-                        last = {k: d[k][:, i:i + 1].copy() for k in ("s", "U", "Uz")}, beyond
-                    else:
-                        last = err
-                    if len(bad) > limit:
-                        break
+            bad, last = _settle(trans, c, d, limit, last)
             if bad:
                 if len(bad) > limit:
                     raise EnKFError(f"period {c.t + 1}: the solver failed for more than {limit} of {N} members "
