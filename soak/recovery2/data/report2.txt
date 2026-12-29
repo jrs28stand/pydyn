@@ -522,29 +522,29 @@ e ( 5)          6.7        8.1        8.8        9.8       16.5        8.4      
 5. IMPULSE RESPONSES: median whole-path error relative to the true response (%), shocks of one true s.d., median over
    datasets and variables.  other = at the bound (nkbase, sw); for borrow, whose limit binds normally, the slack regime.
 
-borrow me1-1, 10 datasets  (50 fits have no responses: not yet computed or no solution)
+borrow me1-1, 20 datasets
    state  m        em       eu       ev
-   normal a        21       21       16
-   normal b        44       23       36
-   normal e        19       12       14
-   normal c        22       34       36
-   normal d        16       10       17
-   other  a        38       23       22
-   other  b       103       31       60
-   other  e        44       18       30
-   other  c        60       44       46
-   other  d        40       15       44
+   normal a        22       19       12
+   normal b        36       22       36
+   normal e        18       13       19
+   normal c        22       26       31
+   normal d        15        9       16
+   other  a        36       20       20
+   other  b        80       29       50
+   other  e        38       17       32
+   other  c        43       31       46
+   other  d        28       12       39
 
-nkbase me1-1, 3 datasets  (47 fits have no responses: not yet computed or no solution)
+nkbase me1-1, 8 datasets  (18 fits have no responses: not yet computed or no solution)
    state  m      epsA     epsd     epsm  epsmu_I   epsphi
-   normal a        16      112       27       42       52
-   normal b        17       32       25       35       65
-   normal e        12       28        7       36       17
-   normal d        12       29        4       35       13
-   other  a        29      103       35       69       62
-   other  b        24       67       22       52       73
-   other  e        26       34        6       46       27
-   other  d        24       33        4       46       27
+   normal a        23      112       25       59       52
+   normal b        18       52       18       33       60
+   normal e         5       30        5       14       27
+   normal d         5       29        5       14       23
+   other  a        38       98       19       75       70
+   other  b        69       66       17       81       73
+   other  e        14       29        6       27       34
+   other  d         8       29        5       33       32
 
 sw me1-1, 6 datasets
    state  m        ea       eb       eg       em    epinf      eqs       ew
@@ -558,5 +558,11 @@ sw me1-1, 6 datasets
 6. MCMC (first fifth of each chain dropped).  Posterior mean/truth - 1, share of 95% intervals holding the truth,
    smallest and median effective draws over parameters.  A chain below a few hundred effective draws is not usable.
   borrow ds1 b me1-1:  10000 draws, acceptance 0.06, median |mean/truth-1|  12.1%, cover 0.71, ess min 33 median 95
-  borrow ds1 d me1-1:   1030 draws, acceptance 0.17, median |mean/truth-1|   6.2%, cover 0.71, ess min 16 median 31
-  borrow ds1 e me1-1:   9302 draws, acceptance 0.23, median |mean/truth-1|   7.7%, cover 0.86, ess min 206 median 336
+  borrow ds1 d me1-1:  10000 draws, acceptance 0.21, median |mean/truth-1|   6.5%, cover 0.86, ess min 145 median 286
+  borrow ds1 e me1-1:  10000 draws, acceptance 0.23, median |mean/truth-1|   7.7%, cover 0.86, ess min 230 median 373
+  borrow ds2 b me1-1:  10000 draws, acceptance 0.07, median |mean/truth-1|   5.3%, cover 0.71, ess min 31 median 42
+  borrow ds2 d me1-1:  10000 draws, acceptance 0.20, median |mean/truth-1|   2.8%, cover 1.00, ess min 238 median 313
+  borrow ds2 e me1-1:  10000 draws, acceptance 0.25, median |mean/truth-1|   1.6%, cover 1.00, ess min 306 median 334
+  borrow ds3 b me1-1:  10000 draws, acceptance 0.02, median |mean/truth-1|   4.9%, cover 0.43, ess min 4 median 11
+  borrow ds3 d me1-1:   3623 draws, acceptance 0.19, median |mean/truth-1|   4.3%, cover 1.00, ess min 29 median 83
+  borrow ds3 e me1-1:  10000 draws, acceptance 0.23, median |mean/truth-1|   6.9%, cover 0.71, ess min 195 median 300
