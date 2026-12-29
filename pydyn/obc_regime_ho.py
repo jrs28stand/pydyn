@@ -270,6 +270,19 @@ class HigherOrderRegime(HigherOrderNews):
         z, w, info, _ = rb._search(Ycv, a, maxit, "news", z0, selection, lcp_fn, base_fn)
         return z, w, info
 
+    def hopeless(self, a, A, beyond):
+        """True if ``solve_inputs`` is known to end in an error for a point that the compiled iteration left open (``beyond``: because it wants a
+        regime change after the horizon): what remains after the iteration needs the integer programme, which ``milp_time_limit = 0`` rules
+        out.  The linear programme that tells whether the point has no solution at all is then of interest for the message only."""
+        rb = self.rb
+        if beyond:
+            return True
+        if rb.milp_time_limit > 0:
+            return False
+        if rb._tie is None or not rb._tie.get("mirror"):
+            return True
+        return rb.lcp_from(a, A[rb._tie["primary"]])[2] is not None
+
     # ----------------------------------------------------------------------------------------- simulation
     def simulate(self, shocks, init=None, selection="occbin"):
         """Simulate under unanticipated shocks; the same dict as ``HigherOrderNews.simulate`` (levels, declaration order), with the wedges of all
@@ -464,12 +477,14 @@ class HigherOrderRegime(HigherOrderNews):
         wants a regime change beyond the horizon, or has a singular block): the caller runs the full search on it."""
         rb, T, N, nc, k = self.rb, self.T, self.N, self.n_c, len(self.rb._cv)
         P = pa.shape[0]
+        self._beyond = None                                # the points that want a regime change beyond the horizon, if the kernel tells
         if maxit == 60 and P:
             from . import obc_kernel as _ok
             kernel = _ok.regime(rb)
             if kernel is not None:                         # (vb0 is the first step of the same iteration)
                 w, ok = kernel.solve(np.vstack([pa.T, pY.reshape(P, N * k).T]))
                 w[:, ~ok] = 0.0
+                self._beyond = kernel.beyond
                 return w.T, ok
         Z = np.zeros((P, N, nc), bool)
         W = np.zeros((P, self.nws))

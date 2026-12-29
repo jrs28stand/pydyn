@@ -352,7 +352,18 @@ class SecondOrderTransition:
 class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
-    last_error = ""
+    _last_error = ""
+
+    @property
+    def last_error(self):
+        """Why the last member without a solution has none (worked out when it is read, see ``obc_irf._Postponed``)."""
+        if not isinstance(self._last_error, str):
+            self._last_error = str(self._last_error.error())
+        return self._last_error
+
+    @last_error.setter
+    def last_error(self, value):
+        self._last_error = value
 
     def _advance(self, X, U):                             # (X_new, binding (N, n_c))
         raise NotImplementedError
@@ -369,9 +380,11 @@ class _Batched:
                 return Xn, None
             failed = np.zeros(N, bool)
             failed[list(eng.failures)] = True
-            for err in eng.failures.values():
+            err = eng.failures[max(eng.failures)]
+            if isinstance(err, OBCError):
                 eng.h.annotate_horizon(err)
-            self.last_error = str(err)
+                err = str(err)
+            self.last_error = err
             Xn[:, failed], flags[failed] = 0.0, False
             return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:
@@ -717,7 +730,6 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
                                 "solve_failure", t + 1)
             res.failed_members += nf
             res.failed_periods.append((t + 1, nf))
-            res.last_error = trans.last_error
             X = _replace_failed(X, failed)
         if s["clip"] > 0:
             X = _clip_members(X, rows, s["clip"])
@@ -800,6 +812,8 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         if store:
             st["post"][t] = X
             st["shocks"][t] = Ut
+    if res.failed_members:
+        res.last_error = trans.last_error
     res.LIK = float(lik[presample:].sum())
     if not np.isfinite(res.LIK):
         raise EnKFError("the likelihood is NaN or Inf", "not_finite")

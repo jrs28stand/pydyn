@@ -17,9 +17,9 @@ from . import obc_kernel as _ok
 
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 _INTS = ("N", "T", "p", "ns", "nx", "nt", "order", "nq", "ngt", "nxx", "nws", "nc", "nb", "len", "orth", "n", "dim", "npc")
-_IN = ("Z", "rootQ", "H", "Y", "B", "Qd", "c2", "Fs", "qa", "qb", "gt", "xa", "xb", "G", "Gt", "q0", "V0t", "jb", "row0")
+_IN = ("Z", "rootQ", "H", "Y", "B", "Qd", "c2", "Fs", "qa", "qb", "gt", "xa", "xb", "G", "Gt", "q0", "Gf", "q0f", "V0t", "jb", "row0")
 _OUT = ("s", "x1", "U", "Uz", "lik", "share", "stats", "open", "wopen", "fopen", "failed")
-_COUNT = ("nopen", "t", "phase", "code", "where")
+_COUNT = ("nopen", "t", "phase", "spare", "where")
 _ALL = ("X", "ghx", "ghu", "Qf", "c2f", "P", "V0", "ist", "ov", "pc", "predicted", "filtered", "prior", "post", "shp", "shs")
 
 
@@ -110,6 +110,12 @@ class Rules:
         i32 = lambda x: np.ascontiguousarray(x, np.int32)                                       # noqa: E731
         self.maps = dict(B=B, Qd=_dbl(Q[r]), c2=_dbl(c2[r]), Fs=_dbl(np.hstack([h.ghxs, h.ghus])), qa=i32(a), qb=i32(b), gt=i32(gt),
                          xa=i32(h._iu[xx] if two else xx), xb=i32(h._ju[xx] if two else xx), G=self.G, Gt=Gt, q0=_dbl(q0), V0t=_dbl(V0[:, rows]), jb=i32(jb), row0=i32(row0))
+        fun = self.solver.functions
+        self.maps["Gf"] = self.maps["q0f"] = None
+        if fun is not None and len(fun[1]) <= len(h.rb._cv):                                     # affine conditions: their own rows
+            rowsG = self.G[h.nws:].reshape(h.N, len(h.rb._cv), -1)
+            self.maps["Gf"] = _dbl(np.einsum("fv,tvz->ftz", fun[0], rowsG).reshape(len(fun[1]) * h.N, -1).T)
+            self.maps["q0f"] = _dbl((fun[1][:, None] + np.einsum("fv,tv->ft", fun[0], q0[h.nws:].reshape(h.N, -1))).ravel())
         self.full = dict(ghx=_dbl(h.ghx), ghu=_dbl(h.ghu), Qf=_dbl(Q), c2f=c2, P=_dbl(P[:, pc]), V0=V0, ist=i32(h.ist), ov=i32(ov), pc=i32(pc))
         self.sv = sv
 
@@ -123,8 +129,9 @@ def _stacked(draws, T, nx, p):
     return Z
 
 
-def _complete_search(trans, d, i):
-    """``Engine``'s complete search for member ``i`` of a period: (wedges, binding constraints), or its error."""
+def _complete_search(trans, d, i, beyond, error):
+    """``Engine``'s complete search for member ``i`` of a period: ``(wedges, binding constraints)``, or its error; None if there is none for sure and
+    the ``error`` is not asked for.  ``beyond``: the compiled iteration ended in a regime change after the horizon."""
     h, n = trans.h, trans.n
     s, u = d["s"][:, i], d["U"][:, i]
     prev = np.zeros(n)
@@ -136,11 +143,26 @@ def _complete_search(trans, d, i):
     else:
         y1, y2 = h.ghx @ s + h.ghu @ u, np.zeros(n)
     if h.news is None:
-        a, Ycv, A = h.inputs_from_state(y1, y2, np.zeros(n), prev, u)
-        z, w, _info = h.solve_inputs(np.array(a), np.array(Ycv), np.array(A))
+        a, Ycv, A = (np.array(x) for x in h.inputs_from_state(y1, y2, np.zeros(n), prev, u))
+        if not error and h.hopeless(a, A, beyond):
+            return None
+        z, w, _info = h.solve_inputs(a, Ycv, A)
         return w, np.asarray(z[0], bool)
     w = h._solve(np.array(h.gap_from_state(y1, y2, np.zeros(n), prev, u)))
     return w, w.reshape(h.n_c, -1)[:, 0] > 1e-9 * max(1.0, float(np.abs(w).max()))
+
+
+def _message(trans, last):
+    """The text of the last member's error; ``last``: the error, or the member's state."""
+    from .obc import OBCError
+    if isinstance(last, tuple):
+        try:
+            _complete_search(trans, last[0], 0, last[1], True)
+        except (OBCError, np.linalg.LinAlgError) as exc:
+            last = exc
+    if isinstance(last, OBCError):
+        trans.h.annotate_horizon(last)
+    return str(last)
 
 
 def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
@@ -178,34 +200,40 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
                  shp=out.get("shocks_prior"), shs=out.get("shocks"))
     for k, x in d.items():
         setattr(c, k, None if x is None else x.ctypes.data)
-    lost, last_error, limit = [], "", trans.max_failed
+    lost, last, limit = [], "", trans.max_failed
     ref = ctypes.byref(c)
     try:
         while True:
             code = L.pydyn_enkf_run(rules.solver.h, ref)
             if code != 1:
                 break
-            errors = []
+            bad = []
             for j in range(c.nopen):
                 i = int(d["open"][j])
+                beyond, d["failed"][i] = bool(d["failed"][i]), 0
+                got = err = None
                 try:
-                    d["wopen"][j], d["fopen"][j] = _complete_search(trans, d, i)
-                except (OBCError, np.linalg.LinAlgError) as err:
-                    errors.append(err)
+                    got = _complete_search(trans, d, i, beyond, False)
+                except (OBCError, np.linalg.LinAlgError) as exc:
+                    err = exc
+                if got is not None:
+                    d["wopen"][j], d["fopen"][j] = got
+                else:
+                    bad.append(i)
                     d["failed"][i] = 1
-                    if len(errors) > limit:
+                    if err is None:                            # not needed yet: how to get it
+                        last = {k: d[k][:, i:i + 1].copy() for k in ("s", "U", "Uz")}, beyond
+                    else:
+                        last = err
+                    if len(bad) > limit:
                         break
-            if errors:
-                err = errors[-1]
-                if isinstance(err, OBCError):
-                    h.annotate_horizon(err)
-                last_error = str(err)
-                if len(errors) > limit:
+            if bad:
+                if len(bad) > limit:
                     raise EnKFError(f"period {c.t + 1}: the solver failed for more than {limit} of {N} members "
-                                    f"(obc_enkf_max_failures = {s['max_failures']:g}); last error: {last_error}", "solve_failure", c.t + 1)
-                if len(errors) == N:
+                                    f"(obc_enkf_max_failures = {s['max_failures']:g}); last error: {_message(trans, last)}", "solve_failure", c.t + 1)
+                if len(bad) == N:
                     raise EnKFError("no member of the ensemble has a solution", "solve_failure")
-                lost.append((c.t + 1, len(errors)))
+                lost.append((c.t + 1, len(bad)))
         t = c.t + 1
         if code == 2:
             raise EnKFError(f"period {t}: the forecast ensemble of observable {c.where} has no spread and no measurement error (a variable pinned at its "
@@ -220,5 +248,5 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     finally:
         L.pydyn_enkf_free(ref)
     trans.eng.counts["solves"] += N * T
-    out.update(lik=d["lik"], share=d["share"], stats=d["stats"], failed=lost, last_error=last_error)
+    out.update(lik=d["lik"], share=d["share"], stats=d["stats"], failed=lost, last_error=_message(trans, last))
     return out

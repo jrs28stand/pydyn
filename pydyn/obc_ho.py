@@ -34,6 +34,7 @@ import warnings
 import numpy as np
 from scipy.optimize import linprog
 
+from . import reflapack as _rl
 from .obc import cut_short, NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
 from .obc_ho3 import Order3
 from .occbin import Occbin
@@ -593,8 +594,11 @@ class HigherOrderNews(Order3):
         if y is None:
             self.stats["milp"] = self.stats.get("milp", 0) + 1
             limit = nb.milp_time_limit
-            y, st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c,
-                               time_limit=limit)
+            if limit == 0 and _rl.regroup():                             # (HiGHS stops at once, after 7 ms)
+                y, st = None, "time_limit"
+            else:
+                y, st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c,
+                                   time_limit=limit)
             if y is None and st == "time_limit":
                 raise OBCError(cut_short("the integer programme", limit), "not_converged")
         if y is None:

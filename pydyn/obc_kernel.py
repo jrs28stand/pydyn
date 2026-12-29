@@ -32,6 +32,8 @@ def library():
             L.pydyn_obc_new.argtypes = [_i, _i, _vp, _d] + [_i] * 5 + [_vp] * 3 + [_i]
             L.pydyn_obc_free.restype = None
             L.pydyn_obc_free.argtypes = [_vp]
+            L.pydyn_obc_affine.restype = None
+            L.pydyn_obc_affine.argtypes = [_vp, _i, _i] + [_vp] * 6
             L.pydyn_obc_solve.restype = _i
             L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
             L.pydyn_obc_sides.restype = _q
@@ -53,7 +55,7 @@ class Solver:
     conditions of :mod:`pydyn.occbin_kernel`)."""
 
     def __init__(self, L, M, ns, scale, rb=None, core=None, cvmap=None):
-        self.L, self.core, self.jb = L, core, None
+        self.L, self.core, self.jb, self.functions = L, core, None, None
         if rb is None:
             M = np.ascontiguousarray(M, float)
             self.h = L.pydyn_obc_new(M.shape[0], ns, M.ctypes.data, float(scale), 0, 0, 0, 0, 0, None, None, None, 0)
@@ -63,6 +65,10 @@ class Solver:
             self.jb = np.ascontiguousarray(rb._jb, np.int32)
             self.h = L.pydyn_obc_new(M.shape[0], ns, M.ctypes.data, float(scale), 1, rb.T, rb.N, len(rb.cols), len(rb._cv), core.h, cvmap.ctypes.data,
                                      ys.ctypes.data, len(cvmap))
+            self.functions = _affine(core, cvmap, ys)
+            if self.functions is not None:
+                cf, f0, fb, fr, sb, sr = self.functions
+                L.pydyn_obc_affine(self.h, len(fb), len(f0), *[x.ctypes.data for x in (cf, f0, fb, fr, sb, sr)])
         self.nr, self.ns = M.shape[0], ns
 
     def __del__(self):
@@ -71,12 +77,72 @@ class Solver:
             self.h = None
 
     def solve(self, Q):
-        """(wedges (ns, R), solved (R,)) for the inputs ``Q`` (nr, R)."""
+        """(wedges (ns, R), solved (R,)) for the inputs ``Q`` (nr, R).  ``self.beyond`` (R,): the guesses ended in a regime change after the horizon."""
         Q = np.ascontiguousarray(Q, float)
         R = Q.shape[1]
         W, ok = np.empty((self.ns, R)), np.empty(R, np.uint8)
         self.L.pydyn_obc_solve(self.h, R, Q.ctypes.data, None if self.jb is None else self.jb.ctypes.data, W.ctypes.data, ok.ctypes.data)
-        return W, ok != 0
+        self.beyond = ok == 2
+        return W, ok == 1
+
+
+def _affine(core, cvmap, ys):
+    """The conditions as signs of affine functions of the condition variables (deviations, in the solver's order): ``(coefficients (nf, k), values at the
+    steady state, function and sign of every bind condition, of every relax condition (-1: none))``, or None."""
+    code, cst, ops = core.program
+    k, at, sides = len(ys), 0, []
+    for _ in range(6 * (len(ops) // 2)):
+        nop, stack = int(code[at]), []
+        at += 1
+        for _l in range(nop):
+            op, a, c = (int(v) for v in code[at:at + 3])
+            at += 3
+            if op == 0:
+                stack.append((np.eye(k)[cvmap[a]], ys[cvmap[a]]))
+            elif op == 1:
+                stack.append((np.zeros(k), cst[c]))
+            elif op == 6:
+                stack.append(tuple(-v for v in stack.pop()))
+            elif op == 7:
+                return None
+            else:
+                (cy, y), (cx, x) = stack.pop(), stack.pop()
+                if op in (2, 3):
+                    s = 1.0 if op == 2 else -1.0
+                    stack.append((cx + s * cy, x + s * y))
+                elif op == 4 and not cy.any():
+                    stack.append((cx * y, x * y))
+                elif op == 4 and not cx.any():
+                    stack.append((cy * x, x * y))
+                elif op == 5 and not cy.any() and y != 0:
+                    stack.append((cx / y, x / y))
+                else:
+                    return None
+        sides.append(stack[-1] if stack else None)
+    fun, out = [], [[], [], [], []]                                                # out: functions and signs, bind and relax
+    for j in range(len(ops) // 2):
+        for i, op in enumerate(ops[2 * j:2 * j + 2]):
+            if not op:
+                out[2 * i].append(-1)
+                out[2 * i + 1].append(1.0)
+                continue
+            (ca, a), (cb, b) = sides[6 * j + 2 * i:6 * j + 2 * i + 2]
+            c, f = ca - cb, float(a - b)
+            if not np.isfinite(f) or abs(f) <= 1e-9 * max(abs(a), abs(b)) or not c.any():     # (the steady state at the bound: no scale)
+                return None
+            sign = 1.0 if op in (1, 3) else -1.0                                   # <, <=: where the function is negative
+            for l, (c1, f1) in enumerate(fun):
+                r = f / f1
+                if np.abs(c - r * c1).max() <= 1e-15 * np.abs(c).max():
+                    out[2 * i].append(l)
+                    out[2 * i + 1].append(sign * np.sign(r))
+                    break
+            else:
+                out[2 * i].append(len(fun))
+                out[2 * i + 1].append(sign)
+                fun.append((c, f))
+    return (np.array([c for c, _ in fun]), np.array([f for _, f in fun]), np.array(out[0], np.int32), np.array(out[2], np.int32), np.array(out[1], float),
+            np.array(out[3], float))
 
 
 def lcp(M, ns, scale, cache):

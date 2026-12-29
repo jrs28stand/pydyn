@@ -184,7 +184,7 @@ class Core:
         cst = np.array([float(eval(c, ns)) for c in consts], float)            # noqa: S307 - model expression
         lagged = np.asarray(ob.model.lead_lag_incidence)[:, 0] > 0
         self.states = s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
-        self._cb = _numpy_scalar
+        self._cb, self.program = _numpy_scalar, (code, cst, ops)
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
         self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,

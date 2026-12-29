@@ -11,6 +11,9 @@
  * Used where reflapack.regroup() allows another order of the same sums: the iterations, their starts, tolerances and limits are those of
  * the Python code, which stays as definition and fall-back; the last digits are not. */
 #include <math.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +52,10 @@ typedef struct {
     void *occ; int *cvmap;                               /* pydyn_occ_new object and its columns among the k variables */
     double *ys;                                          /* steady state of the k condition variables */
     double *w1, *w2, *w3; bint *piv;
+    /* regime formulation with conditions that are affine in the variables: function f of the path is f0[f] + the sum over v of cf[f k + v] x_v
+     * (x in deviations); constraint j binds (relaxes) where sb[j] (sr[j]) times function fb[j] (fr[j]) is negative; fr = -1: where it does not bind.
+     * MD: the wedges' effect on the functions (nf N x ns, by columns); tie: values closer to zero are left to the conditions as written */
+    int nc, nf, fb[3], fr[3]; double sb[3], sr[3], *cf, *f0, *tie, *MD, *d;
 } lcp_t;
 
 int pydyn_occ_conditions(void *o, int L, const double *z, int ldz, const int *map, uint8_t *bind, uint8_t *rel, double *eb, double *er);
@@ -86,7 +93,24 @@ void pydyn_obc_free(lcp_t *o)
 {
     if (!o) return;
     clear(o);
-    free(o->tab); free(o->M); free(o->w1); free(o->piv); free(o->cvmap); free(o->ys); free(o);
+    free(o->tab); free(o->M); free(o->w1); free(o->piv); free(o->cvmap); free(o->ys); free(o->cf); free(o->MD); free(o);
+}
+
+void pydyn_obc_affine(lcp_t *o, int nc, int nf, const double *cf, const double *f0, const int *fb, const int *fr, const double *sb, const double *sr)
+{
+    const size_t R = (size_t)(nf * o->N);
+    o->cf = (double *)xmalloc(sizeof(double) * (size_t)(nf * (o->k + 2)));
+    o->f0 = o->cf + nf * o->k; o->tie = o->f0 + nf;
+    memcpy(o->cf, cf, sizeof(double) * (size_t)(nf * o->k)); memcpy(o->f0, f0, sizeof(double) * (size_t)nf);
+    for (int f = 0; f < nf; f++) o->tie[f] = 1e-10 * fabs(f0[f]);
+    for (int j = 0; j < nc; j++) { o->fb[j] = fb[j]; o->fr[j] = fr[j]; o->sb[j] = sb[j]; o->sr[j] = sr[j]; }
+    o->MD = (double *)xmalloc(sizeof(double) * (R * (size_t)(o->ns + 2) + 1)); o->d = o->MD + R * (size_t)o->ns;
+    for (int i = 0; i < o->ns; i++) for (int f = 0; f < nf; f++) for (int t = 0; t < o->N; t++) {
+        double x = 0.0;
+        for (int v = 0; v < o->k; v++) x += cf[f * o->k + v] * o->M[(size_t)i * (size_t)o->nr + (size_t)(o->ns + t * o->k + v)];
+        o->MD[(size_t)i * R + (size_t)(f * o->N + t)] = x;
+    }
+    o->nc = nc; o->nf = nf;
 }
 
 static size_t hash(const key_t_ *k)
@@ -264,6 +288,96 @@ static void need(lazy_t *z, double *q, int n, const int *ix)
     }
 }
 
+/* bits of x < 0 (sign: of -x < 0), and whether some |x| is at most tie (or x is not a number) */
+CLONES
+static int near_tie(int n, const double *x, double tie, double *low, double *high)
+{
+    double a = 1e300, m = -1e300, l = 1e300;
+    for (int i = 0; i < n; i++) { const double u = x[i], v = fabs(u); a = v < a ? v : a; m = u > m ? u : m; l = u < l ? u : l; }
+    *low = l; *high = m;
+    return !(a > tie) || has_nan(n, x);
+}
+static void negative(int n, const double *x, double sign, uint64_t *b)
+{
+    for (int i = 0; i < n; i += 64) {
+        const int m = n - i < 64 ? n - i : 64;
+        uint64_t w = 0;
+        int j = 0;
+#ifdef __SSE2__
+        const __m128d z = _mm_setzero_pd();
+        if (sign > 0) for (; j + 2 <= m; j += 2) w |= (uint64_t)_mm_movemask_pd(_mm_cmplt_pd(_mm_loadu_pd(x + i + j), z)) << j;
+        else for (; j + 2 <= m; j += 2) w |= (uint64_t)_mm_movemask_pd(_mm_cmpgt_pd(_mm_loadu_pd(x + i + j), z)) << j;
+#endif
+        for (; j < m; j++) w |= (uint64_t)(sign > 0 ? x[i + j] < 0.0 : x[i + j] > 0.0) << j;
+        b[i >> 6] = w;
+    }
+}
+
+/* regime_solve for affine conditions, a guess held as bits: d (nf N) the functions of the path without wedges.  -2: a value too close to a tie */
+enum { PW = 8 };
+typedef struct { uint64_t w[3][PW]; } bits_t;
+static int regime_fast(lcp_t *o, const int *jb, const double *d, double *q, lazy_t *lz, int maxit, double *w, const fac_t **f_)
+{
+    const int T = o->T, N = o->N, nb = o->nb, nc = o->nc, nf = o->nf, ns = o->ns, W = (N + 63) >> 6;
+    bits_t seen[64], Z;
+    double x[64 * WORDS], b[64 * WORDS];
+    int ix[64 * WORDS];
+    *f_ = NULL;
+    memset(w, 0, sizeof(double) * (size_t)ns);
+    memset(&Z, 0, sizeof Z);
+    for (int it = 0; it < maxit; it++) {
+        key_t_ K = {{0}};
+        int n = 0;
+        const fac_t *f = NULL;
+        const double *g = d;
+        if (it) {
+            for (int j = 0; j < nc; j++) for (int l = T >> 6; l < W; l++) if (l == T >> 6 ? Z.w[j][l] >> (T & 63) : Z.w[j][l]) return -1;
+            for (int j = 0; j < nb; j++) for (int l = 0; l < W; l++) for (uint64_t m = Z.w[jb[j]][l]; m; m &= m - 1) {
+                const int i = j * T + 64 * l + __builtin_ctzll(m);
+                ix[n++] = i; K.w[i >> 6] |= 1ull << (i & 63);
+            }
+        }
+        if (n) {
+            const double *c[64 * WORDS];
+            f = factor(o, &K, n, ix);
+            if (!f->kind) return 0;
+            if (lz) need(lz, q, n, ix);
+            for (int i = 0; i < n; i++) b[i] = q[ix[i]];
+            apply(o, f, 1, b, x);
+            for (int j = 0; j < n; j++) c[j] = o->MD + (size_t)ix[j] * (size_t)(nf * N);
+            combine(nf * N, n, c, x, d, o->d);
+            g = o->d;
+        }
+        double lo[6], hi[6];
+        uint64_t any = 0;
+        bits_t Y = Z;
+        for (int v = 0; v < nf; v++) if (near_tie(N, g + v * N, o->tie[v], lo + v, hi + v)) return -2;
+        for (int j = 0; j < nc; j++) {
+            uint64_t B[PW] = {0}, R[PW] = {0};
+            const int u = o->fb[j], v = o->fr[j];
+            if (o->sb[j] > 0 ? lo[u] < 0 : hi[u] > 0) negative(N, g + u * N, o->sb[j], B);
+            if (it) {
+                if (v < 0) for (int l = 0; l < W; l++) R[l] = ~B[l];
+                else negative(N, g + v * N, o->sr[j], R);
+            }
+            for (int l = 0; l < W; l++) {
+                const uint64_t in = B[l] & ~Z.w[j][l], out = R[l] & Z.w[j][l];
+                any |= in | out;
+                Y.w[j][l] = (Z.w[j][l] & ~out) | in;
+            }
+        }
+        if (!any) {
+            for (int i = 0; i < n; i++) w[ix[i]] = x[i];
+            *f_ = f;
+            return 1;
+        }
+        for (int h = 0; h < it; h++) if (!memcmp(seen + h, &Z, sizeof Z)) return 0;
+        seen[it] = Z;
+        Z = Y;
+    }
+    return 0;
+}
+
 static int regime_solve_(lcp_t *o, const int *jb, double *q, lazy_t *lz, int maxit, double *w, const fac_t **f_)
 {
     const int T = o->T, N = o->N, nb = o->nb, k = o->k, ns = o->ns;
@@ -276,7 +390,7 @@ static int regime_solve_(lcp_t *o, const int *jb, double *q, lazy_t *lz, int max
     for (int i = 0; i < ns; i++) w[i] = 0.0;
     memset(Z, 0, (size_t)N);
     for (int it = 0; it < maxit; it++) {
-        for (int t = T; t < N; t++) if (Z[t]) goto end;
+        for (int t = T; t < N; t++) if (Z[t]) { ok = -1; goto end; }
         key_t_ K = {{0}};
         int n = 0;
         for (int j = 0; j < nb; j++) for (int t = 0; t < T; t++) if (Z[t] >> jb[j] & 1) { int i = j * T + t; ix[n++] = i; K.w[i >> 6] |= 1ull << (i & 63); }
@@ -310,10 +424,21 @@ end:
 
 static int regime_solve(lcp_t *o, const int *jb, const double *q, int maxit, double *w, const fac_t **f_)
 {
+    if (o->nf) {
+        const int N = o->N, k = o->k, nf = o->nf;
+        double *d = o->d + nf * N;
+        for (int f = 0; f < nf; f++) for (int t = 0; t < N; t++) {
+            double a = o->f0[f];
+            for (int v = 0; v < k; v++) a += o->cf[f * k + v] * q[o->ns + t * k + v];
+            d[f * N + t] = a;
+        }
+        const int r = regime_fast(o, jb, d, (double *)q, NULL, maxit, w, f_);
+        if (r != -2) return r;
+    }
     return regime_solve_(o, jb, (double *)q, NULL, maxit, w, f_);
 }
 
-/* the wedges of R columns: Q (nr x R, by rows), W (ns x R, by rows), ok (R).  jb: NULL for the LCP */
+/* the wedges of R columns: Q (nr x R, by rows), W (ns x R, by rows), ok (R): 1 solved, 0 not, 2 a regime change beyond the horizon is asked for.  jb: NULL for the LCP */
 int pydyn_obc_solve(lcp_t *o, int R, const double *Q, const int *jb, double *W, uint8_t *ok)
 {
     enum { B = 32 };
@@ -325,8 +450,9 @@ int pydyn_obc_solve(lcp_t *o, int R, const double *Q, const int *jb, double *W, 
         for (int i = 0; i < nr; i++) for (int r = 0; r < m; r++) q[r * nr + i] = Q[(size_t)i * (size_t)R + (size_t)(r0 + r)];
         for (int r = 0; r < m; r++) {
             const fac_t *f;
-            ok[r0 + r] = (uint8_t)(jb ? regime_solve(o, jb, q + r * nr, 60, w + r * ns, &f) : lcp_solve(o, q + r * nr, 60, w + r * ns, &f));
-            all &= ok[r0 + r];
+            const int s = jb ? regime_solve(o, jb, q + r * nr, 60, w + r * ns, &f) : lcp_solve(o, q + r * nr, 60, w + r * ns, &f);
+            ok[r0 + r] = (uint8_t)(s < 0 ? 2 : s);
+            all &= s == 1;
         }
         for (int i = 0; i < ns; i++) for (int r = 0; r < m; r++) W[(size_t)i * (size_t)R + (size_t)(r0 + r)] = w[r * ns + i];
     }
@@ -465,7 +591,7 @@ static int evaluate(lcp_t *o, srch_t *s, const double *z, ev_t *e)
     const fac_t *f = NULL;
     s->solves++;
     inputs(s, z);
-    int ok = o->regime ? regime_solve(o, s->jb, s->q, 60, s->w, &f) : lcp_solve(o, s->q, 60, s->w, &f);
+    int ok = (o->regime ? regime_solve(o, s->jb, s->q, 60, s->w, &f) : lcp_solve(o, s->q, 60, s->w, &f)) == 1;
     const double *w = s->w;
     smooth(s, z, h, J);
     const int n = f ? f->n : 0;
@@ -694,7 +820,7 @@ void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const double *q
         for (int j = 0; j < k; j++) x[j] = z[j * N + i];
         s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + (size_t)i * (size_t)(p * k);
         inputs(&s, x);
-        ok[i] = (uint8_t)(o->regime ? regime_solve(o, jb, s.q, 60, s.w, &f) : lcp_solve(o, s.q, 60, s.w, &f));
+        ok[i] = (o->regime ? regime_solve(o, jb, s.q, 60, s.w, &f) : lcp_solve(o, s.q, 60, s.w, &f)) == 1;
         smooth(&s, x, h, J);
         for (int l = 0; l < p; l++) {
             double t = h[l];
@@ -801,7 +927,7 @@ int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *sho
             q[h->row0[c]] += s + v;
         }
         const fac_t *f;
-        if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) break;
+        if ((jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f)) != 1) break;
         for (int j = 0; f && active && j < f->n; j++) active[(size_t)t * (size_t)nw + (size_t)f->ix[j]] = 1;
         if (f) for (int j = 0; j < f->n; j++) { const double s = w[f->ix[j]], *v = h->V0 + (size_t)f->ix[j] * (size_t)n; for (int i = 0; i < n; i++) op[i] += v[i] * s; }
         for (int i = 0; i < n; i++) base[h->ov[i]] = a[i] + b[i] + c3[i];
@@ -824,7 +950,7 @@ int pydyn_obc_point(void *l_, const int *jb, const double *q, const double *Qu, 
     double w[64 * WORDS], b[64 * WORDS * KM];
     const fac_t *f;
     if (k > KM) return 0;
-    if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) return 0;
+    if ((jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f)) != 1) return 0;
     memset(on, 0, (size_t)ns);
     *n = f ? f->n : 0;
     if (!f) return 1;
@@ -851,7 +977,7 @@ int pydyn_obc_first_order(lcp_t *l, int n, int m, int nx, const int *st, const d
         memcpy(q, q0, sizeof(double) * (size_t)nr);
         addmv(nr, m + nx, Qx, x, q);
         const fac_t *f;
-        if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) break;
+        if ((jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f)) != 1) break;
         for (int i = 0; i < n; i++) y[i] = 0.0;
         addmv(n, m + nx, B, x, y);
         if (f) for (int j = 0; j < f->n; j++) {
@@ -904,6 +1030,7 @@ typedef struct {
     const int *qa, *qb;                                  /* z2: products of two rows of [x1; u] */
     const int *gt, *xa, *xb;                             /* the solver's inputs: rows of the total before the wedges, products of the new x1, then s and u */
     const double *G, *Gt, *q0;                           /* nr x nz (nz = ngt + nxx + ns + nx); Gt: its transpose */
+    const double *Gf, *q0f;                              /* nz x nf N, nf N: of the functions of affine conditions (NULL: none) */
     const double *V0t;                                   /* nws x nt */
     const int *jb, *row0;
     double *s, *x1, *U, *Uz;                             /* ns x N, ns x N, nx x N; x1 of the period before (ns x N) */
@@ -912,7 +1039,7 @@ typedef struct {
     double *stats;                                       /* T x 2: smallest eigenvalue (NaN: nothing observed), v' S^-1 v / number observed */
     /* members without a solution of the fast solver, handed over */
     int *open; double *wopen; uint8_t *fopen_, *failed;  /* N; N x nws; N x nc; N */
-    int nopen, t, phase, code, where;
+    int nopen, t, phase, spare, where;
     double info;
     /* everything of the result (dim > 0): X (dim x N) = y1, [y2], o, total */
     double *X;
@@ -923,7 +1050,7 @@ typedef struct {
     void *work;
 } enkf_t;
 
-typedef struct { double *tp, *z2, *Zq, *Q, *W, *su, *mean, *A, *K, *R, *ZL, *C, *D, *z; } wk_t;
+typedef struct { double *tp, *z2, *Zq, *Q, *W, *su, *mean, *A, *K, *R, *ZL, *C, *D, *z, *q; } wk_t;
 
 /* sums of rows */
 CLONES
@@ -1123,7 +1250,9 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
         for (int i = 0; i < N; i++) k->Zq[(size_t)i * (size_t)nz + (size_t)(h->ngt + j)] = a[i] * b[i];
     }
     for (int j = 0; j < ns + nx; j++) { const double *a = k->su + (size_t)j * nn; for (int i = 0; i < N; i++) k->Zq[(size_t)i * (size_t)nz + (size_t)(m1 + j)] = a[i]; }
-    mul(0, 0, N, nr - lo, m1, 1.0, k->Zq, nz, h->Gt + lo, nr, 0.0, k->Q + lo, nr);
+    const int nd = l->nf && h->Gf ? l->nf * l->N : 0;
+    if (nd) mul(0, 0, N, nd, m1, 1.0, k->Zq, nz, h->Gf, nd, 0.0, k->Q, nr);          /* (nd at most nr - lo) */
+    else mul(0, 0, N, nr - lo, m1, 1.0, k->Zq, nz, h->Gt + lo, nr, 0.0, k->Q + lo, nr);
     h->nopen = 0;
     memset(h->failed, 0, nn);
     double *sh = h->share + (size_t)t * (size_t)h->nc;
@@ -1134,16 +1263,25 @@ static void transition(lcp_t *l, enkf_t *h, wk_t *k, int t)
         double *q = k->Q + (size_t)i * (size_t)nr;
         const double *x = k->Zq + (size_t)i * (size_t)nz;
         const fac_t *f;
-        for (int j = lo; j < nr; j++) q[j] += h->q0[j];
         int ok;
-        if (l->regime) {
+        if (nd) {
             lazy_t z = {h->G, h->q0, x, nz, {{0}}};
+            for (int j = 0; j < nd; j++) q[j] += h->q0f[j];
+            ok = regime_fast(l, h->jb, q, k->q, &z, 60, w, &f);
+            if (ok == -2) {
+                for (int j = lo; j < nr; j++) k->q[j] = h->q0[j] + dotp(m1, h->G + (size_t)j * (size_t)nz, x);
+                ok = regime_solve_(l, h->jb, k->q, &z, 60, w, &f);
+            }
+        } else if (l->regime) {
+            lazy_t z = {h->G, h->q0, x, nz, {{0}}};
+            for (int j = lo; j < nr; j++) q[j] += h->q0[j];
             ok = regime_solve_(l, h->jb, q, &z, 60, w, &f);
         } else {
+            for (int j = 0; j < nr; j++) q[j] += h->q0[j];
             for (int c = 0; c < h->nc; c++) q[h->row0[c]] += dotp(ns + nx, h->G + (size_t)h->row0[c] * (size_t)nz + m1, x + m1);
             ok = lcp_solve(l, q, 60, w, &f);
         }
-        if (!ok) { h->open[h->nopen++] = i; continue; }
+        if (ok != 1) { h->failed[i] = ok < 0; h->open[h->nopen++] = i; continue; }       /* (marked: a regime change beyond the horizon) */
         if (!f) continue;
         const double wm = absmax(nw, w), tol = 1e-9 * (wm > 1.0 ? wm : 1.0);
         unsigned on = 0;
@@ -1281,7 +1419,7 @@ end:
 }
 
 /* Periods from h->t on.  0: done; 1: members h->open[0 .. nopen-1] of period t need the complete search (their wedges into wopen, binding constraints
- * into fopen_, failed), then call again; 2: a series without spread (h->where); 3: singular forecast covariance (h->info); 4: not finite; 9: LAPACK */
+ * into fopen_, failed, which is 1 on return where a regime change beyond the horizon was asked for), then call again; 2: a series without spread (h->where); 3: singular forecast covariance (h->info); 4: not finite; 9: LAPACK */
 int pydyn_enkf_run(lcp_t *l, enkf_t *h)
 {
     const int N = h->N, ns = h->ns, nx = h->nx, m = ns + nx, p = h->p, dim = h->dim;
@@ -1303,6 +1441,7 @@ int pydyn_enkf_run(lcp_t *l, enkf_t *h)
         k->C = (double *)xmalloc(sizeof(double) * 2 * rows * (size_t)p);
         k->D = (double *)xmalloc(sizeof(double) * (size_t)(h->nws + h->nt));
         k->z = (double *)xmalloc(sizeof(double) * (size_t)nx * nn);
+        k->q = (double *)xmalloc(sizeof(double) * (size_t)l->nr);
         h->work = k;
     }
     wk_t *k = (wk_t *)h->work;
@@ -1347,7 +1486,7 @@ void pydyn_enkf_free(enkf_t *h)
 {
     wk_t *k = (wk_t *)h->work;
     if (!k) return;
-    double *a[] = {k->tp, k->z2, k->Zq, k->Q, k->W, k->su, k->mean, k->A, k->K, k->R, k->ZL, k->C, k->D, k->z};
+    double *a[] = {k->tp, k->z2, k->Zq, k->Q, k->W, k->su, k->mean, k->A, k->K, k->R, k->ZL, k->C, k->D, k->z, k->q};
     for (size_t i = 0; i < sizeof a / sizeof *a; i++) free(a[i]);
     free(k);
     h->work = NULL;
