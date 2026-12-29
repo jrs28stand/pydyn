@@ -1556,8 +1556,9 @@ that covariance as zero. The variance `Var_y` is right. The autocovariances are 
 | 2 | 0.796316 | 0.791345 |
 | 3 | 0.711523 | 0.705427 |
 
-In larger models the error can be much larger: up to 69% of one autocovariance in a model of An and Schorfheide's class that we
-tried (AFVRR), 1.5% in a small RBC model.
+In larger models the error can be much larger. In Dynare's test file `stochastic_simulations/pruning/AnSchorfheide_pruned_state_space.mod`
+the first autocorrelation of `y` at order 3 is 0.049 in Dynare and 0.212 in pydyn; a simulation of 24 million draws gives 0.212. There
+the autocorrelations move by up to 0.17 (the same in `AS_pruned_state_space_red_shock.mod`), in `fs2000_pruning.mod` by up to 0.0001.
 
 **What pydyn does.** It adds the missing terms. `E[inov(t+k) inov(t)']` is `kron(hx^(k-1)*E[xf(t) inov(t)'], vec(Sigma_e))` in the
 rows of `xf*u*u`. This reaches every use of the order-3 autocovariances: theoretical moments of `stoch_simul`, posterior moments and
