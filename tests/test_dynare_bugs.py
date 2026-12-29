@@ -66,6 +66,10 @@ PLUMBING = {
     ("nonlinear_options.py", "if replicate and stop:"),
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
     ("nonlinear_options.py", "on[name] = not replicate"),
+    # the same for the endogenous prior at order 1 (EndogenousPriorNote)
+    ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
+    ("estimation.py", '+ ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),'),
+    ("estimation.py", '"" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))'),
 }
 
 
