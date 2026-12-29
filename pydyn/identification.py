@@ -603,15 +603,17 @@ class IdentificationWarning(UserWarning):
     pass
 
 
-def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False):
-    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`."""
+def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False,
+                         system=True):
+    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`;
+    the matrices of the state space only with ``system`` (the spectrum reads them)."""
     from .pruned_octave import pruned_system
     indx = nstatic + np.arange(nspred)
     o = {"qz_criterium": 1 + 1e-6, "lyapunov_complex_threshold": 1e-15, "lyapunov_doubling_tol": 1e-16, "schur_vec_tol": 1e-11}
     if derivs is not None:
         derivs = dict(derivs, dYss=np.hstack([np.zeros((derivs["dYss"].shape[0], nsc)), derivs["dYss"]]), n_shock_params=nsc)
     r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
-                      system=True)
+                      system=system)
     out = {**r, "indx": indx, "indy": indy}
     out["Var_yi"] = np.stack(r["Var_yi"], axis=2) if nlags else np.zeros((*r["Var_y"].shape, 0))
     sd = np.sqrt(np.diag(r["Var_y"]))
@@ -763,7 +765,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
                                 dict(derivs, nsc=nsc))
     else:
         pr = pruned_higher_order(derivs["dr"], Sigma, indvobs, nlags, useautocorr, nstatic, nspred, order, derivs, nsc,
-                                 bool(getattr(model, "_replicate_dynare_bugs", False)))
+                                 bool(getattr(model, "_replicate_dynare_bugs", False)), system=not opts["no_identification_spectrum"])
     r["pruned"] = pr
     r["MEAN"], r["dMEAN"] = pr["E_y"], pr["dE_y"]
     if not opts["no_identification_moments"]:

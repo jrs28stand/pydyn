@@ -214,11 +214,16 @@ class Order2:
         return np.concatenate(out)[:K]
 
 
+def _floats(x):
+    x = np.asarray(x)
+    return x if x.dtype.kind == "c" else np.asarray(x, float)
+
+
 def rules_of(R, obs):
     """The arrays of :class:`Order2` from ``_Rules``: hx, hu, hxx, hxu, huu, gx, gu, gxx, gxu, guu, hss, gss (tensors, symmetric)."""
     s, r = R.index_states, R.inv_order_var[obs]
     n, u, p = R.nspred, R.nexo, len(r)
-    xx, xu, uu, ss = (np.asarray(R.dr[k], float) for k in ("ghxx", "ghxu", "ghuu", "ghs2"))
+    xx, xu, uu, ss = (_floats(R.dr[k]) for k in ("ghxx", "ghxu", "ghuu", "ghs2"))
     ss = ss.ravel()
     return [R.ghx[s], R.ghu[s], _sym(xx[s].reshape(n, n, n)), xu[s].reshape(n, n, u), _sym(uu[s].reshape(n, u, u)),
             R.ghx[r], R.ghu[r], _sym(xx[r].reshape(p, n, n)), xu[r].reshape(p, n, u), _sym(uu[r].reshape(p, u, u)), ss[s], ss[r]]
@@ -357,18 +362,18 @@ class Order3:
         self.even = second or Order2(rules, Q)
         S, C, Vs = self.even.S, self.even.C, self.even.Vs
         m = n + u
-        V = np.zeros((m, m))
+        V = np.zeros((m, m), S.dtype)                                                 # complex: a derivative is carried along (:func:`derivatives`)
         V[:n, :n], V[n:, n:] = S, Q
         self.V, self.C, self.Vs = V, C, Vs
         F = np.hstack([hx, hu])
 
         def square(xx, xu, uu):
-            T = np.zeros((len(xx), m, m))
+            T = np.zeros((len(xx), m, m), xx.dtype)
             T[:, :n, :n], T[:, :n, n:], T[:, n:, :n], T[:, n:, n:] = xx, xu, xu.swapaxes(1, 2), uu
             return T
 
         def cube(xxx, xxu, xuu, uuu):
-            K = np.zeros((len(xxx), m, m, m))
+            K = np.zeros((len(xxx), m, m, m), xxx.dtype)
             x, e = slice(0, n), slice(n, m)
             K[:, x, x, x], K[:, e, e, e] = _sym3(xxx), _sym3(uuu)
             a, b = (xxu + xxu.swapaxes(1, 2)) / 2, (xuu + xuu.swapaxes(2, 3)) / 2
@@ -398,7 +403,7 @@ class Order3:
         self.M = M = (F @ V @ H).transpose(1, 0, 2)                                    # c_t = hx c_{t-1} hx' + M v_t
         VM = np.tensordot(M, V, 1)
         Cxf = _solve_tensor(hx, np.tensordot(VM, F, (2, 1)))                          # Cov(c_t, xf_t)
-        cv = np.zeros((n, n, self.V.shape[0]))                                        # Cov(c_{t-1}, v_t)
+        cv = np.zeros((n, n, len(V)), V.dtype)                                        # Cov(c_{t-1}, v_t)
         cv[:, :, :n] = Cxf
         X = np.tensordot(hx @ cv.transpose(2, 0, 1) @ hx.T, M, (0, 2))
         self.Ccc = Ccc = _solve_tensor(hx, X + X.transpose(2, 3, 0, 1) + np.tensordot(VM, M, (2, 2)))
@@ -406,7 +411,7 @@ class Order3:
         HC = _dot2(self.Hx, Ccc)                                                      # (n, n, n): Cov(Hxx : c, c)
         self.Cxf = Cxf
         self.Crf = Crf = _solve_tensor(hx, h1 @ V @ F.T + Hc @ hx.T)
-        rv = np.zeros((n, V.shape[0]))
+        rv = np.zeros((n, len(V)), V.dtype)
         rv[:, :n] = Crf
         cv2 = np.moveaxis(cv, 2, 0)                                                   # Cov(v_t, c_{t-1})
         self.cv2 = cv2
@@ -415,7 +420,7 @@ class Order3:
             """Cov(a1 v_t + X : c_{t-1}, c_t), from Cov(X : c, c) and Cov(X : c, v)."""
             return (np.tensordot(a1, VM, (1, 2)) + hx @ (np.tensordot(a1, cv2, 1) + HCx) @ hx.T
                     + np.tensordot(Hcx, M, (1, 2)))
-        Hcv = np.zeros((n, V.shape[0]))
+        Hcv = np.zeros((n, len(V)), V.dtype)
         Hcv[:, :n] = Hc
         Crc = _solve_tensor(hx, np.tensordot(hx @ rv, M, (1, 2)) + with_c(h1, HC, Hcv))
 
@@ -424,7 +429,7 @@ class Order3:
             return a @ V @ b.T + a @ Bv.T + Av @ b.T + np.tensordot(Ac, B, ((1, 2), (1, 2)))
         Gc = _dot2(self.Gx, Cxf)
         GC = _dot2(self.Gx, Ccc)
-        Gcv = np.zeros((self.p, V.shape[0]))
+        Gcv = np.zeros((self.p, len(V)), V.dtype)
         Gcv[:, :n] = Gc
         h, g = (h1, self.Hx, HC, Hcv), (g1, self.Gx, GC, Gcv)
 
@@ -551,7 +556,7 @@ class Order3:
         F, H, p = self.F, self.H, self.p
         hu = F[:, n:]
         QQ, m0, HQ = hu @ Q @ hu.T, .5 * np.tensordot(H[:, n:, n:], Q, 2), np.tensordot(hu @ Q, H[:, :n, n:], (1, 2))
-        out, state = [], (np.zeros((n, p)), np.zeros((p, n, n)), np.zeros((p, n, n, n)))
+        out, state = [], (np.zeros((n, p), J.dtype), np.zeros((p, n, n), J.dtype), np.zeros((p, n, n, n), J.dtype))
         for _ in range(nlags):
             out.append(self._third_y(state) + gq @ J)
             r, q, t = self._third_step(state)
@@ -589,7 +594,7 @@ def third_rules_of(R, obs):
     s, r = R.index_states, R.inv_order_var[obs]
     n, u, g = R.nspred, R.nexo, R.dr
     shapes = (("ghxxx", (n, n, n)), ("ghxxu", (n, n, u)), ("ghxuu", (n, u, u)), ("ghuuu", (u, u, u)), ("ghxss", (n,)), ("ghuss", (u,)))
-    return [[np.asarray(g[k], float)[i].reshape((len(i),) + sh) for k, sh in shapes] for i in (s, r)]
+    return [[_floats(g[k])[i].reshape((len(i),) + sh) for k, sh in shapes] for i in (s, r)]
 
 
 def third_without_unit_roots(third, split, c):
@@ -641,6 +646,60 @@ def pruned_order3(R, Sigma, ivar, o, out=None):
     _refuse_unit_roots(rules[0], o)
     m = Order3(rules, third_rules_of(R, ivar), Sigma)
     return _results(R, rules, Sigma, ivar, m.even, m, o, out)
+
+
+# ----------------------------------------------------------------------------------------------------- parameter derivatives
+#: the step of :func:`derivatives` along the imaginary axis (its square is far below the last digit of everything)
+_STEP = 1e-40
+
+
+class _RowRules:
+    """What :func:`rules_of` and :func:`third_rules_of` read of ``moments._Rules``, for rows of the decision rules."""
+
+    def __init__(self, dr, states):
+        self.dr, self.index_states, self.ghx, self.ghu = dr, states, dr["ghx"], dr["ghu"]
+        self.nspred, self.nexo, self.inv_order_var = len(states), dr["ghu"].shape[1], np.arange(len(dr["ghx"]))
+
+
+def derivatives(dr, Sigma, states, obs, order, nlags, o, derivs, replicate=False):
+    """``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and their parameter derivatives ``dE_y``, ``dVar_y``, ``dVar_yi`` (parameters on the last axis), as
+    :func:`pydyn.pruned_octave.pruned_system` returns them, at orders 2 and 3.  Everything in :class:`Order2` and :class:`Order3` is a polynomial or the limit
+    of one, so that a parameter's direction put on the imaginary axis comes out as the derivative, without a rounding error of differences.
+    ``states``, ``obs``: rows of the decision rules."""
+    names = ["ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2"] + (["ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss"] if order == 3 else [])
+    n = len(dr["ghx"])
+    val = {k: np.asarray(dr[k], float).reshape(n, -1) for k in names}
+    npar = derivs["dghx"].shape[-1]
+    der = {k: np.asarray(derivs["d" + k], float).reshape(n, -1, npar) for k in names}
+    Sigma, dSigma = np.asarray(Sigma, float), np.asarray(derivs["dSigma_e"], float)
+    ys, dys = np.asarray(dr["ys"], float)[np.asarray(dr["order_var"], int)][obs], np.asarray(derivs["dYss"], float)[obs]
+    _refuse_unit_roots(val["ghx"][states], o)
+
+    def run(rules, S):
+        R = _RowRules(rules, states)
+        a = rules_of(R, obs)
+        m = Order2(a, S) if order == 2 else Order3(a, third_rules_of(R, obs), S)
+        second = m if order == 2 else m.even
+        hx, H, W, gx, Gx, Gw, hss, gss = (a[i] for i in (0, 2, 4, 5, 7, 9, 10, 11))
+        Exs = np.linalg.solve(np.eye(len(hx)) - hx, .5 * (np.tensordot(H, second.S, 2) + np.tensordot(W, S, 2) + hss))
+        E = gx @ Exs + .5 * (np.tensordot(Gx, second.S, 2) + np.tensordot(Gw, S, 2) + gss)
+        if order == 2:
+            return E, m.var, m.autocovariances(nlags), []
+        return E, m.var, m.autocovariances(nlags, complete=True), m._omitted(nlags) if nlags else []
+    E, V, Vi, omitted = run(val, Sigma)
+    V = np.where(np.abs(V) < 1e-12, 0.0, V)
+    dE, dV, dVi = np.empty((len(obs), npar)), np.empty((*V.shape, npar)), [np.empty((*V.shape, npar)) for _ in Vi]
+    dleft = [np.empty((*V.shape, npar)) for _ in omitted]
+    for j in range(npar):
+        e, v, vi, left = run({k: val[k] + 1j * _STEP * der[k][:, :, j] for k in names}, Sigma + 1j * _STEP * dSigma[:, :, j])
+        dE[:, j], dV[:, :, j] = e.imag / _STEP + dys[:, j], v.imag / _STEP
+        for a, b in zip(dVi + dleft, vi + left):
+            a[:, :, j] = b.imag / _STEP
+    dV[np.abs(dV) < 1e-12] = 0.0
+    # a parameter at which a term that Dynare leaves out is zero and its derivative is not counts as well
+    if omitted and not use_complete(omitted + [d[:, :, j] for d in dleft for j in range(npar)], V, replicate):
+        Vi, dVi = [a - b for a, b in zip(Vi, omitted)], [a - b for a, b in zip(dVi, dleft)]
+    return {"E_y": ys + E, "Var_y": V, "Var_yi": Vi, "dE_y": dE, "dVar_y": dV, "dVar_yi": dVi}
 
 
 # ----------------------------------------------------------------------------------------------------- finite samples

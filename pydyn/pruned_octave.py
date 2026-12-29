@@ -289,6 +289,14 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's mistakes at order 3 (autocovariances without the covariance of later
     ``xf u u`` with the shocks of ``t``, and two in the derivatives).  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...)."""
+    if derivs is not None and order > 1 and not system and not replicate_dynare_bugs and _rl.regroup():
+        if order == 3:                      # the mistakes that a run of Dynare would reach here are named (none of them is repeated)
+            if derivs["n_shock_params"] > 0:
+                dynare_bug("ident-fourth-moments-last-shock", False)
+            if nlags:
+                dynare_bug("ident-autocovariance-derivative-lag", False)
+        from .pruned_moments import derivatives
+        return derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
     octave_derivs = derivs is not None and order <= 2 and _rl.exact()
     npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
 
