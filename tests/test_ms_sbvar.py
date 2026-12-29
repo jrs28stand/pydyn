@@ -550,7 +550,7 @@ def test_colours():
         assert len(set(c)) == n and c[:8] == figures.COLOURS[:n]
         lab = palettes._lab(np.array([(1, 1, 1), *c]))
         far = np.linalg.norm(lab[:, None] - lab[None], axis=2)[np.triu_indices(n + 1, 1)]
-        assert far.min() > 15                                     # no two alike, none white
+        assert far.min() > (15 if n <= 12 else 12)                # no two alike, none white (calm colours lie closer)
 
 
 @pytest.mark.parametrize("n", [8, 9, 12, 30])

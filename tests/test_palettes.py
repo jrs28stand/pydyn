@@ -9,6 +9,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import pydyn  # noqa: E402
 from pydyn import palettes, plotting, smoother  # noqa: E402
 from pydyn.palettes import PaletteWarning, Scheme, to_rgb  # noqa: E402
 
@@ -162,3 +163,41 @@ def test_report_series(tmp_path):
     assert [s.split(",")[0] for s in lines()] == ["[color=black", "[color=black", "[color=green"]
     got = lines(palette=["red"])
     assert "rgb,255:red,255;green,0;blue,0" in got[0] and "solid" in got[0] and "dashed" in got[1] and "color=green" in got[2]
+
+
+def test_default_colours_are_calm_and_named_greys_are_left_to_the_neutral_band():
+    first = [to_rgb(c) for c in palettes.DEFAULT]
+    more = palettes.series_colours(30, first)
+    lab = palettes._oklab(np.array(more[len(first):]))
+    assert np.hypot(lab[:, 1], lab[:, 2]).max() <= palettes.CHROMA_CAP + 1e-3 and len(set(more)) == 30
+    assert more[:20] == palettes.series_colours(20, first)                  # an entity keeps its colour
+    for name, usable in (("Set1", 8), ("tab10", 9), ("tab20", 18)):
+        got = palettes.Scheme(name).assign(range(usable), neutral=True)
+        assert not any(palettes._greyish(c) for c, _ in got.values()) and not any(h for _, h in got.values()), name
+        with pytest.warns(PaletteWarning, match=f"{usable} colours besides its greys"):
+            palettes.Scheme(name).assign(range(usable + 1), neutral=True)
+    grey = (0.6, 0.6, 0.6)
+    assert palettes.Scheme([grey]).assign("a", neutral=True)["a"][0] == grey
+    assert palettes.Scheme("mine", own={"mine": [grey]}).assign("a", neutral=True)["a"][0] == grey
+
+
+def test_mod_route_screens_more_than_18_components(tmp_path):
+    pytest.importorskip("matplotlib")
+    names = [f"e{i}" for i in range(20)]
+    zs = [f"z{i}" for i in range(20)]
+    (tmp_path / "d.csv").write_text("y\n" + "\n".join(str(v) for v in 0.3 * np.random.default_rng(1).standard_normal(24)))
+    (tmp_path / "m.mod").write_text(
+        f"var y {' '.join(zs)};\nvarexo {' '.join(names)};\nmodel;\ny = {' + '.join(zs)};\n"
+        + "".join(f"{z} = 0.5*{z}(-1) + (1+{i}/10)*{e};\n" for i, (z, e) in enumerate(zip(zs, names)))
+        + "end;\nshocks;\n" + "".join(f"var {e}; stderr 0.1;\n" for e in names) + "end;\nvarobs y;\n"
+        + "calib_smoother(datafile=d);\nshock_decomposition(datafile=d) y;\nplot_shock_decomposition(screen_shocks) y;\n"
+        + "initial_condition_decomposition y;\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(tmp_path / "m.mod", nograph=False, quiet=True)
+    figs = [f for f in r.gfx.figures if "SCREEN" in f.name]
+    assert len(figs) == 2
+    for f, last in zip(figs, ("Initial values", "All shocks")):
+        legend = [c[1][2] for c in f.calls if c[0] == "text"]
+        assert len(legend) == 18 and legend[:2] == [last, "Others"], legend
+    assert len(list((tmp_path / "m" / "graphs").glob("*_SCREEN_*"))) == 2

@@ -153,7 +153,7 @@ def decomposition_colors(labels, universe=None, entities=None, scheme=None):
     own = [k for i, k in enumerate(keys) if i < len(labels) - 1 and labels[i] != "Others"]
     universe = list(universe or own)
     universe += [k for k in own if k not in universe]
-    got = scheme.assign(universe, shown=own)
+    got = scheme.assign(universe, shown=own, neutral=True)
     out = []
     for i, lab in enumerate(labels):
         if lab in scheme.pins:
