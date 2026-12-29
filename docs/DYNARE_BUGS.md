@@ -1834,6 +1834,9 @@ pydyn draws the state from its normal distribution given the data (the symmetric
 draws do not depend on the signs of singular vectors). The draw uses random numbers of its own, so every value of the filter differs
 from Dynare's by Monte Carlo noise as well.
 
+Whether a period keeps the piecewise Kalman filter's distribution is decided, as in Dynare, on the means of the particles; states are drawn only
+if it does not. (Until 29 December 2026 pydyn decided on the draws, which fail the test by chance in about 40 % of the periods: more noise.)
+
 <a id="dynare-bug-ppf-harmonic-mean-jacobian"></a>
 ## OccBin particle filter: the harmonic mean after the slice sampler (`ppf-harmonic-mean-jacobian`)
 

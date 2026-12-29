@@ -54,6 +54,7 @@ than normal and uniform cannot be reproduced: Octave's ``gamrnd``/``betarnd``/``
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import re
 import warnings
@@ -1252,6 +1253,23 @@ def _has_key(spec, key):
     return any(k == key for k, _ in _pairs(spec))
 
 
+def _global_stream_kept_on_stop(fn):
+    """A sampler run that stops (an error or an interrupt, e.g. while the starting points are drawn) puts the estimation's
+    ``global_rng`` back: the next run on the same object must not go on with the stopped run's generator."""
+    @functools.wraps(fn)
+    def inner(est, *args, **kwargs):
+        missing = object()
+        stream = getattr(est, "global_rng", missing)
+        try:
+            return fn(est, *args, **kwargs)
+        except BaseException:
+            if stream is not missing:
+                est.global_rng = stream
+            raise
+    return inner
+
+
+@_global_stream_kept_on_stop
 def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None, drop=None,
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,

@@ -524,3 +524,42 @@ def test_solver_errors_stop_the_run_and_failures_carry_dynare_info_codes(model, 
         fm = pydyn.Model(pydyn.run_preprocessor(tmp_path / "fwd.mod"))
     with pytest.raises(SolverOptionError, match="purely forward"):
         so.order2_rules(fm, solver="dynare")
+
+
+class _Stopped(Exception):
+    pass
+
+
+@pytest.mark.parametrize("nblocks", [1, 2])
+def test_stopped_sampler_run_leaves_no_stream_behind(model, monkeypatch, nblocks):
+    """A sampler run stopped while the starting points are evaluated (nonlinear_filter_initialization=2 draws from
+    ``global_rng``) must not change the next run on the same object."""
+    x = np.asarray(ref("nl_rbc_init2")["x"], float)
+
+    def new():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return NonlinearEstimation(model, filter_algorithm="sis", number_of_particles=100,
+                                       nonlinear_filter_initialization=2)
+
+    def run(est):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return est.sample(replic=2, nblocks=nblocks, mode=x, cov=np.diag((1e-3 * np.abs(x)) ** 2), rng="octave", seed=3)
+
+    alone = run(new())
+    est = new()
+    evaluate = est.log_posterior
+
+    def stop(*args, **kwargs):
+        evaluate(*args, **kwargs)                 # the stream has been drawn from when the run stops
+        raise _Stopped
+
+    monkeypatch.setattr(est, "log_posterior", stop)
+    with pytest.raises(_Stopped):
+        run(est)
+    monkeypatch.undo()
+    assert est.global_rng is None
+    after = run(est)
+    np.testing.assert_array_equal(after.draws, alone.draws)
+    np.testing.assert_array_equal(after.log_posterior, alone.log_posterior)

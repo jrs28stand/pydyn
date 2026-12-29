@@ -726,21 +726,15 @@ def _detrend(ds, model=0.0):
 
 
 def _hptrend_data(ds, lam, what):
-    """matlab/dseries/src/utilities/sample_hp_filter.m."""
-    from scipy.linalg import solve
+    """matlab/dseries/src/utilities/missing/sample_hp_filter/sample_hp_filter.m."""
+    from .moments import hp_filter
     s = 1600.0 if lam is None else _number(lam, what)
     if lam is not None and s <= 0:
         _fail(f"dseries::{what}: Lambda must be a positive integer!")
     n = ds.nobs
     if n < 4:
         _unsupported(f"the method '{what}' with fewer than four periods")
-    D = np.zeros((n, n))
-    for k, v in ((-2, s), (-1, -4 * s), (0, 1 + 6 * s), (1, -4 * s), (2, s)):
-        D += np.diag(np.full(n - abs(k), v), k)
-    D[0, 0] = D[-1, -1] = 1 + s
-    D[0, 1] = D[1, 0] = D[-1, -2] = D[-2, -1] = -2 * s
-    D[1, 1] = D[-2, -2] = 1 + 5 * s
-    return solve(D, ds.data, assume_a="pos")
+    return hp_filter(ds.data, s)[0]             # the band solver of Octave's D \ y, bit for bit; no n x n matrix
 
 
 def _hptrend(ds, lam=None):
