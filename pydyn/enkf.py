@@ -629,16 +629,6 @@ class _Lean(EnKFResult):
     predicted = property(lambda self: self._get(0), lambda self, v: None)
     filtered = property(lambda self: self._get(1), lambda self, v: None)
 
-    def __reduce__(self):                                # (the second run needs the transition, which cannot be pickled in general)
-        d = {k: v for k, v in self.__dict__.items() if k not in ("_again", "_means")}
-        return _restored, (d, self.predicted, self.filtered)
-
-
-def _restored(d, predicted, filtered):
-    res = EnKFResult(d["LIK"], d["lik"], predicted, filtered)
-    res.__dict__.update(d)
-    return res
-
 
 def _error_text(self):
     if callable(self.__dict__["_error"]):

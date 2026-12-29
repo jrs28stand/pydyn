@@ -91,7 +91,7 @@ the old results).
 - **Update**: one linear gain for all carried components (first-order, second-order, news effects, totals). Updated
   members therefore need not satisfy the model's nonlinear identities exactly.
 - **Draws and reproducibility**: the shocks are orthogonalised against the *state variables* and last period's shocks
-  only, by a singular value decomposition that damps nearly dependent directions smoothly (no rank cut-off).
+  only, with a smooth damping of nearly dependent directions (no rank cut-off).
   Orthogonalising against every carried row was tried and removed: at second order the nearly dependent second-order rows
   magnified rounding, and the likelihood differed by about 1 between processes at the same parameters.
 - **Smoothness in the parameters**: with `lcp`, smooth at steps of 4e-7. With the `regime` formulation (the `auto` choice
@@ -179,7 +179,27 @@ densities) found the ensemble filter's estimates as good as the particle filter'
 
 ## Speed
 
-Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
+Since 29 December 2026 the filter's period loop is compiled (`pydyn/enkf_kernel.py`, `_ckernels/obc.c`; default mode, orders 1 and 2, `update = sqrt`,
+`density = gaussian`, no `clip`, `rotation` or `unbiased`; everything else runs the Python loop). The method, the draws and the tolerances are the same: the log
+likelihood differs by about 1e-14 of its size, less than when the parameters move by one unit in the last place. Without measurement error both
+versions are uncertain by up to 1e-7 for that reason. `PYDYN_OBC_KERNEL=0` runs the Python code. Medium-scale model: Smets-Wouters with the bound and a
+financial block (39 variables, 16 states, 10 shocks, 10 series, 110 quarters, the bound binding in 35% of them).
+
+Milliseconds of processor time per likelihood, 400 members, old and new code in turn on a busy machine:
+
+| | before | now |
+|---|---|---|
+| NKM, `regime` / `lcp` | 127 / 102 | 16 / 21 |
+| NKM order 2, `regime` / `lcp` | 174 / 149 | 34 / 38 |
+| NKM, `regime`, 1,000 members | 270 | 33 |
+| medium-scale model, order 1 | 391 | 49 |
+| the same with nonzero second-order terms, order 2 | 2,767 | 262 |
+
+What is left at order 1 on the medium-scale model: about 40% the bound (regimes of 44,000 members), 20% the orthogonal draws, 15% model solution and matrices, 25% the rest.
+A likelihood evaluation computes the filtered means only when they are read; `run_filter` takes about 1.4 times as long. A model with many more states costs more
+(119 variables, 56 states: about 130).
+
+The figures before that. Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
 smallest gains are within the noise):
 
 | | N=100 | N=400 | N=1000 |
