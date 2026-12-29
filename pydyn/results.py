@@ -1264,7 +1264,7 @@ class _Core(CommandsMixin):
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
-        for text in _opt_policy.no_effect(kind, st.get("options")):
+        for text in _opt_policy.no_effect(kind, st.get("options"), getattr(m, "_replicate_dynare_bugs", False)):
             from .options import warn_once
             warn_once(m, text)
         self.pull()

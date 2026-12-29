@@ -1711,3 +1711,66 @@ to 8.2 quarters (posterior mean).
 
 **What pydyn does.** `duration2` is the duration, as `duration1` is, in the results and the figures. `replicate_dynare_bugs=True`
 gives the start. The warning fires only when the two differ in some draw and period.
+
+<a id="dynare-bug-ppf-updated-state-is-a-mean"></a>
+## OccBin particle filter: a particle keeps the mean of its state, not a draw (`ppf-updated-state-is-a-mean`)
+
+After the update with a period's data each particle holds the mean of the state given its state of the period before and the data. What
+the data leave open about the period's shocks is dropped, and if the particles are kept for several periods their variance goes to zero:
+with no bound in play, 40 periods and the particles always kept, the log likelihood is 34.82 where the Kalman filter has 34.15. With
+Dynare's default options the effect is 0.14 (bound binding 3% of the time) and 0.27 (18%) log points in root mean square, at most 0.58.
+pydyn draws the state from its normal distribution given the data (the symmetric square root of the covariance matrix, so that the
+draws do not depend on the signs of singular vectors). The draw uses random numbers of its own, so every value of the filter differs
+from Dynare's by Monte Carlo noise as well.
+
+<a id="dynare-bug-ppf-harmonic-mean-jacobian"></a>
+## OccBin particle filter: the harmonic mean after the slice sampler (`ppf-harmonic-mean-jacobian`)
+
+When the slice sampler draws the state, `state_importance_sampling.m` samples in the units of standard normal draws and takes the
+modified harmonic mean of these draws without the change of variables: the period's -2 log likelihood is too low by the log determinant of
+the state's covariance matrix (-27.0 instead of -8.3 in the model of `tests/data/occbin_ppf/m1.mod`). pydyn adds it.
+
+<a id="dynare-bug-ppf-redraw-keeps-weights"></a>
+## OccBin particle filter: a particle drawn again keeps the old weight terms (`ppf-redraw-keeps-weights`)
+
+A particle whose update fails is drawn again, but its prior and proposal densities stay those of the first draw. pydyn takes those of the
+new draw. It happens only when an update fails.
+
+<a id="dynare-bug-ppf-setup-not-copied"></a>
+## `occbin_setup` does not copy the particle filter's options (`ppf-setup-not-copied`)
+
+`occbin.setup` copies neither the options of the particle filter nor those of the posterior importance sampling into `options_.occbin`, so
+`occbin_setup(particle_filtering, ...)` does nothing and the piecewise Kalman filter is used (checked with Octave 8.4: `status` 0 and 127
+particles after the statement). pydyn copies them: the likelihood is then the particle filter's. With `replicate_dynare_bugs=True` the
+statement is ignored with a message that names the MATLAB line to write instead.
+
+<a id="dynare-bug-ppf-diagnostics-never-stop"></a>
+## OccBin particle filter: diagnostics keep the particles on (`ppf-diagnostics-never-stop`)
+
+The particles are switched off once the data determine the state, but not with `diagnostics.status` or `empirical_data_density.status`,
+which are only meant to show or compute something more. With the state known exactly the next period then asks for quasi-random numbers of
+dimension 0 and Dynare stops. pydyn switches the particles off as without diagnostics. With `replicate_dynare_bugs=True` they stay on as
+long as Dynare runs and are switched off where Dynare would stop.
+
+<a id="dynare-bug-ppf-two-constraints-stop"></a>
+## OccBin particle filter with two constraints (`ppf-two-constraints-stop`, noted only)
+
+With `state_importance_sampling.pkf_init=true` (the default) `state_importance_sampling.m` sorts the particles by regime with misplaced
+arguments of `find` and `ismember` and stops ("operator +: nonconformant arguments"). pydyn sorts them by the two constraints, in both
+modes. The result agrees with that of `pkf_init=false`, which runs in Dynare, within 0.3 log points (model m5, 200 particles).
+
+<a id="dynare-bug-ppf-no-state-uncertainty-stops"></a>
+## OccBin particle filter with a state known exactly (`ppf-no-state-uncertainty-stops`, noted only)
+
+`qmc_scrambled` is called with dimension 0: "qmc_sequence:: First input (dimension) has to be a positive integer". pydyn goes on with all
+particles at that state, in both modes.
+
+<a id="dynare-bug-ppf-first-period-update"></a>
+## OccBin particle filter with a late start (`ppf-first-period-update`, noted only)
+
+With `likelihood.first_period_occbin_update` above 1 Dynare stops: "'StateVector' undefined". This is a slip and not a limit of the method.
+The engine starts its particles from the mean and variance it is given whenever `StateVector` is empty;
+`missing_observations_kalman_filter.m` passes `[]` only in period 1. A copy of Dynare 7.2 with the one line `StateVector=[];` before the
+loop runs under Octave 8.4, and where the bound is never reached it gives the Kalman filter's value from every start (periods 1, 2, 5, 12).
+pydyn starts the particles in that period, in both modes; with the particle filter's other bugs reproduced it gives the values of that
+copy of Dynare to all ten digits printed (`tests/test_occbin_ppf.py`).

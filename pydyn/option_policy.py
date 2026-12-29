@@ -721,18 +721,12 @@ LITTLE_EFFECT = {
 }
 
 
-def no_effect(statement, options):
+def no_effect(statement, options, replicate=False):
     """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn), or less than their name says."""
     on = {k for k, v in (options or {}).items() if str(v).lower() not in ("false", "0")}
     return [LITTLE_EFFECT[statement, k] for k in sorted(on) if (statement, k) in LITTLE_EFFECT] + [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
             for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")
-            and not (statement == "occbin_setup" and _setup_copies())]
-
-
-def _setup_copies():
-    """The corrected behaviour of ``ppf_setup_not_copied`` is in force."""
-    from .occbin_ppf import AS_DYNARE
-    return "ppf_setup_not_copied" not in AS_DYNARE
+            and not (statement == "occbin_setup" and not replicate)]
 
 
 def check_statement(statement, options):
@@ -776,8 +770,8 @@ _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "condit
 _promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacobian_singularity"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
-# the OccBin particle filter's options and those of the posterior importance sampling: occbin.setup.m does not copy them into options_.occbin
-# (occbin_ppf.AS_DYNARE, key ppf_setup_not_copied), so the statement changes nothing; lines options_.occbin.<option> = value; do
+# the OccBin particle filter's options and those of the posterior importance sampling: Dynare's occbin.setup.m does not copy them into
+# options_.occbin (ppf-setup-not-copied), so there the statement changes nothing; pydyn copies them unless the bug is reproduced
 _NOT_COPIED = [k for k in SPECS["occbin_setup"]["refused"]] + ["filter.particle.status", "filter.init_periods_using_particles"]
 NO_EFFECT.update({("occbin_setup", k): "occbin.setup does not copy it into options_.occbin; write the MATLAB line "
                   f"options_.occbin.{k} = ...; instead" for k in _NOT_COPIED})

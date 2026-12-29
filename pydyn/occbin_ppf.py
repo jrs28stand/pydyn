@@ -30,6 +30,7 @@ import numpy as np
 
 from . import occbin_filter as _of
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .estimation import EstimationError
 from .octave_rng import OctaveRandom
 
@@ -44,19 +45,6 @@ DEFAULTS = {
     "number_of_particles": 127, "number_of_shocks_per_particle": 1, "state_draws": [], "status": False, "tobit": False,
     "use_pkf_updated_state_threshold": 1}
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of this set
-#: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "ppf_harmonic_mean_jacobian",     # slice branch: the marginal likelihood misses the determinant of the change of variables
-    "ppf_updated_state_is_a_mean",    # a particle's updated state is its conditional mean: the uncertainty about the period's shocks is lost
-    "ppf_redraw_keeps_weights",       # a particle drawn again after a failed update keeps the weight terms of the first draw
-    "ppf_two_constraints_stop",       # state_importance_sampling.m stops with two constraints (ismember(.., .., 2))
-    "ppf_no_state_uncertainty_stops",  # qmc_scrambled(0, ..) when the state is known exactly but the particles were not switched off
-    "ppf_diagnostics_never_stop",     # diagnostics.status: the particles are not switched off when the state is known exactly
-    "ppf_first_period_update",        # first_period_occbin_update > 1: 'StateVector' undefined
-    "ppf_setup_not_copied",           # occbin.setup does not copy the particle filter's options: occbin_setup(particle_filtering) does nothing
-}
-
 #: a guard that Dynare does not have: its loops have no limit
 MAX_ITERATIONS = 20000
 
@@ -65,12 +53,8 @@ class ParticleFilterError(EstimationError):
     """Dynare's filter stops here with an error (a stop of the run, not a rejected parameter vector)."""
 
 
-def as_dynare(key, ctx):
-    return as_dynare_model(key, ctx.ob.model)
-
-
-def as_dynare_model(key, model):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+def _replicate(model) -> bool:
+    return bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
 def requested(o) -> bool:
@@ -410,9 +394,10 @@ class _Period:
 
     def _updated(self, sample, indx):
         """``StateVectorsPPF``: the updated states of the drawn particles.  Dynare takes the mean of each given its state of the period before and
-        the data; corrected, a draw from that normal distribution (the regime's covariance matrix of the state given the data)."""
+        the data; corrected, a draw from that normal distribution (the regime's covariance matrix of the state given the data).  The square
+        root of that matrix is the symmetric one: it does not depend on the signs of the singular vectors, which rounding decides."""
         X = sample.y11[:, indx]
-        if as_dynare("ppf_updated_state_is_a_mean", self.ctx):
+        if dynare_bug("ppf-updated-state-is-a-mean", _replicate(self.ctx.ob.model), self.ctx.ob.model):
             return X
         ctx, di = self.ctx, self.update.di
         Z = ctx.Z[di]
@@ -422,13 +407,16 @@ class _Period:
         for g in np.unique(sample.gid[indx]):
             _, R, _ = ctx.rule(ctx.solver.regime_rule(names[g], ctx.sim))
             V = R @ ctx.Q @ R.T
+            scale = float(np.max(np.diag(V), initial=0.0))
             if len(di):
-                K = np.linalg.solve(Z @ V @ Z.T + ctx.H[np.ix_(di, di)], Z @ V).T
-                V = V - K @ Z @ V
+                # a pseudo-inverse: without measurement error an observed variable at its bound has no variance
+                ZV = Z @ V
+                K = ZV.T @ np.linalg.pinv(ZV @ Z.T + ctx.H[np.ix_(di, di)], rcond=1.0e-12, hermitian=True)
+                V = V - K @ ZV
             U, s = _svd(0.5 * (V + V.T))
-            s = np.where(s > 1.0e-12 * max(s[0], 1e-300), s, 0.0)
+            s = np.where(s > 1.0e-12 * scale, s, 0.0)
             on = sample.gid[indx] == g
-            X[:, on] += (U * np.sqrt(s)) @ z[:, on]
+            X[:, on] += (U * np.sqrt(s)) @ (U.T @ z[:, on])
         return X
 
     def _pkf_share(self, sample, indx):
@@ -489,9 +477,7 @@ class _Period:
         prior_mixture = prior.r > 1
         ns = max(len(p[2]) for p in prior.parts)
         known = ns == 0
-        if known:
-            if as_dynare("ppf_no_state_uncertainty_stops", self.ctx):
-                qmc_normals(0, N, -1, self.rng)
+        if known:                        # Dynare stops here (qmc_scrambled of dimension 0): ppf-no-state-uncertainty-stops
             qmc = np.zeros((N, 0))
         else:
             qmc = qmc_normals(ns, N, -1, self.rng)
@@ -593,7 +579,7 @@ class _Period:
         X = self._updated(sample, indx)
         if mhm:
             liky = -log_ml * 2
-            if not as_dynare("ppf_harmonic_mean_jacobian", self.ctx):
+            if not dynare_bug("ppf-harmonic-mean-jacobian", _replicate(self.ctx.ob.model), self.ctx.ob.model):
                 liky -= prior.log_det(0)
         else:
             terms = lik + lprior - lpost
@@ -630,8 +616,9 @@ class _Period:
     def _redraw(self, sample, yhat, lpost, lprior, info, prior, ns):
         """The ``while infox(1)`` loop: a particle without a solution is drawn again from the current proposal."""
         yhat, lpost, lprior = yhat.copy(), lpost.copy(), lprior.copy()
-        keep = as_dynare("ppf_redraw_keeps_weights", self.ctx)
-        for k in np.flatnonzero(~sample.ok):
+        failed = np.flatnonzero(~sample.ok)
+        keep = dynare_bug("ppf-redraw-keeps-weights", _replicate(self.ctx.ob.model), self.ctx.ob.model)
+        for k in failed:
             for tries in range(MAX_ITERATIONS):
                 base = np.asarray(self.rng.randn((1, ns)), float).reshape(1, ns)
                 y, lp, lq = draw_particles(base, *info, prior, 1, self.tol)
@@ -657,10 +644,6 @@ class _Period:
             bind = np.array([bool(r[0][0][0]) for r in names])[sample.gid[indx]]
             cases = [np.flatnonzero(~bind), np.flatnonzero(bind)]
         else:
-            if self.ctx.k > 2 or as_dynare("ppf_two_constraints_stop", self.ctx):
-                raise ParticleFilterError("the particle filter stops with two constraints: state_importance_sampling.m sorts the "
-                                          "particles by regime with misplaced arguments of find and ismember. options_.occbin.filter.particle.state_importance_sampling.pkf_init=false "
-                                          "takes the other algorithm, which does work")
             a, b = on[:, 0], on[:, 1]
             cases = [np.flatnonzero(c) for c in (~a & ~b, a & ~b, b & ~a, a & b)]
         n = np.array([len(c) for c in cases])
@@ -714,6 +697,20 @@ class _Period:
         return X[:, burn:], F[burn:]
 
     # -------------------------------------------------------------- engine.m
+    def _diagnostics_on(self):
+        return bool(self.opt("diagnostics.status")) or bool(self.opt("empirical_data_density.status"))
+
+    def _from_pkf(self, S0):
+        """engine.m takes state_importance_sampling.m (not pkf_conditional_density.m)."""
+        return bool(self.opt("state_importance_sampling.pkf_init")
+                    and (S0.use_pkf_distribution or not self.opt("draw_states_from_empirical_density")))
+
+    def diagnostics_stop(self, S0):
+        """Would Dynare stop here because its diagnostics kept the particles on after the data had determined the state?"""
+        if S0 is None or S0.Variance_rank or not self._diagnostics_on() or not self._from_pkf(S0):
+            return False
+        return all(len(p[2]) == 0 for p in _Factors(S0.Mean, S0.Variance, S0.proba, self.tol).parts)
+
     def filter(self, S0: States | None):
         run, N = self.run, self.N
         if S0 is None:
@@ -725,7 +722,7 @@ class _Period:
             else:
                 D = np.repeat(self.a[:, None], N, axis=1)
             S0 = States(D, self.a[:, None], [self.P], Variance_rank=int(on.sum()))
-        diagnostics = bool(self.opt("diagnostics.status")) or bool(self.opt("empirical_data_density.status"))
+        diagnostics = self._diagnostics_on()
         shocks = None
         if diagnostics:
             U, s = _svd(self.ctx.Q)
@@ -741,7 +738,7 @@ class _Period:
         def rewind():
             self.rng.u.rewind(start[0])
             self.rng.n.rewind(start[1])
-        if self.opt("state_importance_sampling.pkf_init") and (S0.use_pkf_distribution or not self.opt("draw_states_from_empirical_density")):
+        if self._from_pkf(S0):
             res = self.importance(S0)
             liky = res[1]
             if abs(liky - self.likpkf) > crit:
@@ -775,7 +772,8 @@ class _Period:
                 self.graphs = False
             if self.graphs:
                 run.predictive_graph(self, S0, shocks)
-            if not as_dynare("ppf_diagnostics_never_stop", self.ctx) and S.Variance_rank == 0:
+            # switched off as without diagnostics; reproduced, they stay on until the point where Dynare stops (diagnostics_stop)
+            if S.Variance_rank == 0 and not dynare_bug("ppf-diagnostics-never-stop", _replicate(self.ctx.ob.model), self.ctx.ob.model):
                 S.stop_particles = True
         elif S.Variance_rank == 0:
             S.stop_particles = True
@@ -929,9 +927,6 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
     fpou = int(o["likelihood.first_period_occbin_update"])
     if o.get("filter.particle.ensemble_kalman_filter"):
         raise ParticleFilterError(ENKF_MESSAGE)
-    if fpou > 1 and as_dynare("ppf_first_period_update", ctx) and fpou <= last:
-        raise ParticleFilterError("Dynare's particle filter needs options_.occbin.likelihood.first_period_occbin_update = 1 (with a later "
-                                  "period Dynare stops: 'StateVector' undefined)")
     trace = [None] * last
     ctx.kalman_tol = float(kalman_tol)
     res = _of._pkf_forward(ctx, Y, a, P, data_index, presample, trace=trace, check_inf=False,
@@ -982,6 +977,9 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
                 updater.cycled = cycled
                 period = _Period(run, i, updater, (likx, step.a_prev, step.P_prev, res.P0[i], up["alphahat"], V1))
                 run.a1y, run.P1y = up["a1"][:, 1], up["P1_2"]
+                if status and period.diagnostics_stop(S):      # Dynare stops here: off, as without diagnostics
+                    status = False
+            if status or init:
                 with np.errstate(all="ignore"):
                     S, liky = period.filter(S)
                 likx = liky

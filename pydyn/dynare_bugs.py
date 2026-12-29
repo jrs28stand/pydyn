@@ -619,6 +619,29 @@ _LIST = [
     _b("loglinear-varexo-det-levels",
        "with loglinear and varexo_det, oo_.dr.ghud stays in levels, and the forecast after estimation(loglinear) goes around the "
        "steady state in levels while the smoothed state is in logs", "pydyn.varexo_det.decision_rules(..., replicate_dynare_bugs=True)"),
+    _b("ppf-updated-state-is-a-mean",
+       "OccBin particle filter: a particle's updated state is its mean given the data, so what the data leave open about the period's "
+       "shocks is lost from one period to the next"),
+    _b("ppf-harmonic-mean-jacobian",
+       "OccBin particle filter: after the slice sampler the period's -2 log likelihood leaves out the log determinant of the "
+       "state's covariance matrix"),
+    _b("ppf-redraw-keeps-weights",
+       "OccBin particle filter: a particle drawn again after a failed update keeps the weight terms of the first draw"),
+    _b("ppf-setup-not-copied",
+       "occbin.setup does not copy the options of the particle filter and of the posterior importance sampling, so "
+       "occbin_setup(particle_filtering) does nothing"),
+    _b("ppf-two-constraints-stop",
+       "OccBin particle filter with two constraints and pkf_init=true: state_importance_sampling.m stops sorting the particles by "
+       "regime; noted only, pydyn goes on", noted=True),
+    _b("ppf-diagnostics-never-stop",
+       "OccBin particle filter with diagnostics (or empirical_data_density): the particles are not switched off once the data "
+       "determine the state, so that asking for figures changes the likelihood and Dynare can stop later"),
+    _b("ppf-no-state-uncertainty-stops",
+       "OccBin particle filter: with a state known exactly Dynare stops (quasi-random numbers of dimension 0); noted only, pydyn goes "
+       "on", noted=True),
+    _b("ppf-first-period-update",
+       "OccBin particle filter with first_period_occbin_update above 1: 'StateVector' undefined; noted only, pydyn starts the "
+       "particles in that period", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 
