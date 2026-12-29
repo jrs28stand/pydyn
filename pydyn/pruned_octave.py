@@ -286,7 +286,8 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     those of the variables wanted (0-based, decision-rule order); ``o``: ``qz_criterium``, ``lyapunov_complex_threshold``,
     ``lyapunov_doubling_tol``, ``schur_vec_tol``.  ``derivs``: a dict with ``dYss`` (rows in decision-rule order), ``dSigma_e`` and
     ``dghx`` ... ``dghuss`` with the parameters on the last axis (standard deviations, correlations, model parameters: ``dYss`` too), and
-    ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's two mistakes in the derivatives at order 3.  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
+    ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's mistakes at order 3 (autocovariances without the covariance of later
+    ``xf u u`` with the shocks of ``t``, and two in the derivatives).  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...)."""
     octave_derivs = derivs is not None and order <= 2 and _rl.exact()
     npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
@@ -451,6 +452,10 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         out = np.full((y, y), np.nan)
         out[np.ix_(st, st)] = m
         return out
+    def full0(m):
+        out = np.zeros((y, y))
+        out[np.ix_(st, st)] = m
+        return out
     res = {"Var_y": full(V.v), "Var_yi": []}
     if system:
         for k, m in (("A", A), ("B", B), ("C", C), ("D", D), ("Varinov", Vi)):
@@ -464,6 +469,18 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     if nlags:
         tmp = (A @ Var_z).mt(Cs) + (B @ Vi).mt(Ds) if cross is None else (A @ cross.T).mt(Ds) + (B @ Vi).mt(Ds)
         Ai, hi, Vzi, ei = _D(np.eye(z)), None, Var_z, cross
+        omitted = []
+        if cross is not None:
+            # what the m-file leaves out (pruned-order3-autocovariances): the inov of later periods are correlated with those of t,
+            # E[inov_{t+k} inov_t'] is kron(hx^(k-1)*E[xf_t inov_t'], vec(Sigma_e)) in the rows of xf u u
+            J = (A.mt(cross) + B @ Vi)[z1, :]
+            W, hk = _D(np.zeros((z, n_i))), _D(np.eye(x))
+            for lag in range(nlags):
+                e = _Blocks(n_i, n_i, npar)
+                e.put(i6, slice(None), _kron(hk @ J, vS))
+                G = e.done()
+                omitted.append((Cs @ W + Ds @ G).mt(Ds))
+                W, hk = A @ W + B @ G, hx @ hk
         for lag in range(nlags):
             part = (Cs @ Ai) @ tmp
             if cross is not None:
@@ -480,6 +497,17 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
                 res["dVar_yi"].append(np.stack([full(m) for m in part.d], axis=-1))
             if lag < nlags - 1:
                 Ai = A if lag == 0 else Ai @ A
+        if omitted:
+            from .pruned_moments import use_complete
+            left = [o_.v for o_ in omitted]
+            if npar:                    # a parameter at which the term is zero and its derivative is not
+                left += [d for o_ in omitted if o_.d is not None for d in o_.d]
+            add = use_complete(left, V.v, replicate_dynare_bugs)
+            if add:
+                for lag, o_ in enumerate(omitted):
+                    res["Var_yi"][lag] = res["Var_yi"][lag] + full0(o_.v)
+                    if npar and o_.d is not None:
+                        res["dVar_yi"][lag] = res["dVar_yi"][lag] + np.stack([full0(m) for m in o_.d], axis=-1)
     E = Yss + C @ Ez + d
     e = E.v[:, 0].copy()
     non = np.setdiff1d(np.arange(y), st)

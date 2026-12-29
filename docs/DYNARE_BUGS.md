@@ -1538,3 +1538,31 @@ false` rejects such parameter vectors, which is the way of the paper behind the 
 the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter. There it gains little: on
 44 such samples (1,000 particles, against pydyn's particle filter) it is nearer in 25, further in 5 and within 0.5 in 14, but the median error is 11
 log points without it and 12 with it (the piecewise Kalman filter: 18 and 2.5). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.
+
+<a id="dynare-bug-pruned-order3-autocovariances"></a>
+## Autocovariances of the pruned solution at order 3 (`pruned-order3-autocovariances`)
+
+**What Dynare does.** `+pruned_SS/pruned_state_space_system.m`, lines 1094 to 1105, builds `Var_yi` (the covariance of `y` at `t`
+and `t-i`). The state space at order 3 has innovations of the form `xf(-1)*u*u` (`xf`: the first-order states, `u`: the shocks). Their mean
+given the past is `xf(-1)*Sigma_e`, which is not zero. So the term of a later period is correlated with today's shocks. The m-file takes
+that covariance as zero. The variance `Var_y` is right. The autocovariances are not.
+
+**Example.** `x = 0.9*x(-1) + e`, `y = exp(x)`, standard deviation of `e` 0.2, a forward variable so that order 3 runs,
+`stoch_simul(order=3, pruning)`. The third-order solution is `y = 1 + x + x^2/2 + x^3/6`, whose autocorrelations are known exactly.
+
+| lag | exact, and pydyn | Dynare |
+|---|---|---|
+| 1 | 0.891953 | 0.888901 |
+| 2 | 0.796316 | 0.791345 |
+| 3 | 0.711523 | 0.705427 |
+
+In larger models the error can be much larger: up to 69% of one autocovariance in a model of An and Schorfheide's class that we
+tried (AFVRR), 1.5% in a small RBC model.
+
+**What pydyn does.** It adds the missing terms. `E[inov(t+k) inov(t)']` is `kron(hx^(k-1)*E[xf(t) inov(t)'], vec(Sigma_e))` in the
+rows of `xf*u*u`. This reaches every use of the order-3 autocovariances: theoretical moments of `stoch_simul`, posterior moments and
+their autocorrelations, GMM's lagged moments, identification, and the parameter derivatives of all of them. Variances and means do not
+change. `replicate_dynare_bugs=True` gives Dynare's numbers. The warning fires only when a requested lag changes.
+
+The finite-sample variances of the endogenous prior (a pydyn feature) already used the complete autocovariances.
+

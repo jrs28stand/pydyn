@@ -1575,7 +1575,8 @@ class Identification:
             r = self._fd_point(x)
             Yss = r["ys"][self.order_var]
             if self.opts["order"] > 1:
-                pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"])
+                pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"],
+                                         replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
             else:
                 pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
                                         self.nspred)

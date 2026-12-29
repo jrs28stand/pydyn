@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
+
 
 #: roots with a modulus above this count as unit roots (as the default ``qz_criterium`` of the diffuse filter has it)
 UNIT = 1 - 1e-6
@@ -267,7 +269,7 @@ def _results(R, rules, Sigma, ivar, second, m, o, out):
     Exs = np.linalg.solve(np.eye(len(hx)) - hx, .5 * (np.tensordot(H, second.S, 2) + np.tensordot(W, Sigma, 2) + hss))
     E_y = R.ys[R.order_var][R.inv_order_var[ivar]] + gx @ Exs + .5 * (np.tensordot(Gx, second.S, 2) + np.tensordot(Gw, Sigma, 2) + gss)
     Var_y = np.where(np.abs(m.var) < 1e-12, 0.0, m.var)
-    Var_yi = m.autocovariances(int(o["ar"]))
+    Var_yi = _autocovariances(m, int(o["ar"]), Var_y, getattr(R, "replicate", False))
     sd = np.sqrt(np.diag(Var_y))
     sy = np.outer(sd, sd)
     with np.errstate(all="ignore"):
@@ -275,6 +277,24 @@ def _results(R, rules, Sigma, ivar, second, m, o, out):
     if out is not None:
         out.update(Var_y=Var_y, Var_yi=Var_yi, Corr_y=Corr_y, E_y=E_y)
     return E_y, Var_y, Corr_y, Corr_yi
+
+
+def use_complete(omitted, Var_y, replicate):
+    """Order 3: True where the terms Dynare leaves out of the autocovariances (``omitted``, a list by lag) are to be added
+    (``pruned-order3-autocovariances``).  They must change this result by more than rounding, which also gates the warning."""
+    sd = np.sqrt(np.maximum(np.diag(np.asarray(Var_y, float)), 0.0))
+    sy = np.outer(sd, sd)
+    ok = np.isfinite(sy) & (sy > 0)
+    if not any(np.any(np.abs(np.asarray(v))[ok] > 1e-10 * sy[ok]) for v in omitted):
+        return False
+    return not dynare_bug("pruned-order3-autocovariances", replicate)
+
+
+def _autocovariances(m, nlags, Var_y, replicate):
+    if not nlags or not isinstance(m, Order3):
+        return m.autocovariances(nlags)
+    every, omitted = m.autocovariances(nlags, complete=True), m._omitted(nlags)
+    return every if use_complete(omitted, Var_y, replicate) else [a - b for a, b in zip(every, omitted)]
 
 
 def pruned_order2(R, Sigma, ivar, o, out=None):
@@ -543,7 +563,8 @@ class Order3:
         return out
 
     def autocovariances(self, nlags, complete=False):
-        """``Cov(y_t, y_{t-i})``, ``i = 1..nlags``: Dynare's (:meth:`_omitted`), or with ``complete`` all of it."""
+        """``Cov(y_t, y_{t-i})``, ``i = 1..nlags``: Dynare's (:meth:`_omitted`), or with ``complete`` all of it (pydyn's default;
+        see :func:`use_complete`)."""
         if nlags == 0:
             return []
         gx, hx = self.gx, self.hx

@@ -584,6 +584,10 @@ _LIST = [
        'pooled_ols without common parameters stops in its call of dyn_ols'),
     _b("contributions-lead-message",
        "plot_contributions on an equation with a lead: the error message itself fails ('lineno' undefined); pydyn stops with the message Dynare meant to give"),
+    _b("pruned-order3-autocovariances",
+       "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
+       "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
+       "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
