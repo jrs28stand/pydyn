@@ -213,6 +213,8 @@ HONOURED_MATLAB_OPTIONS = {
                                                         "enkf_density", "enkf_clip", "enkf_guided_start")},
     # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
     "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
+    "endogenous_prior_observations": "estimation", "endogenous_prior_finite_sample": "estimation",       # pydyn/endogenous_prior.py
+    "endogenous_prior_lags": "estimation",
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
