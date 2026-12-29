@@ -1784,3 +1784,11 @@ posterior smoother fills `oo_` with means and bands over the particles, and the 
 vector). pydyn keeps the posterior results, as after Metropolis-Hastings: `oo_.SmoothedShocks.Mean.<name>` and the other bands, and
 `oo_.MeanForecast` with `forecast`. A script that reads `oo_.SmoothedShocks.<name>` as a series needs `.Mean` in front of the name, or
 `replicate_dynare_bugs=True`.
+
+<a id="dynare-bug-dsmh-no-subsample"></a>
+## Posterior analyses after `dsmh` (`dsmh-no-subsample`, noted only)
+
+`get_posterior_subsample.m` draws parameter vectors for `hssmc`, DIME and Metropolis-Hastings, but has no branch for `dsmh`: Dynare
+stops with "'pdraws' undefined" (with smoother or forecast unless `sub_draws` equals the number of particles), and
+`posterior_analysis.m` stops before that for `moments_varendo` ("case should not happen"). pydyn draws from the
+final particles with replacement, as for `hssmc`, in both modes (the particles of both samplers are equally weighted).

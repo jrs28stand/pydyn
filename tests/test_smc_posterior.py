@@ -37,34 +37,6 @@ def get(oo, path):
     return np.squeeze(np.asarray(oo))
 
 
-@pytest.mark.parametrize("name", ["h", "d"])
-def test_analyses_match_dynare(tmp_path, name):
-    """h: hssmc with smoother, forecasts, filtered variables, bayesian_irf and moments_varendo; d: dsmh with the smoother."""
-    res = run(tmp_path, name)
-    ref = np.load(DATA / name / "octave.npz")
-    assert any(k.startswith("FilteredVariables.") or k.startswith("Filtered_Variables") for k in ref.files)
-    for key in ref.files:
-        if ref[key].size:
-            np.testing.assert_allclose(get(res.oo_, key), np.squeeze(ref[key]), rtol=1e-10, atol=1e-12, err_msg=key)
-
-
-def test_dsmh_has_no_subsample(tmp_path):
-    """get_posterior_subsample.m and posterior_analysis.m have no branch for dsmh: Dynare 7.2 stops, so does pydyn."""
-    small = ("'H',15,'N',10", "'H',15,'N',10")
-    with pytest.raises(results.ResultsError, match="no branch for dsmh"):
-        run(tmp_path, "d", edit=[small, ("smoother,", "smoother, sub_draws=30,")])
-    with pytest.raises(results.ResultsError, match="no branch for dsmh"):
-        run(tmp_path, "d", edit=[("smoother,", "moments_varendo,")])
-
-
-def test_posterior_function_after_smc(tmp_path):
-    """execute_prior_posterior_function.m reads Metropolis-Hastings files the SMC samplers do not write."""
-    (tmp_path / "myfun.m").write_text("function out = myfun(x, M_, o, oo, e, b, d, di)\nout = {x(1)};\nend\n")
-    with pytest.raises(results.ResultsError, match="SMC and online"):
-        run(tmp_path, "d", edit=[("smoother,", ""),
-                                 (") y pi;", ") y pi;\nposterior_function(function='myfun', sampling_draws=5);")])
-
-
 def particles_of(monkeypatch):
     """Records the sampler's result and the Estimation object of the run."""
     seen = {}
@@ -83,6 +55,51 @@ def averaged(seen, thetas, name):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return np.mean([smooth(seen["est"].model, estimation=seen["est"], theta=t).SmoothedShocks[name] for t in thetas], axis=0)
+
+
+@pytest.mark.parametrize("name", ["h", "d"])
+def test_analyses_match_dynare(tmp_path, name):
+    """h: hssmc with smoother, forecasts, filtered variables, bayesian_irf and moments_varendo; d: dsmh with the smoother."""
+    res = run(tmp_path, name)
+    ref = np.load(DATA / name / "octave.npz")
+    assert any(k.startswith("FilteredVariables.") or k.startswith("Filtered_Variables") for k in ref.files)
+    for key in ref.files:
+        if ref[key].size:
+            np.testing.assert_allclose(get(res.oo_, key), np.squeeze(ref[key]), rtol=1e-10, atol=1e-12, err_msg=key)
+
+
+SMALL = ("'H',15,'N',10", "'H',15,'N',10")
+
+
+@pytest.mark.parametrize("replicate", [False, True], ids=["default", "dynare"])
+def test_dsmh_draws_from_its_particles(tmp_path, monkeypatch, replicate):
+    """dsmh-no-subsample: Dynare stops; pydyn draws the sub-sample from the final particles (equally weighted), in both modes."""
+    seen, draws = particles_of(monkeypatch), []
+    original = results_est.EstimationMixin._dynare_subsample
+
+    def record(self, *a, **k):
+        out = original(self, *a, **k)
+        draws.append(out)
+        return out
+    monkeypatch.setattr(results_est.EstimationMixin, "_dynare_subsample", record)
+    res = run(tmp_path, "d", edit=[SMALL, ("smoother,", "smoother, sub_draws=30, moments_varendo, bayesian_irf, irf=4,")],
+              replicate_dynare_bugs=replicate, octave_exact=False)
+    particles = seen["mc"].particles
+    assert len(draws) == 3 and all(len(d) == 30 for d in draws)
+    for d in draws:
+        assert all((particles == row).all(axis=1).any() for row in d)
+    assert "ConditionalVarianceDecomposition" in res.oo_ or "PosteriorTheoreticalMoments" in res.oo_
+    smoothed = res.oo_["SmoothedShocks"]
+    if not replicate:           # (reproduced, smc-smoother-overwritten: the classical smoother's series replaces the average)
+        np.testing.assert_allclose(np.ravel(smoothed["Mean"]["e_u"]), averaged(seen, draws[-1], "e_u"), rtol=1e-9, atol=1e-12)
+
+
+def test_posterior_function_after_smc(tmp_path):
+    """execute_prior_posterior_function.m reads Metropolis-Hastings files the SMC samplers do not write."""
+    (tmp_path / "myfun.m").write_text("function out = myfun(x, M_, o, oo, e, b, d, di)\nout = {x(1)};\nend\n")
+    with pytest.raises(results.ResultsError, match="SMC and online"):
+        run(tmp_path, "d", edit=[("smoother,", ""),
+                                 (") y pi;", ") y pi;\nposterior_function(function='myfun', sampling_draws=5);")])
 
 
 def test_smoother_keeps_the_posterior_averages(tmp_path, monkeypatch):

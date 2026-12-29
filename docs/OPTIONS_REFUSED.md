@@ -33,8 +33,9 @@ the `occbin_setup` particle-filter sub-settings.
 - **Posterior analyses after `hssmc` / `dsmh`** (`smoother`, `filtered_vars`, `filter_step_ahead`, `forecast`,
   `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). Dynare's classical
   smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like; pydyn keeps the posterior results
-  ([`smc-smoother-overwritten`](DYNARE_BUGS.md#dynare-bug-smc-smoother-overwritten)). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
-  below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
+  ([`smc-smoother-overwritten`](DYNARE_BUGS.md#dynare-bug-smc-smoother-overwritten)). Also after `dsmh`, where Dynare stops
+  ([`dsmh-no-subsample`](DYNARE_BUGS.md#dynare-bug-dsmh-no-subsample)). Still refused, because Dynare stops:
+  `posterior_function` after `hssmc`, `dsmh` or `online`.
 
 - **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
   (`tests/test_smoother_bands.py`). They work with OccBin too

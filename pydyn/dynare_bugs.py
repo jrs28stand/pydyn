@@ -645,6 +645,9 @@ _LIST = [
     _b("smc-smoother-overwritten",
        "estimation with hssmc or dsmh and smoother: the smoother at one parameter vector runs after the posterior one and "
        "overwrites the averages over the posterior in oo_"),
+    _b("dsmh-no-subsample",
+       "posterior analyses after dsmh (smoother, forecast, bayesian_irf, moments_varendo): get_posterior_subsample.m has no branch "
+       "for it and Dynare stops; noted only, pydyn draws from the particles", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 
