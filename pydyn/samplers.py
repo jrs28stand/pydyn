@@ -563,6 +563,26 @@ def _safe(logpost, x):
     return v
 
 
+def _pure(est):
+    """Whether the posterior kernel is a fixed function of the parameters, so that a value found once can stand for a second evaluation."""
+    from .estimation import Estimation
+    from .occbin_estimation import OccbinEstimation
+    return type(est) in (Estimation, OccbinEstimation) and est._parallel_blocker() is None
+
+
+def _last_kept(f):
+    """``f`` with its last argument and value kept."""
+    last = [None, None]
+
+    def g(x):
+        key = np.asarray(x, float).tobytes()
+        if key != last[0]:
+            v = f(x)
+            last[:] = key, v
+        return last[1]
+    return g
+
+
 def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior_draws=False, last_posterior=None,
                     log=None, init_states=None, replicate_bugs=False, rejection=None, rejection_penalty=10.0):
     """One iteration of Dynare's univariate slice sampler (``slice_sampler.m``) through every parameter in turn.
@@ -1409,6 +1429,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
 
     def logpost(x):
         return est.log_posterior(x, bounds=(mlb, mub))
+    if method == SLICE and _pure(est):
+        # slice_sampler.m evaluates the posterior again at the current point before every parameter's step: one evaluation in six to eight
+        logpost = _last_kept(logpost)
 
     # slice: fast_likelihood_evaluation_for_rejection (rejection_objective_function.m)
     rejpost = None
@@ -1940,10 +1963,15 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
             mdd += math.log(sw)
             ess[i] = 1.0 / _rb.seqsum(weights * weights)
         else:
-            weights = weights * np.exp((phi[i] - phi[i - 1]) * ll)
-            sw = float(np.sum(weights))
-            weights = weights / sw
-            mdd += math.log(sw)
+            step = (phi[i] - phi[i - 1]) * ll
+            new = weights * np.exp(step)
+            sw, top = float(np.sum(new)), 0.0
+            if not 0.0 < sw < math.inf:                    # exp() underflows for every particle (few steps, a long sample) or overflows
+                top = float(np.max(step))
+                new = weights * np.exp(step - top)
+                sw = float(np.sum(new))
+            weights = new / sw
+            mdd += top + math.log(sw)
             ess[i] = 1.0 / float(np.sum(weights ** 2))
         if 2 * ess[i] < N:
             resampled = True
@@ -2032,8 +2060,11 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
         tlp_prev, ll, param = tlp_prev[order], ll[order], param[order]
         dl = lam[i] if i == 0 else lam[i] - lam[i - 1]
         tlp_i = tlp_prev + ll * dl
-        weights = np.exp(tlp_i - tlp_prev)
-        zhat += math.log(float(np.mean(weights)))
+        weights, top = np.exp(tlp_i - tlp_prev), 0.0
+        if not 0.0 < float(np.sum(weights)) < math.inf and not _rl.exact():     # as in hssmc
+            top = float(np.max(tlp_i - tlp_prev))
+            weights = np.exp(tlp_i - tlp_prev - top)
+        zhat += top + math.log(float(np.mean(weights)))
         weights = weights / np.sum(weights)
         ess[i] = 1 / float(np.sum(weights ** 2))
         mu = param.T @ weights
