@@ -295,9 +295,9 @@ likelihood, old and new code in turn on a busy machine; the same draws, log like
 | | before | now |
 |---|---|---|
 | NKM, 500 / 1,000 particles, order 1 | 413 / 828 | 249 / 404 |
-| NKM, 1,000 particles, order 2 | 1,369 | 834 |
-| Smets-Wouters with the bound (7 series), 500 particles, order 1 | 943 | 475 |
-| the same with a financial block (10 series), 500 particles, order 1 | 5,050 | 445 |
+| NKM, 1,000 particles, order 2 | 1,209 | 790 |
+| Smets-Wouters with the bound (7 series), 500 particles, order 1 | 1,022 | 373 |
+| the same with a financial block (10 series), 500 particles, order 1 | 4,006 | 457 |
 
 The figures of 24 December:
 

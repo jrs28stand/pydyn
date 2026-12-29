@@ -189,15 +189,15 @@ Milliseconds of processor time per likelihood, 400 members, old and new code in 
 
 | | before | now |
 |---|---|---|
-| NKM, `regime` / `lcp` | 127 / 102 | 16 / 21 |
-| NKM order 2, `regime` / `lcp` | 174 / 149 | 34 / 38 |
+| NKM, `regime` / `lcp` | 129 / 115 | 16 / 21 |
+| NKM order 2, `regime` / `lcp` | 170 / 149 | 41 / 38 |
 | NKM, `regime`, 1,000 members | 270 | 33 |
-| medium-scale model, order 1 | 391 | 49 |
-| the same with nonzero second-order terms, order 2 | 2,767 | 262 |
+| medium-scale model, order 1 | 339 | 42 |
+| the same with nonzero second-order terms, order 2 | 2,283 | 197 |
 
 What is left at order 1 on the medium-scale model: about 40% the bound (regimes of 44,000 members), 20% the orthogonal draws, 15% model solution and matrices, 25% the rest.
 A likelihood evaluation computes the filtered means only when they are read; `run_filter` takes about 1.4 times as long. A model with many more states costs more
-(119 variables, 56 states: about 130).
+(119 variables, 56 states: 725 before, about 100 now).
 
 The figures before that. Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
 smallest gains are within the noise):
