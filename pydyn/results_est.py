@@ -880,6 +880,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 raise R.ResultsError(f"estimation: {exc}", matlab_message=str(exc)) from None
             self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
             self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
+            if self.opt("forecast", 0):
+                heteroskedastic.forecast_note(est.model, qv, qs, np.asarray(self.M_["Sigma_e"], float), self)
         self._set_likelihood_at_initial_parameters(est, mode_file)
         self._set_prior(est)
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):

@@ -89,6 +89,12 @@ It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a f
 - **Optimisers.** The optimisers are ported and follow Dynare's path until rounding noise separates them (in Octave mode the traced runs agree call for call; see `docs/WRONGS_NOTES.md`, round 6). On flat likelihoods or chaotic paths the stopping points can still differ; in the current Octave-mode sweep no file is `wrong` or `partial` (`docs/ACCEPTANCE.md`). The tests state each tolerance and its cause.
 - **Ill-conditioned models.** For example, on `nk_baseline` the decision rules agree to about 2e-9, not 1e-12.
 
+- **Shock variances that change, and forecasts (as Dynare).** With `heteroskedastic_filter`, the filter's forecasts several periods ahead keep the
+  variances of the next period over the whole horizon. `estimation(..., forecast=)` uses the standard deviations of the `shocks` block (or their estimates),
+  not those of the last period of the sample: a shock switched off with `heteroskedastic_shocks` comes back in the forecast. pydyn says so once per
+  run (`HeteroskedasticForecastNote`). For a shock that is active only in the first segment, set its standard deviation to 0 in `shocks`
+  and give the first segment in `heteroskedastic_shocks`: it then stays off.
+
 ## 4. Dynare 7.2 defects found
 
 Where Dynare 7.2 has what looks like a defect, pydyn gives the corrected result by default and `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare's. The registry
@@ -152,7 +158,8 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
   variances). Fixed.
 - The k-step covariances beyond one step take each period's own shock impact matrix
   ([`occbin-k-step-variance-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-k-step-variance-regimes)). The shock covariance is still that
-  of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used.
+  of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used. (Ruling of 29 December 2026: not a bug. It depends on whether
+  the forecaster takes the changed variance to last; the manual says that the variances change "unexpectedly".)
 - With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
   (which runs that one univariate) returns results.
 - When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
