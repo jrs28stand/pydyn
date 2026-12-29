@@ -66,7 +66,7 @@ the list, also when other shocks are left out.
 
 ## Too few colours
 
-No figure stops or repeats colours unnoticed.
+None of the figures listed at the top stops for want of colours or repeats them unnoticed.
 
 - No list chosen: up to eight categories the figures look as before. With more, pydyn goes on with further colours (hatched from the
   13th in its own figures). The Dynare-style decomposition figures of a `.mod` file keep Dynare's colours up to 20 components and
