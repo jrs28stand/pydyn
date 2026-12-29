@@ -273,8 +273,15 @@ class InitStates:
             got = self._smoothed_initial_state_octave(np.asarray(theta, float))
             if got is not None:
                 return got
-        sm = smoother.smooth(est.model, estimation=est, theta=np.asarray(theta, float), lik_init=1,
-                             smoothed_state_uncertainty=True, _no_init_states=True)
+        constraints = getattr(est.model, "occbin_constraints", None)
+        try:
+            if constraints:
+                est.model.occbin_constraints = []               # OccBin: the linear smoother of the reference regime, deliberately
+            sm = smoother.smooth(est.model, estimation=est, theta=np.asarray(theta, float), lik_init=1,
+                                 smoothed_state_uncertainty=True, _no_init_states=True)
+        finally:
+            if constraints:
+                est.model.occbin_constraints = constraints
         a0 = np.asarray(sm.init_state, float)[self.state_var]
         V0 = np.asarray(sm.Init_State_uncertainty, float)[np.ix_(self.state_var, self.state_var)]
         return a0, V0

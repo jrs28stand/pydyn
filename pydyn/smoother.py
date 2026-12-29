@@ -1954,7 +1954,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         raise SmootherError(str(exc)) from None
     if opts["smoother_redux"]:
         # DsgeSmoother.m: with smoother_redux the reconstruction leaves the static variables of period 0 at zero and the
-        # covariances of the restricted state space (observed and predetermined variables) embedded in zeros
+        # covariances of the restricted state space (observed and predetermined variables) embedded in zeros (Dynare bug
+        # smoother-redux-zero-variances: corrected, the covariances of this smoother, which runs on every variable)
         from .perturbation import dr_ordering
         ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
         inv = np.empty(len(names), int)
@@ -1967,14 +1968,16 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
             a_[~keep] = 0.0
             sm.dr[k] = a_
         sm.smoothed0 = np.where(keep[inv], sm.smoothed0, 0.0)
-        if sm.dr.get("P") is not None:
+        zeros = not keep.all() and any(sm.dr.get(k) is not None for k in ("P", "PK", "V")) and dynare_bug(
+            "smoother-redux-zero-variances", opts.get("replicate_dynare_bugs", False), model)
+        if zeros and sm.dr.get("P") is not None:
             sm.dr["P"] = sm.dr["P"] * msk[:, :, None]
-        if sm.dr.get("PK") is not None:
+        if zeros and sm.dr.get("PK") is not None:
             sm.dr["PK"] = sm.dr["PK"] * msk[None, :, :, None]
     if opts["smoothed_state_uncertainty"] and sm.dr.get("V") is not None:
         from .perturbation import dr_ordering
         ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
-        if opts["smoother_redux"]:
+        if opts["smoother_redux"] and zeros:
             # DsgeSmoother.m: with smoother_redux the uncertainty is that of the restricted state space (observed and predetermined
             # variables, dr.restrict_var_list) embedded in zeros
             for k in ("V", "V0", "lin_V"):
@@ -2079,7 +2082,9 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     Pss = C @ Pr @ C.T + D @ Q @ D.T + CRQD + CRQD.T
     if lag.any():
         Psx[lag] = Tstar[lag] @ Pr @ T.T + Rstar[lag] @ Q @ R.T
-        Pss[lag, :] = Pss[:, lag] = 0.0              # (no covariances for these variables: _apply_redux)
+        nl = ~lag
+        Pss[np.ix_(lag, nl)] = Psx[lag] @ C[nl].T + Rstar[lag] @ Q @ D[nl].T
+        Pss[np.ix_(nl, lag)] = Pss[np.ix_(lag, nl)].T
         Pss[np.ix_(lag, lag)] = Tstar[lag] @ Pr @ Tstar[lag].T + Rstar[lag] @ Q @ Rstar[lag].T
     Pd = Pd.copy()
     Pd[np.ix_(static, iv)], Pd[np.ix_(iv, static)], Pd[np.ix_(static, static)] = Psx, Psx.T, Pss
@@ -2096,8 +2101,9 @@ def _apply_redux(model, res, sol, mf, opts, out):
     own test checks the equality to 1e-12).  What the reconstruction leaves different, and what this function reproduces:
 
     * the smoothed period-0 state (``Init_State``) is zero for every static variable (only the restricted block is stored);
-    * the variables that depend on the lagged state beyond the restricted one (``ilagged``: ``|C T - Tstar| > 1e-12``) get no
-      rows or columns in the covariances (``Variance``, ``State_uncertainty``, ``Init_State_uncertainty``, the k-step variances).
+    * with ``replicate_dynare_bugs`` the variables that depend on the lagged state beyond the restricted one (``ilagged``:
+      ``|C T - Tstar| > 1e-12``) get no rows or columns in the covariances (``Variance``, ``State_uncertainty``,
+      ``Init_State_uncertainty``, the k-step variances): Dynare bug smoother-redux-zero-variances.
 
     After a diffuse phase two more things differ, and are reproduced too:
 
@@ -2106,16 +2112,19 @@ def _apply_redux(model, res, sol, mf, opts, out):
     * the covariances of the static variables are rebuilt from the restricted block, ``C P C' + D Q D' + ...``, also in the
       periods where the smoother over all variables holds something else.
 
-    ``filter_decomposition``, ``heteroskedastic_filter`` and a diffuse phase with correlated measurement errors raise an error."""
+    ``filter_decomposition`` and a diffuse phase with correlated measurement errors raise an error, and so does ``heteroskedastic_filter``
+    with ``replicate_dynare_bugs`` (Dynare's k-step variances are zero there, and two more fields take the shock covariance of the first period);
+    by default its results are those of the smoother over all variables."""
     ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
     why = None
     correlated = np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14)
+    replicate = bool(opts.get("replicate_dynare_bugs", False))
     if opts.get("filter_decomposition"):
         why = "filter_decomposition"
-    elif opts.get("heteroskedastic_filter"):
-        why = "heteroskedastic_filter"
+    elif opts.get("heteroskedastic_filter") and dynare_bug("smoother-redux-zero-variances", replicate, model):
+        why = "heteroskedastic_filter and replicate_dynare_bugs"
     elif res.diffuse_periods and correlated:
         why = "a diffuse phase and correlated measurement errors"
     if why:
@@ -2136,7 +2145,9 @@ def _apply_redux(model, res, sol, mf, opts, out):
     res.init_state[gone] = 0.0
     # the variables that depend on the lagged state: no rows or columns in the covariances
     lag = ov[static[ilagged]]
-    if lag.size:
+    stored = any(getattr(res, k) is not None for k in ("Variance", "State_uncertainty", "Init_State_uncertainty",
+                                                       "FilteredVariablesKStepAheadVariances"))
+    if lag.size and stored and dynare_bug("smoother-redux-zero-variances", replicate, model):
         for attr in ("Variance", "State_uncertainty"):
             a = getattr(res, attr)
             if a is not None:

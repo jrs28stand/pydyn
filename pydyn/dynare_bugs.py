@@ -254,6 +254,10 @@ _LIST = [
        "draw_init_state_from_smoother.m proposes initial states from the smoother's distribution, independently of the current ones, but "
        "accepts them with the ratio of the posteriors alone and stops after a given number of acceptances: their posterior is too narrow "
        "(about 0.76 of the right standard deviation in a linear model)"),
+    _b("smoother-redux-zero-variances",
+       "smoother_redux leaves at zero variances and covariances of variables that are neither states nor observed (DsgeSmoother.m): with "
+       "OccBin all of them (one and several steps ahead, smoothed state uncertainty, also of the initial state), without it those of "
+       "variables that depend on lagged states only, and with heteroskedastic_filter the variances several steps ahead"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
