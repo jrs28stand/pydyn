@@ -16,6 +16,9 @@ import math
 
 import numpy as np
 
+from ..palettes import series_colours
+from ..dynare_bugs import dynare_bug
+
 COLOURS = [(.1, .1, .75), (.8, 0, 0), (1, .7, .25), (1, 1, 0), (.5, 1, .5), (.7, .7, .1), (.5, .6, .2), (.1, .5, .1)]
 
 
@@ -28,7 +31,7 @@ def _save(box, tag, folder, name, caption, tex_names):
     if formats:
         s.gfx.saveas(stem, formats)
     if tex:
-        text = "" if box.bug("tex_begin_figure") else "\\begin{figure}\n"
+        text = "" if dynare_bug("ms-tex-begin-figure", box.rep, s.model) else "\\begin{figure}\n"
         text += "".join("\\psfrag{%s}[1][][0.5][0]{%s}\n" % p for p in tex_names)
         text += "\\centering \n\\includegraphics[width=0.8\\textwidth]{%s}\n" % stem
         text += "\\caption{%s}" % caption + "\\label{Fig:%s}\n\\end{figure}\n\n%% End of TeX file.\n" % stem
@@ -65,9 +68,21 @@ def probabilities(box, p, sizes, tag):
         _save(box, tag, "Probabilities", f"MS-Probabilities-Chain-{i}", name, [])
 
 
+def _suffix(box, regime):
+    """The part of a figure's file name that tells the regimes apart."""
+    s = box.s
+    saved = s.opt_flag("TeX") or any(s.opt_flag("graph_save_formats." + f) for f in ("eps", "pdf"))
+    if regime is None or not saved or dynare_bug("ms-regime-figures-overwritten", box.rep, s.model):
+        return ""
+    return f"-regime-{int(regime) + 1}"
+
+
 def _panels(box, data, title, tag, folder, word, only=()):
     """One figure per block of ``nvar`` columns, one panel per column, one line per percentile."""
-    s, gfx, names = box.s, box.s.gfx, box.labels()
+    s, gfx = box.s, box.s.gfx
+    if not s.fig_on() and s.opt_flag("noprint"):
+        return
+    names = box.labels()
     n = len(names)
     bands = data if data.ndim == 3 else data[None]
     side = math.ceil(math.sqrt(n))
@@ -92,13 +107,14 @@ def irf(box, data, title, tag, only=()):
 
 
 def forecast(box, data, title, tag, regime=None):
-    s, gfx, names = box.s, box.s.gfx, box.labels()
+    s, gfx = box.s, box.s.gfx
     if not s.fig_on():
         return
+    names = box.labels()
     bands = data if data.ndim == 3 else data[None]
     tex, wide = _tex_names(box, False), data.ndim == 3
     middle = math.ceil(len(bands) / 2) - 1
-    end = "" if regime is None or box.bug("regime_figures_overwritten") else f"-regime-{int(regime) + 1}"
+    end = _suffix(box, regime)
     label = f"MS (1) {title}" if len(names) > 4 else title
     gfx.figure(label)
     page = 1
@@ -120,13 +136,20 @@ def variance_decomposition(box, data, title, tag, regime=None):
         _panels(box, data, title, tag, "Variance_Decomposition", "contribution to")
         return
     from ..matlab import MatlabError
-    s, gfx, names = box.s, box.s.gfx, box.labels()
-    n = len(names)
-    if n > len(COLOURS) and box.bug("variance_colours"):
+    s, gfx = box.s, box.s.gfx
+    n = len(box.names())
+    if n > len(COLOURS) and dynare_bug("ms-variance-colours", box.rep, s.model):
         raise MatlabError(f"colors(9,_): out of bound 8 (dimensions are 8x3) (plot_ms_variance_decomposition.m has colours for eight variables, "
                           f"the model has {n}; the results are in {tag}/Variance_Decomposition)")
     if not s.fig_on():
         return
+    names, colours, hatches = box.labels(), series_colours(n, COLOURS), [{}] * n
+    scheme = s._palette_scheme()
+    if scheme.changed:
+        keys = [str(k) for k in box.names()]
+        got = scheme.assign(keys, base=lambda k: series_colours(k, COLOURS), hatch_from=0)
+        colours = [got[k][0] for k in keys]
+        hatches = [{"hatch": got[k][1]} if got[k][1] else {} for k in keys]
     gfx.figure(title)
     T = len(data)
     for i, v in enumerate(names):
@@ -135,13 +158,13 @@ def variance_decomposition(box, data, title, tag, regime=None):
         low = np.column_stack([np.zeros(T), top[:, :-1]])
         for t in range(T):
             for j in range(n):
-                gfx.fill([t + 1.0, t + 1.0, t + 2.0, t + 2.0], [low[t, j], top[t, j], top[t, j], low[t, j]], COLOURS[j % len(COLOURS)])
+                gfx.fill([t + 1.0, t + 1.0, t + 2.0, t + 2.0], [low[t, j], top[t, j], top[t, j], low[t, j]], colours[j], **hatches[j])
         if i == n - 1:
             gfx.legend(names)
         gfx.xlim([1.0, T + 1.0])
         gfx.ylim([0, 1])
         gfx.title(v)
-    end = "" if regime is None or box.bug("regime_figures_overwritten") else f"-regime-{int(regime) + 1}"
+    end = _suffix(box, regime)
     _save(box, tag, "Variance_Decomposition", "MS-Variance-Decomposition" + end, "Variance decomposition", _tex_names(box, False))
 
 

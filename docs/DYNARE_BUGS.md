@@ -1910,3 +1910,365 @@ final particles with replacement, as for `hssmc`, in both modes (the particles o
 `execute_prior_posterior_function.m` calls `CutSample` for every sampler but DIME, and the SMC samplers write no Metropolis-Hastings
 files: Dynare stops ("I cannot find any mh-history file"). pydyn draws `sampling_draws` vectors from the final particles with
 replacement, in both modes.
+
+<a id="dynare-bug-bgp-params-12-decimals"></a>
+## `bgp.write`: parameters rounded to 12 decimals (`bgp-params-12-decimals`)
+
+`+bgp/write.m` prints the parameters into `bgpfun.m` with `%16.12f`: a parameter loses its digits after the twelfth decimal, and one
+below 5e-13 becomes 0, so `oo_.bgp` is computed at other parameters than the model's. In `tests/data/bgp/bp` (`theta = 1e-13`, equation
+`y = theta*x/1e-13`) the residual at `y = x = 1.02` is 1.02 instead of 0. pydyn writes `%.17g`; `replicate_dynare_bugs=True` reproduces
+Dynare. The warning fires when a parameter loses digits (with no such parameter the file is Dynare's). `pydyn.bgp.bgpfun` (the Python
+function) always used the parameters in full.
+
+<a id="dynare-bug-dime-posterior-mean-divisor"></a>
+## DIME: posterior mean and variance divided by the number of parameters (`dime-posterior-mean-divisor`)
+
+`GetPosteriorMeanVariance.m` transposes the draws to parameters x draws and then divides by `size(chains,1)`, the number of parameters:
+`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`), and the smoother and forecast at the posterior mean run at those values. pydyn divides by the number of
+draws; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-dime-initial-log-posterior"></a>
+## DIME: the chains start with the log likelihood as log posterior (`dime-initial-log-posterior`)
+
+`dime.m` takes the third output of `smc_samplers_initialization.m`, the log likelihood, as the log posterior of the starting ensemble:
+the log prior is missing until a chain first moves, which changes the accept/reject decisions against that value and the adaptive proposal.
+pydyn adds the log prior; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the log prior is not zero.
+
+<a id="dynare-bug-dime-logpost-index"></a>
+## DIME: log posterior of another draw with subsampled draws (`dime-logpost-index`)
+
+`get_posterior_subsample.m` numbers the draws among the kept iterations and reads `posterior.lprobs(DrawNumbers)`, an index into all
+iterations: when the analyses use a subsample of the draws, each draw is stored with the log posterior of another one, from the discarded
+iterations. pydyn takes the draw's own; `replicate_dynare_bugs=True` reproduces Dynare. The parameter draws are the same in both.
+
+<a id="dynare-bug-dime-tune-one-more"></a>
+## DIME: `tune+1` iterations kept (`dime-tune-one-more`)
+
+`GetAllPosteriorDraws.m` and the other readers take `chains(end-tune:end,:,:)`: `tune+1` iterations, and an index error with
+`tune = niter`. pydyn keeps exactly the last `tune` iterations (`tune = niter` keeps all; `tune` below 1 is refused);
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-online-pruning-states-stuck"></a>
+## Online sampler with pruning: the pruned states never move (`online-pruning-states-stuck`)
+
+`online_auxiliary_filter.m` computes the pruned states of the next period (`tmp_`) and never assigns them to `StateVectors_`: every
+period starts its second-order terms from the pruned states drawn before the first observation (resampled, never moved). pydyn moves
+them with their particle; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires at order 2 with pruning. In a linear model
+the second-order terms vanish and the two are the same.
+
+<a id="dynare-bug-online-student-weights"></a>
+## Online sampler: first-stage Student weights (`online-student-weights`)
+
+`online_auxiliary_filter.m` sets `z = sum(PredictionError.*(H\PredictionError),1)`, already a squared distance, and uses `(z^2)/3` in a
+Student density with 3 degrees of freedom: at a distance of 2 standard deviations the density is `(1+16/3)^-2` instead of
+`(1+4/3)^-2`. It also takes the density of one variable for several, with the measurement errors alone as scale. pydyn uses the
+corrected auxiliary particle filter's weights (`particle-apf-student-weights`): Student density in as many dimensions as observables,
+scale `ghu*Q*ghu' + H`, in logarithms. `replicate_dynare_bugs=True` reproduces Dynare.
+
+In an independent Liu and West filter of an AR(1) observed with noise (100 periods, exact posterior on a grid), the root mean square
+error of the two posterior means over 20 runs of 5000 particles was 0.71 and 0.76 posterior standard deviations with Dynare's weights,
+0.22 and 0.30 with the corrected ones.
+
+<a id="dynare-bug-online-percentile-index"></a>
+## Online sampler with `second_resampling`: particles not a multiple of 40 (`online-percentile-index`)
+
+The bounds are `temp(0.025*N)`, `temp(0.5*N)`, `temp(0.975*N)` of the sorted particles: Dynare stops unless `N` is a multiple of 40.
+pydyn takes the first order statistic at or above `p*N`; `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-online-subplot-grid"></a>
+## Online sampler: trajectory figure for 3, 7, 8, 13, ... parameters (`online-subplot-grid`)
+
+The figure's grid is `ceil(sqrt(n))` by `floor(sqrt(n))`, too small for some `n`: `subplot` stops after the whole filter has run, also
+with `nograph`. pydyn adds columns; `replicate_dynare_bugs=True` stops as Dynare does.
+<a id="dynare-bug-ms-restrictions-variable-order"></a>
+## `svar_identification`: restrictions numbered in another order than the data (`ms-restrictions-variable-order`)
+
+The exclusions and restrictions count the variables in the order of the `var` statement, the data are in the order of `varobs`: with different
+orders the wrong coefficients are restricted (Dynare's `test_exclusions.mod`, `var R Pie Y; varobs Y Pie R;`: "equation 1, Pie, Y" leaves out
+Pie and R and keeps Y). pydyn puts the columns of `Qi`, `Ri` in the order of the data; `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when this changes a restriction.
+
+<a id="dynare-bug-ms-labels-variable-order"></a>
+## MS-SBVAR figures: series named in another order (`ms-labels-variable-order`)
+
+The series of `ms_irf`, `ms_forecast` and `ms_variance_decomposition` are in the order of `varobs`, their names are taken in the order of the
+`var` statement. pydyn names them in the order of the data; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-mdd-negative"></a>
+## `ms_compute_mdd`: negative log density read as -1 (`ms-mdd-negative`)
+
+The regular expression of `ms_compute_mdd.m` knows no minus sign: `oo_.ms.mueller_log_mdd = -1` where the file says -7.16e+02. pydyn reads
+the number; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-oo-replaced"></a>
+## MS-SBVAR commands replace `oo_.ms` (`ms-oo-replaced`)
+
+Every command that reads the estimation results replaces `oo_.ms` by `A0`, `Aplus`, `Zeta`, `Q`: the log densities of
+`ms_compute_mdd` are gone after the next command, and `maxparams`, which Dynare's own code builds, never arrives. pydyn keeps both;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning comes only when a stored log density would be lost. Keeping `maxparams`
+gives no warning, although Dynare's `oo_.ms` has no such field.
+
+<a id="dynare-bug-ms-mean-center-ignored"></a>
+## `ms_compute_mdd(use_mean_center)` ignored (`ms-mean-center-ignored`)
+
+The option is passed as `-use_mean`; the program knows `-mean`. pydyn passes `-mean` too; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-simulation-tag-ignored"></a>
+## `simulation_file_tag` ignored (`ms-simulation-tag-ignored`)
+
+`ms_irf`, `ms_forecast`, `ms_variance_decomposition` with `parameter_uncertainty` check the file of `simulation_file_tag` and read the draws
+of `file_tag`. pydyn reads the draws asked for; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-mdd-output-tag"></a>
+## `ms_compute_mdd(output_file_tag)` (`ms-mdd-output-tag`)
+
+The program writes under the simulation tag, over that run's file, and `oo_` gets nothing. pydyn writes under the output tag;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-forecast-data-rows"></a>
+## `ms_forecast(data_obs_nbr)`: percentiles cut at the wrong rows (`ms-forecast-data-rows`)
+
+The program writes the data rows as well as the forecast, the m-file cuts the percentiles without counting them: `forecast.mat` and the figure
+mix percentiles (horizon 3, 2 data rows: row 1 of the second percentile is row 4 of the first). pydyn cuts after data and horizon;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-seed-zero"></a>
+## MS-SBVAR without `set_dynare_seed`: a random seed (`ms-seed-zero`)
+
+Dynare's seed 0 makes the C programs seed themselves at random: two runs of one file give other draws. pydyn passes 5489 (the default of
+`std::mt19937`); `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-regime-figures-overwritten"></a>
+## MS-SBVAR figures of all regimes have one name (`ms-regime-figures-overwritten`)
+
+With `regimes`, the forecast and variance decomposition figures of the regimes overwrite each other. pydyn adds `-regime-<k>` to the file
+name; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-forecast-figure-switch"></a>
+## `sbvar(indxgforehat)` not read (`ms-forecast-figure-switch`)
+
+The option (documented as `indxgforhat`, which is a syntax error) is stored as `ms.indxgforehat`; the m-files read `ms.indxgforhat`. pydyn
+follows the option; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-tex-begin-figure"></a>
+## MS-SBVAR `.tex` files without `\begin{figure}` (`ms-tex-begin-figure`)
+
+The files have `\end{figure}` only, and LaTeX stops on them. pydyn writes both; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ms-irf-variable-list"></a>
+## `ms_irf` with a list of variables stops (`ms-irf-variable-list`)
+
+`plot_ms_irf.m` uses `var_list`, which does not exist. pydyn shows the variables named; `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-ms-check-with-cholesky"></a>
+## `svar_global_identification_check` after a Cholesky identification (`ms-check-with-cholesky`)
+
+With `upper_cholesky` or `lower_cholesky` it stops (`matrix cannot be indexed with {`). pydyn says that the model is identified;
+`replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-ms-transition-restrictions"></a>
+## `markov_switching(restrictions=)` never reaches the programs (`ms-transition-restrictions`)
+
+Without restrictions a regime can only be followed by itself or by a neighbouring regime, up and down with equal probabilities. This is
+deliberate (Sims, Waggoner and Zha, FRB Atlanta Working Paper 2006-22, equation 2), although Dynare's manual does not say it: it is the matrix in
+both modes, with a note once per run for three regimes or more.
+
+The bug is that `restrictions=[[from,to,probability],...]` is ignored. pydyn uses them; the transitions not named are free (no longer tied to
+the neighbour rule), and the Dirichlet prior of staying is set for the number of moves left, so that the declared duration stays the prior mean.
+The C programs can fix a probability at 0 or 1 only: other values are refused. (The preprocessor of Dynare 7.2 accepts only values below 1, so in
+a `.mod` statement an absorbing regime is written with zeros: `[[3,1,0],[3,2,0]]`.) For a free matrix without any restriction, a line of pydyn's
+own after `markov_switching`: `options_.ms.ms_chain(1).restrictions = {};`. `replicate_dynare_bugs=True` ignores all of this, as Dynare does.
+
+<a id="dynare-bug-ms-variance-colours"></a>
+## `ms_variance_decomposition(no_error_bands)` with more than eight variables (`ms-variance-colours`)
+
+`plot_ms_variance_decomposition.m` has eight colours and stops with nine variables. pydyn keeps the eight and adds distinct ones for any number
+of variables (`pydyn.palettes`, after Dynare's `distinguishable_colors.m`); `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-report-vspace-ends-section"></a>
+## `addVspace` ends a section of several columns (`report-vspace-ends-section`)
+
+`@section/write.m`: a vertical space that does not fall in the last column closes the table and returns, so every element added after it is left out, without a message. pydyn goes on with a new row. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-compile-errors-ignored"></a>
+## A failed LaTeX run reported as a success (`report-compile-errors-ignored`)
+
+`@report/compile.m` under Octave with `showOutput` (the default) does not see the status of the compiler and prints "Your compiled report is located here" when no PDF was made. pydyn stops with Dynare's compile error. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-fan-chart-renames-series"></a>
+## A fan chart renames the series it draws (`report-fan-chart-renames-series`)
+
+`writeGraphFile.m` calls `set_names` on the series of a fan chart, which changes the object itself: the caller's `dseries` is afterwards called `1`, `2`, ..., and so are the comments and `writeCSV` columns of the graph. pydyn renames a copy. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-data-table-title-dropped"></a>
+## A table filled with `addData` has no title (`report-data-table-title-dropped`)
+
+`writeTableFile.m` writes the `title` of a table of series but not that of a table of data. pydyn writes it. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-writecsv-file-name"></a>
+## `writeCSV` writes into the current folder (`report-writecsv-file-name`)
+
+The manual says `<graphDirName or tableDirName>/<name>.csv`. Dynare saves the name option without `.tex` in the current folder, `dynare_series.csv` when it is empty, so that graphs and tables overwrite each other's files. pydyn writes what the manual says, under the report's `directory`. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-sur-column-names"></a>
+## `create_sur_report` always stops (`report-sur-column-names`)
+
+It passes `column_names` to `addTable`, which has no such option. pydyn passes them to `addData` only and makes the report. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-graph-without-options"></a>
+## A graph without options cannot be written (`report-graph-without-options`)
+
+`addGraph()` with no option leaves the title a character array, which `writeGraphFile.m` indexes with `{}` (`'{' undefined for arguments of type 'char'`). pydyn writes the graph. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-report-latex-page-path"></a>
+## A `latex` page does not compile outside `.` (`report-latex-page-path`)
+
+`@page/write.m` writes `\input` of the file with `directory` in front, but LaTeX is run inside `directory`. pydyn gives the path relative to it. (With `directory` `.` nothing differs.) `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-realtime-decomp-forecast-params"></a>
+## `forecast_params` of the realtime decomposition (`realtime-decomp-forecast-params`)
+
+With `options_.shock_decomp.forecast_params` (a value for every parameter) and a forecast,
+`realtime_shock_decomposition.m` takes the sixth output of `dynare_resolve`, the parameters, for the decision rules and
+stops (`matrix cannot be indexed with .`). pydyn uses the decision rules at those parameters in the forecast periods; the
+data periods are unchanged. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-realtime-decomp-backward-model"></a>
+## `forecast_params` in a backward model (`realtime-decomp-backward-model`)
+
+The same call stops earlier in a model without forward-looking variables when `options_.qz_criterium` is empty (`check` and
+`stoch_simul` do not leave it set): `stochastic_solvers.m` compares the eigenvalues with an empty number
+(`nonconformant arguments`). pydyn runs it. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-het-irf-correlated-shocks"></a>
+## Responses with correlated shocks (`het-irf-correlated-shocks`)
+
+`simulate_irfs.m` gives the shock the size `cs(i,i)` of the diagonal of the Cholesky factor `cs` of the covariance matrix and leaves all other shocks at zero: the first shock does not carry over to the others, and later ones are too small (13 % with a correlation of 0.5). pydyn does as `stoch_simul`: the whole column `cs(:,i)`, and with `relative_irf` that column over `cs(i,i)`, times 100. A setting of pydyn's own gives each shock alone at its full standard deviation, whatever the order of declaration: `options_.irf_shock_alone = true;` in a .mod file, `heterogeneity_simulate(irf_shock_alone=True)` in Python (off by default). `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-news-last-shock-lost"></a>
+## The last period of known shocks (`het-news-last-shock-lost`)
+
+In a model with a lead, `simulate_news_shocks.m` has no rows for the leads after the last shock: the path is one period short, and a single shock in period 1 stops with `Invalid simulation horizon`. pydyn adds the rows. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-irf-shocks-in-simulation"></a>
+## `irf_shocks` and the random simulation (`het-irf-shocks-in-simulation`)
+
+`irf_shocks` chooses the responses to compute; `simulate.m` also passes the list to the stochastic simulation, which then leaves out the other shocks. pydyn simulates with all shocks. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-top-of-grid-derivative"></a>
+## Derivatives at the last grid point (`het-top-of-grid-derivative`)
+
+`compute_expected_dx` and `compute_curlyDs` give zero for the slope with respect to a state whose choice is exactly at the last point of its grid, when there are two states or more; with one state, and in the time iteration, the slope is there. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-dr-j-overwritten"></a>
+## `oo_.heterogeneity.dr.J` (`het-dr-j-overwritten`)
+
+`solve.m` overwrites the entry of a variable that appears in an equation with several dates, and files the auxiliary equations under the last equation of the model. Neither Dynare nor pydyn reads the field, and the stored table is complete now. The warning therefore comes only when the MATLAB lines of the `.mod` file read `dr.J` (reading `oo_.heterogeneity.dr.J` from Python gives no warning). `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-time-iteration-unconverged"></a>
+## Time iteration that has not converged (`het-time-iteration-unconverged`)
+
+`compute_steady_state.m` uses the policies when the time iteration reaches its iteration limit (the report shows memory that was never set). pydyn stops and says so. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-nan-residuals-pass"></a>
+## NaN residuals (`het-nan-residuals-pass`)
+
+The comparison of the residuals with `tolf` is false for NaN. Dynare's own test `ks_commands` never sets its parameters and all its responses are NaN. pydyn stops and names the equations. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-lagged-input-stops"></a>
+## A lag in the agents' equations only (`het-lagged-input-stops`)
+
+`solve.m` stops with an index error when an aggregate variable appears with a lag in the agents' equations and in no aggregate equation. pydyn solves the model: the responses are those with an auxiliary variable. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-steady-state-operator"></a>
+## `STEADY_STATE()` (`het-steady-state-operator`)
+
+`load_steady_state.m` evaluates the equations with an empty steady state and stops. pydyn runs. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-het-d-grid-row"></a>
+## Grids given as rows (`het-d-grid-row`)
+
+A grid taken from `pol.grids` for the distribution stays a row and a later product stops with `nonconformant arguments`. pydyn takes it as a column. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-without-name-stops"></a>
+## `q2a` without `name` (`q2a-without-name-stops`)
+
+`annualized_shock_decomposition.m` defines the label of the growth rate only when `name` is given (with `type = 0`, `gname` and `tex_gname`). pydyn labels the rows as Dynare's naming would: `<variable>_A`, and `G` (`PHI` for type 2) before it. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-aux-without-realtime-stops"></a>
+## `q2a.aux` without a realtime decomposition (`q2a-aux-without-realtime-stops`)
+
+`plot_shock_decomposition.m` asks for the decomposition of the auxiliary variable without `get_decomp_only` and receives the whole `oo_`. pydyn takes the quarterly decomposition of the variable, as the realtime branch does. Dynare gives no number to compare with here. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-entry-without-aux-stops"></a>
+## A `q2a` entry without `aux` (`q2a-entry-without-aux-stops`)
+
+`squeeze_shock_decomposition.m` reads the field of every entry. pydyn takes a missing field as no auxiliary variable. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-plot-dates-outside-sample-stop"></a>
+## Plot dates outside the sample (`plot-dates-outside-sample-stop`)
+
+The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `plot_init_date` before the sample starts at the first period and a `plot_end_date` after it ends at the last; a date that leaves nothing to plot draws no figure. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-q2a-type-4-complex"></a>
+## `q2a` type 4 of a series that changes sign (`q2a-type-4-complex`)
+
+The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
+
+<a id="dynare-bug-initval-decomposition-label"></a>
+## The last band of the initial-condition decomposition (`initval-decomposition-label`)
+
+It is the smoothed value minus the contributions of the initial values, that is the contribution of all shocks. Dynare's legend and Excel file call it `Initial values`; pydyn calls it `All shocks`. With `init2shocks` (pydyn's Python figures) the band also holds the initial values of the variables listed there, and the label names them. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-initval-decomposition-file-names"></a>
+## File names of the initial-condition decomposition (`initval-decomposition-file-names`)
+
+The figure files are `..._initval_decomposition_...`, but the Excel file is `..._shock_decomposition...` and the `.tex` file `..._shock_decomp...`: they overwrite those of the shock decomposition. pydyn names the Excel file like the figures (it writes no `.tex` file for these figures). `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-backcast-first-variable"></a>
+## `backcast` of several variables (`dseries-backcast-first-variable`)
+
+`backcast_.m` writes `o.data(1)`, so every variable is backcast from the first value of the first variable. pydyn starts each variable from its own first value. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-horzcat-tags"></a>
+## Tags of `[a, b]` (`dseries-horzcat-tags`)
+
+For a tag that both series have, `horzcat.m` concatenates the values of `a` with those of `a`. pydyn gives the variables of `b` their own values. `replicate_dynare_bugs=True` does as Dynare does (the tag then has twice as many entries as `a` has variables).
+
+<a id="dynare-bug-dseries-merge-tags"></a>
+## Tags after `merge` (`dseries-merge-tags`)
+
+`merge.m` (also `ds.x = series`) picks the tag of each series by the position of the name in the sorted union of the names. So a tag gets another tag's values unless both series created their tags in the same, alphabetical order, and Dynare stops if the position does not exist. pydyn takes each tag by its name. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-insert-at-end-stops"></a>
+## `insert` after the last variable (`dseries-insert-at-end-stops`) - noted, no switch
+
+Dynare stops when the variable put at the end has no operation history or an unset tag, and runs otherwise. pydyn keeps no operation history, so it cannot tell which: it inserts in both modes, without a warning.
+
+<a id="dynare-bug-dseries-onesided-hp-parameter-stops"></a>
+## `onesidedhptrend` with `'hpfilter'` (`dseries-onesided-hp-parameter-stops`)
+
+`onesidedhptrend(y, lambda, 'hpfilter')` passes the option to a function that does not take it and stops. Only the option stops: a smoothing parameter alone works in Dynare. pydyn starts the filter from the two-sided HP trend, so that trend and cycle add up to the series. `replicate_dynare_bugs=True` stops as Dynare does.
+
+<a id="dynare-bug-dseries-onesided-hp-start"></a>
+## The start of the one-sided HP filter with `'hpfilter'` (`dseries-onesided-hp-start`)
+
+The state of the filter is (trend(t|t-1), trend(t-1)), so with the two-sided trend h the start is (h1, 2 h1 - h2); Dynare's (h1, h2) is in reverse time order (effect of about 1e-5, the initial variance being large). pydyn uses the right start in `onesidedhpcycle` and `onesidedhptrend`; `replicate_dynare_bugs=True` gives Dynare's `onesidedhpcycle`.
+
+<a id="dynare-bug-dime-missing-jacobian"></a>
+## DIME: the Jacobian of the transformation is left out (`dime-missing-jacobian`)
+
+`dime.m` moves the chains in `x`, with `theta = lb + (ub-lb)/(1+exp(-x))` between two bounds and `theta = lb + exp(x)` above one, and
+accepts and rejects with the posterior of `theta` alone. The density of `x` is that posterior times `|d theta / d x|`; without the factor
+the draws of `theta` follow the posterior divided by `(theta-lb)(ub-theta)` (by `theta-lb`), for each such parameter: they are pulled to
+the bounds, however long the chains. pydyn adds the log Jacobian to the acceptance ratio (differential and independence proposals) and
+to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode and the stored `lprobs` stay the log posterior of `theta`.
+`replicate_dynare_bugs=True` reproduces Dynare. Evidence in [DIME.md](DIME.md).
+
+<a id="dynare-bug-online-resampling-threshold"></a>
+## Online sampler: the kernel's variance is frozen (`online-resampling-threshold`)
+
+`online_auxiliary_filter.m` stops recomputing the variance of the Liu and West kernel once the effective number of particles is below
+`options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
+variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.

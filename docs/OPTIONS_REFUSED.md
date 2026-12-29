@@ -114,7 +114,6 @@ The other rows of this table are done (see the two "Done" sections).
 | Inversion filter's `filtered_vars` and covariances; OccBin with `kalman_algo=5` | | Dynare switches them off / runs a different filter |
 | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1; `varexo_det` in perfect foresight | | Dynare stops |
 | `osr` `maxit`/`tolf` with `opt_algo` other than 4 | | Dynare stops |
-| `options_.shock_decomp.forecast_params` | Parameters for the forecasts of the realtime decomposition | Dynare stops: "matrix cannot be indexed with ." (R); `dynare_resolve` returns the parameters where the decision rules are expected |
 | `options_.saopt.maximizer_indicator`, `options_.solveopt.minimizer_indicator` | Internal direction switches of two optimisers | Changing them makes the optimiser maximise the minimand |
 | `options_.block`, `options_.bytecode` set by a MATLAB line | Switch solver code paths after preprocessing | pydyn takes them from the model block; the files Dynare would need are not generated |
 | `options_.steadystate_flag`, `likelihood_base_value`, `prior_restrictions.*`, `simul.first/last_simulation_period.freq/time`, `opt_gsa.identification` | Internal state that Dynare sets itself | Not a user setting (pydyn handles `<model>_prior_restrictions.m` directly) |

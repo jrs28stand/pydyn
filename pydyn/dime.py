@@ -23,21 +23,6 @@ from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .octave_rng import OctaveRandom
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    "dime_initial_lprob",            # the chains start with their log likelihood as the log posterior (the log prior is missing)
-    "dime_tune_off_by_one",          # tune+1 iterations are kept, and tune = niter stops with an index error
-    "dime_posterior_mean_divisor",   # GetPosteriorMeanVariance.m divides by the number of parameters, not of draws
-    "dime_logpost_index",            # get_posterior_subsample.m reads lprobs at indices that count only the kept iterations
-}
-
-
-def bug(key, model):
-    """True where pydyn has to do as Dynare does."""
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 @dataclass
 class DIMEResult:
     """``chains`` (niter, nchain, parameters) and ``lprobs`` (niter, nchain) as Dynare's ``dime/chains.mat``; ``tune``."""
@@ -149,6 +134,21 @@ def ptransform(x, lb, ub, con2unc):
     return x
 
 
+def log_jacobian(x, lb, ub):
+    """``log |d theta / d x|`` of ``ptransform(x, lb, ub, False)``, for each row of ``x``."""
+    out = np.zeros(x.shape[0])
+    for j in range(x.shape[1]):
+        lo, hi = lb[j], ub[j]
+        if np.isinf(lo):
+            continue                                       # not transformed
+        if np.isinf(hi):
+            out += x[:, j]
+        else:
+            a = np.abs(x[:, j])
+            out += math.log(hi - lo) - a - 2 * np.log1p(np.exp(-a))
+    return out
+
+
 def _mean_cov(x):
     """Octave's ``mean(x)`` and ``cov(x)`` of the columns (sums from the first row on)."""
     n = x.shape[0]
@@ -178,12 +178,15 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     if tune > niter:
         raise S.SamplerError(f"dime: number of ensemble iterations to keep (tune={tune}) exceeds number of iterations "
                              f"(niter={niter})!")
-    if bug("dime_tune_off_by_one", model):
+    rep = getattr(model, "_replicate_dynare_bugs", False)
+    if dynare_bug("dime-tune-one-more", rep, model):
         if tune >= niter:
             raise S.SamplerError(f"dime: tune={tune} with niter={niter}: Dynare 7.2 keeps the iterations niter-tune to niter and "
                                  "stops with an index out of bound (GetAllPosteriorDraws.m); use tune < niter")
         first = niter - tune - 1
     else:
+        if tune < 1:
+            raise S.SamplerError(f"dime: tune={tune}: tune is the number of iterations to keep and has to be at least 1")
         first = niter - tune
     log = print if verbose else (lambda *_: None)
 
@@ -209,9 +212,12 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
     parts, lprior, ll = S._smc_init(est, nchain, plb, pub, start, gen, seed, rng, initial)
     x = ptransform(parts, lb, ub, True)
     lprob = np.array(ll, float)
-    if not bug("dime_initial_lprob", model):
-        lprob = lprob + lprior                                     # the log posterior kernel, as at every later point
+    start_lp = lprob + lprior                                      # the log posterior kernel, as at every later point
+    if np.any(start_lp != lprob) and not dynare_bug("dime-initial-log-posterior", rep, model):
+        lprob = start_lp
 
+    # the chains move in x: their target there is the posterior times |d theta / d x| (dime.m leaves the factor out)
+    jacobian = bool(np.any(~np.isinf(lb))) and not dynare_bug("dime-missing-jacobian", rep, model)
     prop_cov = np.eye(ndim)
     prop_mean = np.zeros(ndim)
     fix = 1e-16 * np.eye(ndim)
@@ -265,6 +271,8 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
             newlp = np.array([kernel(v) for v in xc])
             with np.errstate(invalid="ignore"):
                 diff = factors + newlp - lprob[idcur]
+                if jacobian:
+                    diff = diff + log_jacobian(q, lb, ub) - log_jacobian(x[idcur], lb, ub)
             acc = diff > _log(np.atleast_1d(r.rand(cur)))
             naccepted += int(acc.sum())
             x[idcur[acc]] = q[acc]
@@ -272,7 +280,8 @@ def dime(est, opts, seed=0, rng="octave", random=None, initial=None, verbose=Fal
 
         chains[it] = ptransform(x, lb, ub, False)
         lprobs[it] = lprob
-        lw = logsumexp(lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
+        # (the weight of the ensemble in the proposal: the density of what is sampled, that of x)
+        lw = logsumexp(lprob + log_jacobian(x, lb, ub) if jacobian else lprob) + (math.log(naccepted) if naccepted else -math.inf) - math.log(nchain)
         nmean, ncov = _mean_cov(x)
         new = logsumexp([cumlw, lw])
         a, b = float(_exp([cumlw - new])[0]), float(_exp([lw - new])[0])

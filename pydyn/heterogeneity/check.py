@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..dynare_bugs import dynare_bug
 from ..matlab import Cell, MatlabError, SparseMatrix, Struct, _F, is_num, ret
 
 _BAD = "Misspecified steady-state input `steady_state`"
@@ -116,7 +117,7 @@ def _increasing(v):
     return bool(np.all(np.diff(number(v).ravel()) > 0))
 
 
-def _grids(ss, sizes, states, pol, opt, required, warn, row_bug):
+def _grids(ss, sizes, states, pol, opt, required, warn, replicate, run):
     """validate_d_grids"""
     d = ss.get("d")
     grids = d.get("grids") if isinstance(d, Struct) else None
@@ -168,10 +169,13 @@ def _grids(ss, sizes, states, pol, opt, required, warn, row_bug):
                  f"{' '.join(left)}. The policy grids specified in pol.grids shall be used.")
         for s in left:
             sd["states"][s] = sizes["pol"]["states"][s]
-            new[s] = pol["grids"][s] if row_bug else ss["pol"]["grids"][s]
+            row, column = pol["grids"][s], ss["pol"]["grids"][s]
+            new[s] = column
+            if np.shape(row) != np.shape(column) and dynare_bug("het-d-grid-row", replicate, run):
+                new[s] = row
 
 
-def check(H, opt, given, guess=False, warn=lambda text: None, row_bug=True):
+def check(H, opt, given, guess=False, warn=lambda text: None, replicate=False, run=None):
     """``[steady_state, sizes, indices] = check_steady_state_input(M_, options_het_check, steady_state, flag_initial_guess)``.  ``H``: the
     :class:`pydyn.heterogeneity.host.Context` of the model; ``opt``: the fields of ``options_.heterogeneity.check``."""
     if not is_struct(given):
@@ -286,7 +290,7 @@ def check(H, opt, given, guess=False, warn=lambda text: None, row_bug=True):
             raise MatlabError(f"{_BAD}: `steady_state.d.hist` is not a dense real array.")
         if np.isnan(h).any():
             raise MatlabError(f"{_BAD}: `steady_state.d.hist` contains NaN elements.")
-        _grids(ss, sizes, states, pol, opt, True, warn, row_bug)
+        _grids(ss, sizes, states, pol, opt, True, warn, replicate, run)
         ss["d"] = ss["d"].clone()
         d_order = _permutation(d, "steady_state.d", order)
         if d_order is None:
@@ -298,7 +302,7 @@ def check(H, opt, given, guess=False, warn=lambda text: None, row_bug=True):
                                       f"{'shocks' if group is shocks else 'pol'}.grids.{s}` have incompatible sizes.")
         ss["d"]["hist"] = _permute(h, _positions(d_order, order))
     else:
-        _grids(ss, sizes, states, pol, opt, False, warn, row_bug)
+        _grids(ss, sizes, states, pol, opt, False, warn, replicate, run)
     sizes["d"] = sd = sizes["d"].clone()
     n = 1
     for s in states:

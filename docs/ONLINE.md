@@ -74,17 +74,30 @@ Octave mode uses Octave's random numbers. With uniform priors every draw is Dyna
   80.7 as posterior mean (25 December 2026). With the jobs in the order they were made (`tools/fixed_order_korder_mex.sh`), two Octave runs
   are the same and pydyn's particles equal them bit for bit in all 50 periods. That run is the test's reference.
 
-## Behaviour of Dynare that looks wrong (not yet ruled on)
+## Dynare bugs corrected
 
-pydyn does as Dynare in both modes. Removing a key from `pydyn.online.AS_DYNARE` gives the default mode the corrected
-result.
+Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives Dynare's results.
 
-| Key | What Dynare 7.2 does |
+| Bug | What Dynare 7.2 does |
 |---|---|
-| `online_student_weights` | The first-stage Student weights square the quadratic form a second time |
-| `online_neff_sample_size` | The proposal covariance is frozen when the effective number of particles is below `threshold × periods`, not `threshold × particles` |
-| `online_pruning_state_not_updated` | At order 2 with pruning the pruned states are never moved forward |
-| `online_percentile_index` | With `second_resampling` the run stops unless `particles` is a multiple of 40 |
-| `online_subplot_grid` | The trajectory figure has too few panels for 3, 7, 8, 13, ... parameters and the run stops when figures are on |
+| [`online-student-weights`](DYNARE_BUGS.md#dynare-bug-online-student-weights) | The first-stage Student weights square the quadratic form a second time |
+| [`online-pruning-states-stuck`](DYNARE_BUGS.md#dynare-bug-online-pruning-states-stuck) | At order 2 with pruning the pruned states are never moved forward |
+| [`online-percentile-index`](DYNARE_BUGS.md#dynare-bug-online-percentile-index) | With `second_resampling` the run stops unless `particles` is a multiple of 40 |
+| [`online-subplot-grid`](DYNARE_BUGS.md#dynare-bug-online-subplot-grid) | The figure stops the run for 3, 7, 8, 13, ... parameters |
+| [`online-resampling-threshold`](DYNARE_BUGS.md#dynare-bug-online-resampling-threshold) | The kernel's variance is frozen |
+
+## When the particles collapse
+
+pydyn recomputes the variance of the Liu and West kernel from the particles in every period, as Liu and West do (Dynare freezes it:
+[`online-resampling-threshold`](DYNARE_BUGS.md#dynare-bug-online-resampling-threshold)); the option
+`options_.particle.resampling.threshold` therefore matters only with `replicate_dynare_bugs=True`. The price is that nothing keeps the
+cloud open. With very informative data (small measurement errors, many periods, sharply identified parameters) a few particles can take
+all the weight in one period; the variance of the cloud then goes to zero and does not come back. In the worst case the run stops
+("chol: input matrix must be positive definite ... the particles have collapsed"); it can also go on and report standard deviations that
+are far too small. Signs: a standard deviation that drops suddenly in the trajectory figure, and results that change from one seed to
+another by more than their standard deviations. `second_resampling` and few particles make it much more likely: on a test model of 30
+periods, 101 to 500 particles with `second_resampling` collapse in period 3, 2000 do not. More particles help. On such data use another sampler: random-walk Metropolis-Hastings
+(the default), the slice sampler, TaRB or `hssmc` for a linear model; for a model at order 2 or above, `mh` with a particle filter. The
+online sampler is of use where one pass through a long sample is all that can be afforded, with measurement errors that are not small.
 
 The run also stops when the last allowed resampling try succeeds. pydyn does the same.

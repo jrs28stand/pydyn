@@ -224,6 +224,8 @@ HONOURED_MATLAB_OPTIONS = {
     "initialize_estimated_parameters_with_the_prior_mode": "estimation", "marginal_data_density.harmonic_mean.tolerance": "estimation",
     "mc_marginal_density": "model_comparison", "simul.incomplete_lu": "perfect_foresight",
     "partial_information_measurement_error": "stoch_simul(partial_information)",       # pydyn's own
+    "irf_shock_alone": "heterogeneity_simulate",                                        # pydyn's own
+    "palette": "palettes", "palettes": "palettes", "palette_pins": "palettes",          # pydyn's own: the colours of figures
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
 MATLAB_COSMETIC = COSMETIC | {"nograph", "nodisplay", "console_mode", "TeX", "tex", "dirname"}
@@ -285,9 +287,6 @@ UNREAD_OPTIONS = (
     ('noeffect', "Dynare's MS-SBVAR toolbox sets it itself before it reads it, or reads it nowhere (docs/MS_SBVAR.md)",
      "ms.VAR_parameters_file ms.banact ms.eq_cms ms.eq_ms ms.free_param_file ms.indxgdls ms.log_var ms.mh_file ms.ncms "
      "ms.noptions_.ms.nlags ms.percent_var ms.tlindx ms.tlnumber ms.varlist ms.vlist"),
-    ('refused', 'Dynare 7.2 stops with it too: realtime_shock_decomposition.m takes the parameter vector that dynare_resolve returns '
-     'sixth for the decision rules',
-     "shock_decomp.forecast_params"),
     ('refused', "an optimiser setting that pydyn's port does not read",
      "cmaes.Resume "
      "saopt.maximizer_indicator "

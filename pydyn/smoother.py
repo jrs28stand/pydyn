@@ -2655,8 +2655,10 @@ class RealtimeDecomposition:
                                   first_period=first)
 
 
+@_scoped
 def realtime_shock_decomposition(model, data=None, forecast=None, presample=None, save_realtime=None,
-                                 fast_realtime=None, epilogue=None, **options) -> RealtimeDecomposition:
+                                 fast_realtime=None, epilogue=None, forecast_params=None, _qz_unset=None,
+                                 **options) -> RealtimeDecomposition:
     """Dynare's ``realtime_shock_decomposition``: the smoother is re-run on the samples
     ``1..j`` for ``j = presample + 1, ..., nobs`` and each period is decomposed with the data
     available then. ``forecast`` (periods ahead, shocks set to zero), ``presample``,
@@ -2664,6 +2666,10 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     really re-run; other vintages reuse the next such run truncated to ``j`` periods) default to
     the statement in the ``.mod`` file. Other keyword arguments are those of ``smooth``
     (parameter sets included; the parameters are the same for all vintages).
+
+    ``forecast_params`` (Dynare's ``options_.shock_decomp.forecast_params``, a value for every parameter of the model):
+    the decision rules of the forecast periods are those at these parameters.  Dynare 7.2 stops instead
+    (``replicate_dynare_bugs=True`` does too).
 
     Conventions of Dynare 7.2 kept here:
 
@@ -2676,7 +2682,7 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     """
     file_opts, merged = _with_file_options(model, "realtime_shock_decomposition", options)
     _report_unused(model, "realtime_shock_decomposition",
-                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime"},
+                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime", "forecast_params"},
                    "realtime_shock_decomposition", file_opts)
     forecast = int(_scalar(file_opts.get("forecast", 0)) if forecast is None else forecast)
     my_presample = file_opts.get("presample") if presample is None else presample
@@ -2686,7 +2692,9 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     fast = [int(v) for v in np.atleast_1d(file_opts.get("fast_realtime", 0) if fast_realtime is None else fast_realtime)]
     fast = [v for v in fast if v > 0]
 
+    forecast_params = file_opts.get("forecast_params") if forecast_params is None else forecast_params
     full = smooth(model, data, **merged)
+    G_forecast = _forecast_rules(model, forecast, forecast_params, merged, full, _qz_unset)
     nobs, n, nx = full.nobs, full.smoothed.shape[1], full.shocks.shape[1]
     pres = max(1, int(full.options["presample"]) - 1)
     if my_presample is not None:
@@ -2734,9 +2742,10 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         z[:, -1, :gend] = sm
         for i in range(gend + forecast):
             if i > 0:
+                A = G if i < gend else G_forecast
                 if i >= gend:
-                    z[:, -1, i] = G @ z[:, -1, i - 1]
-                z[:, :nx, i] = G @ z[:, :nx, i - 1] + H * eps[:, i][None, :]
+                    z[:, -1, i] = A @ z[:, -1, i - 1]
+                z[:, :nx, i] = A @ z[:, :nx, i - 1] + H * eps[:, i][None, :]
             z[:, nx, i] = z[:, -1, i] - z[:, :nx, i].sum(axis=1)
         if epilogue is not None:
             z = epilogue(z)
@@ -2792,6 +2801,35 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         realtime_conditional=rtc, steady_state=full.SteadyState.copy(), parameter_set=full.parameter_set)
 
 
+def _forecast_rules(model, forecast, forecast_params, options, full, qz_unset):
+    """The transition matrix of the forecast periods: ``full.G``, or with ``forecast_params`` that of the decision rules at
+    these parameters (realtime_shock_decomposition.m means to do this and stops)."""
+    if not forecast or forecast_params is None:
+        return full.G
+    fp = np.asarray(forecast_params, float).ravel()
+    if not np.any(fp != 0):                                   # any(forecast_params)
+        return full.G
+    rep = options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
+    qz = options.get("qz_criterium")
+    qz_unset = qz is None if qz_unset is None else qz_unset
+    if not model.info["maximum_endo_lead"] and qz_unset:
+        if dynare_bug("realtime-decomp-backward-model", rep, model):
+            raise SmootherError("mx_el_gt: nonconformant arguments (stochastic_solvers.m: options_.qz_criterium is empty)")
+    if dynare_bug("realtime-decomp-forecast-params", rep, model):
+        raise SmootherError("matrix cannot be indexed with .")
+    if fp.size != len(np.ravel(full.params)):
+        raise SmootherError(f"forecast_params: one value for each of the {len(np.ravel(full.params))} parameters is needed, "
+                            f"not {fp.size}")
+    if qz is None:
+        qz = 1 - 1e-6 if int(full.options["lik_init"]) == 1 and not full.options["diffuse_filter"] else 1 + 1e-6
+    from .perturbation import first_order
+    sol = first_order(model, params=fp, loglinear=False, qz_criterium=qz)
+    if not full.options["loglinear"]:
+        return np.array(sol.G, float)
+    from .perturbation import log_mask, loglinearize
+    return loglinearize(np.asarray(sol.ys, float), sol.G, sol.H, log_mask(model))[1]
+
+
 # --------------------------------------------------------------------------------- numbers behind the figures
 @dataclass
 class DecompositionPlotData:
@@ -2819,6 +2857,10 @@ class DecompositionPlotData:
     steadystate: bool = False
     title: str = ""
     parameter_set: str = "calibration"
+    #: what colours belong to (pydyn.palettes): all shocks of the model (all groups of the block, all variables), and the
+    #: one behind a label that is not its own name (init2shocks: "shock + variable")
+    universe: list = field(default_factory=list)
+    entities: dict = field(default_factory=dict)
 
 
 def stack_bars(contributions):
@@ -2863,6 +2905,7 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         raise ValueError("plot_shock_decomposition: wrong type (use '', 'qoq', 'yoy' or 'aoa')")
     type = type or ""
     is_icd = decomp.kind == "initial_conditions"
+    original = list(decomp.columns[:-2]) if decomp.kind != "groups" else []
     title = "Initial condition decomposition" if is_icd else "Historical shock decomposition"
     pairs = None
     if init2shocks:
@@ -2881,12 +2924,15 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         grouped = True
     if is_icd:
         screen_shocks = True                          # forced by Dynare's initial_condition_decomposition
-        labels = list(decomp.columns[:-2]) + ["Shocks"]
+        # the remainder is what the initial values leave (the shocks), and the initial values init2shocks moved into it
+        moved = f" + initial values of {', '.join(endo for endo, _ in pairs)}" if pairs else ""
+        labels = list(decomp.columns[:-2]) + ["All shocks" + moved]
     elif grouped:
         labels = list(decomp.columns[:-1])
     else:
         labels = list(decomp.columns[:-2]) + ["Initial values"]
 
+    universe = list(decomp.columns[:-2]) if grouped and not expand else original
     names = list(decomp.endo_names)
     if var_list is None:
         orig = list(getattr(model, "orig_endo_names", [])) if model is not None else []
@@ -2968,7 +3014,8 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         title += " SCREEN"
     return DecompositionPlotData(var_list=var_list, z=z, labels=labels, periods=periods, steady_state=ss,
                                  panels=panels, kind=decomp.kind, type=type, steadystate=bool(steadystate),
-                                 title=title, parameter_set=decomp.parameter_set)
+                                 title=title, parameter_set=decomp.parameter_set, universe=universe,
+                                 entities={lab: lab.split(" + ")[0] for lab in labels if lab not in universe})
 
 
 # --------------------------------------------------------------------------------- public: checks

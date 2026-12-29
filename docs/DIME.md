@@ -43,16 +43,33 @@ Under `octave_exact=True` the chains, the log posteriors and the starting ensemb
 generator, so with beta, gamma or inverse gamma priors two Dynare runs differ from each other; the test replays a
 recording (`docs/REPLAY.md`).
 
-## Behaviour of Dynare that looks wrong (not yet ruled on)
+## Dynare bugs corrected
 
-pydyn does as Dynare in both modes. Removing a key from `pydyn.dime.AS_DYNARE` gives the default mode the corrected
-result.
+Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives Dynare's results.
 
-| Key | What Dynare 7.2 does |
+| Bug | What Dynare 7.2 does |
 |---|---|
-| `dime_initial_lprob` | The chains start with their log **likelihood** as the log posterior: the log prior is missing until the chain first moves |
-| `dime_tune_off_by_one` | `tune+1` iterations are kept; with `tune = niter` the run stops with an index error |
-| `dime_posterior_mean_divisor` | `oo_.posterior.metropolis.mean` and `.Variance` are divided by the number of parameters, not of draws |
-| `dime_logpost_index` | The log posterior attached to a subsampled draw is read at an index that counts only the kept iterations, in the array of all iterations |
+| [`dime-initial-log-posterior`](DYNARE_BUGS.md#dynare-bug-dime-initial-log-posterior) | The chains start with their log **likelihood** as the log posterior |
+| [`dime-tune-one-more`](DYNARE_BUGS.md#dynare-bug-dime-tune-one-more) | `tune+1` iterations are kept; with `tune = niter` the run stops |
+| [`dime-posterior-mean-divisor`](DYNARE_BUGS.md#dynare-bug-dime-posterior-mean-divisor) | `oo_.posterior.metropolis.mean` and `.Variance` are divided by the number of parameters |
+| [`dime-logpost-index`](DYNARE_BUGS.md#dynare-bug-dime-logpost-index) | A subsampled draw is given the log posterior of another draw |
+| [`dime-missing-jacobian`](DYNARE_BUGS.md#dynare-bug-dime-missing-jacobian) | The Jacobian of the transformation is left out |
+
+## The Jacobian of the transformation
+
+The chains move in transformed coordinates, and Dynare leaves the Jacobian of the transformation out
+([`dime-missing-jacobian`](DYNARE_BUGS.md#dynare-bug-dime-missing-jacobian)), so that its draws do not follow the posterior. pydyn
+includes it. The check of 29 December 2026, posterior means and standard deviations:
+
+- A small linear model with four parameters and uniform priors: grid integration gives means of two standard deviations of 0.755 and
+  0.389; pydyn's DIME (40000 draws, three seeds) is within 0.03 posterior standard deviations of the grid for all four parameters;
+  Dynare's gives 0.838 and 0.256.
+- The fs2000 model of Dynare's test, nine parameters with beta, normal, uniform, gamma and inverse gamma priors, against random-walk
+  Metropolis-Hastings (1.2 million draws): pydyn (135000 draws, two seeds) is within 0.02 posterior standard deviations in every mean and
+  within 2% in every standard deviation. Dynare's formula is off by up to 0.54 standard deviations in a mean (`del`) and gives that
+  parameter's standard deviation 15% too small.
+
+The bounds of the transformation are the prior's support, widened by 0.01 where the density does not vanish at the bound (as `dime.m`
+does); a draw outside the support has density zero.
 
 With `nchain = 6`, which Dynare's own check allows, the run stops in `randi` ("require IMIN <= IMAX"). pydyn stops too.

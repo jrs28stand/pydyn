@@ -77,7 +77,7 @@ four of its six examples, on the two-asset model `hank_2a` with a horizon of 40,
 Two exceptions: `rouwenhorst` with more than 30 points (the last digits; the first operation that differs is gfortran's library routine for
 the product of two matrices, which fuses multiplications and additions), and what Dynare prints from memory it never set (No. 2 below).
 
-The default mode differs by rounding: relative differences up to 1e-12 for the responses.  The numpy version agrees to 1e-6 for responses and to the
+Apart from the bugs below, the default mode differs by rounding: relative differences up to 1e-12 for the responses.  The numpy version agrees to 1e-6 for responses and to the
 tolerance of the time iteration for policies.
 
 Dynare could not check three files.  `hank_2a` with its horizon of 300 and the example with two assets run out of memory in Octave with 8 GB, and
@@ -116,27 +116,30 @@ Octave mode repeats Dynare's dense solution of the stacked system: `hank_2a` the
 
 The class `pydyn.Model` reads such a file, but the four commands belong to `pydyn.dynare`.
 
-A model with a lag of an aggregate variable in the agents' equations only stops in Dynare (No. 1).  Define an auxiliary variable:
-`rl = r(-1);` in the aggregate model and `rl` in the agents' equations.
+A model with a lag of an aggregate variable in the agents' equations only stops in Dynare (No. 1); pydyn solves it.  To run the file in Dynare
+too, define an auxiliary variable: `rl = r(-1);` in the aggregate model and `rl` in the agents' equations.
 
-## Places where Dynare 7.2 looks wrong
+**Correlated shocks.** The response to a shock is that of `stoch_simul`: the column of the Cholesky factor, so it depends on the order of
+declaration.  `options_.irf_shock_alone = true;` (Python: `heterogeneity_simulate(irf_shock_alone=True)`; pydyn's own, off by default) gives
+each shock alone at its full standard deviation instead, whatever the order.
 
-No ruling has been given on these.  **Both modes do as Dynare.**  All were reproduced under Octave 8.4.  The keys are in `AS_DYNARE` in
-`pydyn/heterogeneity/bugs.py`; a key taken out of that set gives the corrected behaviour when `replicate_dynare_bugs` is off
-(`tests/test_heterogeneity.py` runs every corrected path).
+## Dynare's bugs
 
-| No. | Key | Dynare 7.2 | Evidence | Proposal |
-|---|---|---|---|---|
-| 1 | `het_lagged_input_stops` | an aggregate variable with a lag in the agents' equations only stops `heterogeneity_solve` | `r(-1)` in the budget constraint: "index (0,_): subscripts must be ..."; with an auxiliary variable it runs | correct (same responses as with the auxiliary variable, 1e-11) |
-| 2 | `het_time_iteration_unconverged` | policies that have not converged are accepted in silence; the report prints memory that was never set | `time_iteration_max_iter=5`: "Converged: false, Iterations: 32765, Residual norm (sup): 6.9e-310", and the results are used | stop |
-| 3 | `het_nan_residuals_pass` | residuals that are NaN pass the check against `tolf` | a parameter without a value; Dynare's own test `ks_commands` never sets its parameters, and all its responses are NaN | stop |
-| 4 | `het_irf_correlated_shocks` | responses use only the diagonal of the Cholesky factor of the covariance matrix: shocks correlated with the impulse stay at zero, unlike in `stoch_simul` | `corr Z, D = 0.5`: the response to Z is 0.01 times the column of Z | as `stoch_simul` |
-| 5 | `het_news_last_shock_lost` | in a model with a lead, a known sequence of shocks loses its last period | Dynare's test `hank_1a` gives 50 periods and gets 49; one shock in period 1 stops with "Invalid simulation horizon" | correct |
-| 6 | `het_irf_shocks_in_simulation` | `irf_shocks` also removes the other shocks from the random path | same seed, other path | correct |
-| 7 | `het_dr_j_overwritten` | `oo_.heterogeneity.dr.J` keeps one date where a variable appears with several, and files the auxiliary equations under the last equation of the model | `0.3*Y(+1)+0.5*Y+0.2*Y(-1)`: only the lead is there.  Nothing reads the field | correct |
-| 8 | `het_steady_state_operator` | `STEADY_STATE()` in the aggregate equations stops the load | "steady_state(1): out of bound 0" | correct |
-| 9 | `het_d_grid_row` | grids given as rows stop the run when `d.grids` exists without that state | "operator *: nonconformant arguments" | correct |
-| 10 | `het_top_of_grid_derivative` | with two states or more, the derivative with respect to a state whose choice is at the last grid point is lost (`compute_expected_dx`, `compute_curlyDs`); with one state, and in the time iteration, it is there | policy 2a on the grid {0, 1} x {0, 1}: slope 2 at a = 0.999 and 0 at a = 1.  It changes nothing in Dynare's examples, where no choice reaches the end | correct |
+pydyn corrects these and warns when a run reaches one; `replicate_dynare_bugs=True` gives Dynare's result. All were reproduced
+under Octave 8.4.
+
+| No. | bug | Dynare 7.2 | pydyn |
+|---|---|---|---|
+| 1 | [`het-lagged-input-stops`](DYNARE_BUGS.md#dynare-bug-het-lagged-input-stops) | an aggregate variable with a lag in the agents' equations only stops `heterogeneity_solve` | solved (as with an auxiliary variable) |
+| 2 | [`het-time-iteration-unconverged`](DYNARE_BUGS.md#dynare-bug-het-time-iteration-unconverged) | policies that have not converged are accepted | stops |
+| 3 | [`het-nan-residuals-pass`](DYNARE_BUGS.md#dynare-bug-het-nan-residuals-pass) | NaN residuals pass the check against `tolf` | stops |
+| 4 | [`het-irf-correlated-shocks`](DYNARE_BUGS.md#dynare-bug-het-irf-correlated-shocks) | correlated shocks stay at zero in the responses | as `stoch_simul`; `irf_shock_alone` for each shock alone |
+| 5 | [`het-news-last-shock-lost`](DYNARE_BUGS.md#dynare-bug-het-news-last-shock-lost) | a known sequence of shocks in a model with a lead loses its last period | all periods |
+| 6 | [`het-irf-shocks-in-simulation`](DYNARE_BUGS.md#dynare-bug-het-irf-shocks-in-simulation) | `irf_shocks` also removes the other shocks from the random path | all shocks |
+| 7 | [`het-dr-j-overwritten`](DYNARE_BUGS.md#dynare-bug-het-dr-j-overwritten) | `dr.J` keeps one date for each variable | every date |
+| 8 | [`het-steady-state-operator`](DYNARE_BUGS.md#dynare-bug-het-steady-state-operator) | `STEADY_STATE()` stops the load | runs |
+| 9 | [`het-d-grid-row`](DYNARE_BUGS.md#dynare-bug-het-d-grid-row) | grids given as rows can stop the run | runs |
+| 10 | [`het-top-of-grid-derivative`](DYNARE_BUGS.md#dynare-bug-het-top-of-grid-derivative) | two states or more: no derivative where a choice is at the last grid point | the derivative |
 
 Errors of the manual and of messages, which pydyn repeats or leaves alone: the manual's example `heterogeneity_simulate(periods=40)` after known shocks
 is refused by the code; `forward_tol` bounds the largest change, not the sum of the changes; the message about an unknown name in

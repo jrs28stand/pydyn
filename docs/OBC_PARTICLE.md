@@ -288,6 +288,19 @@ already as good for the same time in these runs.** The large gain is on models l
 
 ## Speed
 
+**29 December 2026.** The compiled search took at most 8 observed series and 8 shocks; larger models ran the Python code without a word. The limit is now 32.
+At order 1 the derivatives of a regime are computed once, and the model's transition is compiled at both orders. Milliseconds of processor time per
+likelihood, old and new code in turn on a busy machine; the same draws, log likelihoods equal to 1e-13 of their size:
+
+| | before | now |
+|---|---|---|
+| NKM, 500 / 1,000 particles, order 1 | 413 / 828 | 249 / 404 |
+| NKM, 1,000 particles, order 2 | 1,209 | 790 |
+| Smets-Wouters with the bound (7 series), 500 particles, order 1 | 1,022 | 373 |
+| the same with a financial block (10 series), 500 particles, order 1 | 4,006 | 457 |
+
+The figures of 24 December:
+
 Measured on 24 December 2026, after the search, the draws and the solver were compiled (`_ckernels/obc.c`, default mode; one run each on a busy
 machine). Seconds of processor time per likelihood at order 2, 1% measurement error:
 

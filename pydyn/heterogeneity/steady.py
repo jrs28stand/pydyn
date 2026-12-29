@@ -21,8 +21,8 @@ import numpy as np
 from .. import _ckernel, reflapack as _rl
 from ..matlab import Cell, MatlabError, Struct, _F, is_num, ret
 from . import kernels as K
-from .bugs import as_dynare
-from .load import load
+from ..dynare_bugs import dynare_bug
+from .load import load, refuse_nan
 
 _vp, _i, _d = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
 
@@ -685,11 +685,16 @@ def compute(H, opt, given, warn, out):
     r = S.calibrate(names, x0, bounds)
     H.last_solver = dict(r, time_iteration=S.ti, distribution=S.dist, Ix=S.Ix, residuals=S.residuals)
     yes = {True: "true", False: "false"}
-    silent = r["converged"] and not S.ended and not as_dynare("het_time_iteration_unconverged", H.model)
-    if not r["converged"] or silent:
+    if r["converged"] and not S.ended and not dynare_bug("het-time-iteration-unconverged",
+                                                        getattr(H.model, "_replicate_dynare_bugs", False), H.model):
+        raise MatlabError(fmt("Steady-state computation failed: the policy functions of the time iteration have not converged (residual "
+                              "%.3e after %d iterations, tolerance %.3e). Increase time_iteration_max_iter or change the other "
+                              "time_iteration options. (Dynare 7.2 accepts such policies without a word.)", S.ti["residual_norm"],
+                              S.ti["iterations"], float(ti["tol"])))
+    if not r["converged"]:
         raise MatlabError(fmt("Steady-state computation failed to converge after %d iterations.\nFinal residual norm: %.6e\nTime iteration: %s "
                               "(iter=%d, resid=%.3e)\nDistribution: %s (iter=%d, resid=%.3e)", r["iterations"], r["residual_norm"],
-                              yes[S.ti["converged"] and not silent], S.ti["iterations"], S.ti["residual_norm"], yes[S.dist["converged"]],
+                              yes[S.ti["converged"]], S.ti["iterations"], S.ti["residual_norm"], yes[S.dist["converged"]],
                               S.dist["iterations"], S.dist["residual_norm"]))
     if n > 0:
         H.params = H.params.copy()
@@ -727,8 +732,8 @@ def compute(H, opt, given, warn, out):
     fields, A = load(H, opt, ss, False, warn, out)
     if H.n_agg_orig > 0:
         G = A["G"]
-        nan = np.isnan(G).any()
-        if (not nan and np.max(np.abs(G)) > float(cal["tolf"])) or (nan and not as_dynare("het_nan_residuals_pass", H.model)):
+        refuse_nan(H, G, "heterogeneity_compute_steady_state")
+        if not np.isnan(G).any() and np.max(np.abs(G)) > float(cal["tolf"]):
             raise MatlabError("heterogeneity_compute_steady_state: residuals too large on aggregate equations. This likely means that you did not "
                               "give the right value for aggregate endogenous variables (they are not recomputed by this command). Alternatively, if "
                               "you want to go ahead with those values, you can increase the value of the \"calibration_tolf\" option.")

@@ -852,7 +852,8 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             res.filtered[t] = X @ w
             res.ess[t] = 1.0 / (w @ w)
             res.binding_share[t] = float(w @ trans.binding[:, 0])
-            X = np.where(np.isfinite(X), X, 0.0)
+            if not np.isfinite(X.sum()):
+                X = np.where(np.isfinite(X), X, 0.0)
         return X, lW, log_start
 
     res, t = result(), 0

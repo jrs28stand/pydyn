@@ -34,6 +34,7 @@ import warnings
 import numpy as np
 from scipy.optimize import linprog
 
+from . import reflapack as _rl
 from .obc import cut_short, NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
 from .obc_ho3 import Order3
 from .occbin import Occbin
@@ -170,19 +171,26 @@ class HigherOrderNews(Order3):
             params = args[3]                    # the positional slot of __init__
         if obc_formulation not in ("auto", "lcp", "regime"):
             raise ValueError(f"unknown obc_formulation {obc_formulation!r} for higher order: use 'auto', 'lcp' or 'regime'")
+        ob = None
         if obc_formulation == "regime":
             use_regime = True
         else:
             from .obc import constraint_objects
-            cos = constraint_objects(Occbin(model, params))
+            ob = Occbin(model, params)
+            cos = constraint_objects(ob)
             lcp = all(c.cls == "complementarity" for c in cos)
             if obc_formulation == "lcp" and not lcp:
                 raise ValueError("obc_formulation='lcp' needs every constraint to be one complementary pair; use 'auto' or 'regime'")
             use_regime = obc_formulation == "auto" and not (lcp and all(c.approx == 0.0 for c in cos))
         if use_regime:
             from .obc_regime_ho import HigherOrderRegime
-            return object.__new__(HigherOrderRegime)
-        return object.__new__(cls)
+            cls = HigherOrderRegime
+        new = object.__new__(cls)
+        new._first_order = ob                                       # the same model solution for __init__
+        return new
+
+    def _occbin(self, model, params):
+        return self.__dict__.pop("_first_order", None) or Occbin(model, params)
 
     def __init__(self, model, order=2, horizon=40, check_ahead=40, params=None, Sigma_e=None,
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
@@ -221,7 +229,7 @@ class HigherOrderNews(Order3):
         self.order = int(order)
         if self.order not in (1, 2, 3):
             raise NotImplementedError("the news-shock method has orders 1, 2 and 3")
-        self.ob = ob = Occbin(model, params)
+        self.ob = ob = self._occbin(model, params)
         ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.news = nb = NewsOBC(ob, horizon=horizon, check_ahead=check_ahead)
         self.T, self.N, self.n = nb.T, nb.N, ob.n
@@ -593,8 +601,11 @@ class HigherOrderNews(Order3):
         if y is None:
             self.stats["milp"] = self.stats.get("milp", 0) + 1
             limit = nb.milp_time_limit
-            y, st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c,
-                               time_limit=limit)
+            if limit == 0 and _rl.regroup():                             # (HiGHS stops at once, after 7 ms)
+                y, st = None, "time_limit"
+            else:
+                y, st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c,
+                                   time_limit=limit)
             if y is None and st == "time_limit":
                 raise OBCError(cut_short("the integer programme", limit), "not_converged")
         if y is None:

@@ -202,6 +202,14 @@ class Struct(dict):
         return c
 
 
+class ReadHooks(Struct):
+    """A struct that calls ``hooks[name]()`` when MATLAB code reads the field ``name``."""
+
+    def __init__(self, fields=(), hooks=()):
+        super().__init__(fields)
+        self.hooks = dict(hooks)
+
+
 class Snapshot(Struct):
     """A value copy of ``M_`` or ``options_`` (MATLAB copies structs on assignment).  Only the fields
     pydyn knows are present; asking for another one is refused rather than answered wrongly."""
@@ -6908,6 +6916,8 @@ class Interpreter:
                 if isinstance(v, Snapshot):
                     v.has_field(name)
                 raise MatlabError(f"reference to non-existent field '{name}'")
+            if type(v) is ReadHooks and name in v.hooks:
+                v.hooks[name]()
             return v[name]
         if isinstance(v, Tainted):
             arr(v)

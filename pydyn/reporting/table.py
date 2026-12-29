@@ -9,7 +9,8 @@ import numpy as np
 
 from ..dseries import hcat
 from ..matlab import Cell, DatesV
-from .common import (Options, as_dynare, cellstr, check, empty, fmt, islogical, isint, max_range, on_dates,
+from ..dynare_bugs import dynare_bug
+from .common import (Options, cellstr, check, empty, fmt, islogical, isint, max_range, on_dates,
                      scalar_int, strings, to_dates)
 from .graph import Series, csv_base, series_from_data, write_csv
 
@@ -161,7 +162,7 @@ class Table(Options):
             if self.table_data is None:
                 self._series_table(out, ctx, default)
             else:
-                self._data_table(out)
+                self._data_table(out, ctx)
             out += ["\\bottomrule\n", "\\end{tabular}\n", "\\end{tabular}\n", "\\setlength{\\parindent}{0pt}\n \\par \\medskip\n\n",
                     "% End Report_Table Object\n"]
         finally:
@@ -173,7 +174,7 @@ class Table(Options):
             if t:
                 out.append(f"\\multicolumn{{{ncols}}}{{c}}{{{self.titleFormat[i]} {t}}}\\\\\n")
 
-    def _data_table(self, out):
+    def _data_table(self, out, ctx):
         d = self.table_data
         _, ne = _rows(d.data)
         out.append("\\begin{tabular}{")
@@ -190,7 +191,7 @@ class Table(Options):
             if self.showVlines:
                 out.append("|")
         out.append("}")
-        if not as_dynare("report_data_table_title_dropped") and any(self.title):
+        if any(self.title) and not dynare_bug("report-data-table-title-dropped", ctx.replicate):
             out.append("%\n")
             self._titles(out, ne)
             out.append("\\toprule%\n")

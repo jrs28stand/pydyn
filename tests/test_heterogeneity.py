@@ -13,7 +13,6 @@ import pytest
 import heterogeneity_cases as hc
 import pydyn
 from pydyn import reflapack
-from pydyn.heterogeneity import bugs
 
 REF = np.load(hc.DATA / "octave.npz")
 TOLF = "residuals too large on aggregate equations"
@@ -72,93 +71,149 @@ def test_octave_mode_bit_for_bit(name, tmp_path):
 
 @pytest.mark.parametrize("name", [n for n in hc.CASES if not str(REF[f"{n}|error"])])
 def test_default_mode(name, tmp_path):
-    r, _, error = run(name, tmp_path)
+    """The default numerics (with Dynare's bugs, so that Dynare's results are the reference)."""
+    r, _, error = run(name, tmp_path, replicate=True)
     assert not error
     compare(name, r, 1e-9)
 
 
 @pytest.mark.parametrize("name", [n for n in hc.CASES if str(REF[f"{n}|error"])])
 def test_default_mode_stops_as_dynare(name, tmp_path):
-    assert str(REF[f"{name}|error"]) in run(name, tmp_path)[2]
+    assert str(REF[f"{name}|error"]) in run(name, tmp_path, replicate=True)[2]
 
 
 @pytest.mark.parametrize("name", ["plain", "two_assets", "two_bounds", "calibrate"])
 def test_numpy_fallback(name, tmp_path, monkeypatch):
     from pydyn.heterogeneity import kernels
     monkeypatch.setattr(kernels, "lib", lambda: None)
-    r, _, error = run(name, tmp_path)
+    r, _, error = run(name, tmp_path, replicate=True)
     assert not error
     compare(name, r, 1e-3 if name == "two_bounds" else 1e-6)          # that one ends within the tolerance of the time iteration
 
 
-# ------------------------------------------------------------------------------------------------ where Dynare 7.2 looks wrong
-def corrected(monkeypatch, *keys):
-    monkeypatch.setattr(bugs, "AS_DYNARE", bugs.AS_DYNARE - set(keys))
-
-
+# ------------------------------------------------------------------------------------------------ Dynare's bugs, both modes
 def G(r, v, e="Z"):
     return np.asarray(r.oo_["heterogeneity"]["dr"]["G"][v][e])
 
 
-def test_corrected_lagged_input(tmp_path, monkeypatch):
-    corrected(monkeypatch, "het_lagged_input_stops")
-    direct, aux = run("lag_direct", tmp_path)[0], run("lag_aux", tmp_path)[0]
+def bugs(name, folder, rep=False, text=None):
+    """``run`` and the ids of the DynareBugWarnings it gave."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("ignore")
+        warnings.simplefilter("always", pydyn.DynareBugWarning)
+        folder.mkdir(exist_ok=True)
+        mod = hc.write(name, folder)
+        if text is not None:
+            mod.write_text(text)
+        r = err = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                r = pydyn.dynare(mod, replicate_dynare_bugs=rep)
+            except Exception as e:                                # noqa: BLE001
+                err = str(e)
+    ids = [re.search(r"#dynare-bug-([\w-]+)", str(x.message)).group(1) for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    return r, err, ids
+
+
+def test_lagged_input(tmp_path):
+    direct, err, ids = bugs("lag_direct", tmp_path)
+    assert not err and ids == ["het-lagged-input-stops"]
+    aux = bugs("lag_aux", tmp_path)[0]
     for v in ("Y", "r", "w", "K"):
         np.testing.assert_allclose(G(direct, v), G(aux, v), rtol=0, atol=1e-11 * np.abs(G(aux, v)).max())
-    assert run("lag_direct", tmp_path, replicate=True)[2]       # replicate_dynare_bugs still stops
+    assert bugs("lag_direct", tmp_path, rep=True)[1]              # Dynare stops
 
 
-def test_corrected_convergence_and_nan(tmp_path, monkeypatch):
-    corrected(monkeypatch, "het_time_iteration_unconverged", "het_nan_residuals_pass")
-    assert "converge" in run("unconverged", tmp_path)[2]
-    assert TOLF in run("missing_value", tmp_path)[2]
-    assert not run("calibrate", tmp_path)[2]
+@pytest.mark.parametrize("name, bug, message", [
+    ("unconverged", "het-time-iteration-unconverged", "have not converged"),
+    ("missing_value", "het-nan-residuals-pass", "are NaN"),
+])
+def test_stops_where_dynare_goes_on(tmp_path, name, bug, message):
+    _, err, ids = bugs(name, tmp_path)
+    assert message in err and ids == [bug]
+    _, err, ids = bugs(name, tmp_path, rep=True)
+    assert not err and ids == [bug]
 
 
-def test_corrected_correlated_shocks(tmp_path, monkeypatch):
-    corrected(monkeypatch, "het_irf_correlated_shocks", "het_irf_shocks_in_simulation")
-    r = run("correlated", tmp_path)[0]
+def test_converged_run_reaches_no_bug(tmp_path):
+    assert bugs("calibrate", tmp_path)[1:] == (None, [])
+
+
+def test_correlated_shocks(tmp_path):
+    r, err, ids = bugs("correlated", tmp_path)
+    assert ids == ["het-irf-correlated-shocks", "het-irf-shocks-in-simulation"]
     for v in ("Y", "K"):
         want = 0.01 * G(r, v)[:20, 0] + 0.5 * 0.002 * G(r, v, "D")[:20, 0]
         np.testing.assert_allclose(np.ravel(r.oo_["irfs"][f"{v}_Z"]), want, atol=1e-15)
     text = hc.CASES["correlated"].replace("irf_shocks=(Z),", "")
-    free = run("correlated", tmp_path, text=text)[0]            # irf_shocks leaves the random path alone
+    free = bugs("correlated", tmp_path, text=text)[0]             # irf_shocks leaves the random path alone
     np.testing.assert_array_equal(r.oo_["endo_simul"], free.oo_["endo_simul"])
-    monkeypatch.undo()
-    assert not np.array_equal(run("correlated", tmp_path)[0].oo_["endo_simul"], free.oo_["endo_simul"])
+    d, err, ids = bugs("correlated", tmp_path, rep=True)
+    assert ids == ["het-irf-correlated-shocks", "het-irf-shocks-in-simulation"]
+    assert not np.array_equal(d.oo_["endo_simul"], free.oo_["endo_simul"])
+    np.testing.assert_allclose(np.ravel(d.oo_["irfs"]["Y_Z"]), 0.01 * G(d, "Y")[:20, 0], atol=1e-15)
 
 
-def test_corrected_news_with_a_lead(tmp_path, monkeypatch):
-    old = run("news_lead", tmp_path)[0].oo_["endo_simul"]
-    corrected(monkeypatch, "het_news_last_shock_lost")
-    r = run("news_lead", tmp_path)[0]
+@pytest.mark.parametrize("relative", [False, True])
+def test_each_shock_alone(tmp_path, relative):
+    """pydyn's own setting: one shock only, at its full standard deviation."""
+    text = hc.CASES["correlated"].replace("heterogeneity_simulate", "options_.irf_shock_alone = true;\nheterogeneity_simulate", 1)
+    if relative:
+        text = text.replace("irf_shocks=(Z),", "irf_shocks=(Z),relative_irf,")
+    text = text.replace("irf_shocks=(Z),", "")
+    r, err, ids = bugs("correlated", tmp_path, text=text)
+    assert not err and ids == []
+    for e, sd in (("Z", 0.01), ("D", 0.002)):
+        np.testing.assert_allclose(np.ravel(r.oo_["irfs"][f"Y_{e}"]), (100 if relative else sd) * G(r, "Y", e)[:20, 0],
+                                   rtol=1e-12)
+    want = np.ravel(r.oo_["irfs"]["Y_D"]).copy()
+    r.heterogeneity_simulate(irf_shock_alone=True, irf=20, relative_irf=relative)        # the same from Python
+    np.testing.assert_allclose(np.ravel(r.oo_["irfs"]["Y_D"]), want, rtol=1e-12)
+
+
+def test_news_with_a_lead(tmp_path):
+    old = bugs("news_lead", tmp_path, rep=True)
+    assert old[2] == ["het-news-last-shock-lost"]
+    r, err, ids = bugs("news_lead", tmp_path)
+    assert ids == ["het-news-last-shock-lost"]
     new = np.asarray(r.oo_["endo_simul"])
-    assert (old.shape[1], new.shape[1]) == (4, 5)
+    assert (old[0].oo_["endo_simul"].shape[1], new.shape[1]) == (4, 5)
     e = np.array([0.01, 0.02, 0, 0, 0.01])
     k = list(np.ravel(r.M_["endo_names"].items)).index("Y")
     np.testing.assert_allclose(new[k], 1 + G(r, "Y")[:5, :5] @ e, atol=1e-13)
-    assert np.asarray(run("news_one", tmp_path)[0].oo_["endo_simul"]).shape[1] == 1
+    assert np.asarray(bugs("news_one", tmp_path)[0].oo_["endo_simul"]).shape[1] == 1
+    assert "Invalid simulation horizon" in bugs("news_one", tmp_path, rep=True)[1]
 
 
-def test_corrected_derivatives_by_date(tmp_path, monkeypatch):
-    X = lambda: run("several_dates", tmp_path)[0].oo_["heterogeneity"]["dr"]["J"]["res_X"]["Y"]  # noqa: E731
-    assert np.shape(X()) == (1, 2)
-    corrected(monkeypatch, "het_dr_j_overwritten")
-    x = np.asarray(X())
-    np.testing.assert_allclose(np.abs(x[np.argsort(x[:, 0])]), np.abs([[-1, 0.2], [0, 0.5], [1, 0.3]]), atol=1e-15)
+@pytest.mark.parametrize("rep", [False, True])
+def test_derivatives_by_date(tmp_path, rep):
+    r, err, ids = bugs("several_dates", tmp_path, rep=rep)
+    assert ids == []                                             # nothing reads dr.J
+    x = np.asarray(r.oo_["heterogeneity"]["dr"]["J"]["res_X"]["Y"])
+    if rep:
+        assert x.shape == (1, 2)
+    else:
+        np.testing.assert_allclose(np.abs(x[np.argsort(x[:, 0])]), np.abs([[-1, 0.2], [0, 0.5], [1, 0.3]]), atol=1e-15)
 
 
-def test_corrected_steady_state_operator_and_row_grid(tmp_path, monkeypatch):
-    corrected(monkeypatch, "het_steady_state_operator", "het_d_grid_row")
-    r = run("steady_operator", tmp_path)[0]                     # X = Y - its steady state: the same deviation as Y
+@pytest.mark.parametrize("line", ["x = oo_.heterogeneity.dr.J.res_X.Y;", "d = oo_.heterogeneity.dr; x = d.J; y = d.J;",
+                                  "x = getfield(oo_.heterogeneity.dr, 'J');"])
+def test_reading_dr_J_warns_once(tmp_path, line):
+    text = hc.CASES["several_dates"] + "\n" + line
+    for rep in (False, True):
+        r, err, ids = bugs("several_dates", tmp_path, rep=rep, text=text)
+        assert not err and ids == ["het-dr-j-overwritten"]
+
+
+def test_steady_state_operator_and_row_grid(tmp_path):
+    r, err, ids = bugs("steady_operator", tmp_path)              # X = Y - its steady state: the same deviation as Y
+    assert not err and ids == ["het-steady-state-operator"]
     np.testing.assert_allclose(G(r, "X"), G(r, "Y"), atol=1e-12)
-    row, plain = run("row_grid", tmp_path)[0], run("plain", tmp_path)[0]
-    np.testing.assert_allclose(G(row, "K"), G(plain, "K"), atol=1e-12)
-
-
-def test_every_key_is_documented():
-    guide = (Path(__file__).resolve().parent.parent / "docs" / "HETEROGENEITY.md").read_text()
-    assert all(f"`{k}`" in guide for k in bugs.AS_DYNARE)
+    row, err, ids = bugs("row_grid", tmp_path)
+    assert not err and ids == ["het-d-grid-row"]
+    np.testing.assert_allclose(G(row, "K"), G(bugs("plain", tmp_path)[0], "K"), atol=1e-12)
+    for name in ("steady_operator", "row_grid"):
+        assert bugs(name, tmp_path, rep=True)[1]
 
 
 # ------------------------------------------------------------------------------------------------ kernels, figures
@@ -240,7 +295,7 @@ def test_figures_as_dynare(tmp_path, monkeypatch):
         "heterogeneity_simulate(irf=20,periods=25,tex,graph_format=(eps),relative_irf,irf_shocks=(rstar,G));\n"
         "options_.irf_shocks={};\nheterogeneity_simulate(irf=20,periods=0,tex) Y w;"))
     with contextlib.redirect_stdout(io.StringIO()):
-        pydyn.dynare(hc.write("figs", tmp_path), nograph=False)
+        pydyn.dynare(hc.write("figs", tmp_path), nograph=False, replicate_dynare_bugs=True)
 
     def short(t):
         t = t.split()
@@ -277,7 +332,7 @@ def test_python_methods(tmp_path):
     r, ss = _python(tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):
         r.heterogeneity_load_steady_state(ss, tolf=10).heterogeneity_solve(truncation_horizon=40).heterogeneity_simulate("Y", irf=20, nograph=True)
-    compare("plain", r, 1e-9)
+    compare("plain", r, 1e-9, skip=("dr.J",))          # dr.J: corrected
     assert [k for k in r.oo_["irfs"]] == ["Y_Z"]
     with contextlib.redirect_stdout(io.StringIO()):
         r.heterogeneity_compute_steady_state(ss, calibration_tolf=0.1, time_iteration_verbosity=0, calibration_verbosity=0)
@@ -301,7 +356,7 @@ irfs = heterogeneity.simulate_irfs(M_, options_, o2, {'Y'}, {'Z'});
 oo_.heterogeneity = het;
 end;
 """)
-    compare("plain", r, 1e-9)
+    compare("plain", r, 1e-9, skip=("dr.J",))          # dr.J: corrected
     ws = r.vars
     np.testing.assert_allclose(np.ravel(ws["irfs"]["Y_Z"]), 0.01 * G(r, "Y")[:20, 0], atol=1e-14)
     np.testing.assert_array_equal(np.c_[np.ravel(ws["i1"]), np.ravel(ws["w1"])], [[2, 0.5], [1, 1], [2, 0]])
@@ -393,7 +448,7 @@ def test_dynares_own_checks(name, tmp_path):
 
 
 @pytest.mark.parametrize("compiled", [True, False])
-def test_corrected_derivative_at_the_end_of_the_grid(compiled, monkeypatch):
+def test_derivative_at_the_end_of_the_grid(compiled, monkeypatch):
     """The policy 2 a on the grid {0, 1} x {0, 1}: with two states Dynare's compute_expected_dx gives 0 for the slope at a = 1 (Octave run)."""
     from pydyn.heterogeneity import kernels as K
     if not compiled:

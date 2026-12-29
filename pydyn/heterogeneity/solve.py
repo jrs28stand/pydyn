@@ -24,9 +24,9 @@ import re
 import numpy as np
 
 from .. import reflapack as _rl
-from ..matlab import MatlabError, SparseMatrix, Struct, _F, ret
+from ..matlab import MatlabError, ReadHooks, SparseMatrix, Struct, _F, ret
 from . import kernels as K
-from .bugs import as_dynare
+from ..dynare_bugs import dynare_bug
 
 
 def _pages(A, B):
@@ -63,7 +63,10 @@ def agents(H, A, T):
     inputs = np.unique(H.g1_col[(H.g1_col > n) & (H.g1_col <= n + 3 * H.n_agg + H.n_exo)]) - 1
     ny, st = len(inputs), H.state_var
     ix = np.array([a[2] - 1 if a[0] == "sum" else -1 for a in H.aggregates], int)
-    top = not as_dynare("het_top_of_grid_derivative", H.model)
+    # two states or more, and a choice at the last grid point (its weight on the point below is zero)
+    w = np.atleast_2d(A["pol_w"])
+    top = w.shape[1] > 1 and bool(np.any(w == 0)) and \
+        not dynare_bug("het-top-of-grid-derivative", getattr(H.model, "_replicate_dynare_bugs", False), H.model)
     Ex = K.expected_dx(A["x_bar"], A["pol_ind"], A["pol_w"], A["pol_inv_h"], Mu, A["pol_dims"], top)
     lead = dF[:, 2 * nh:3 * nh]
     f = dF[:, nh:2 * nh].copy(order="F")
@@ -122,7 +125,7 @@ class Aggregate:
         for i, r in enumerate(row):
             k = 0
             for v in at["lag"]:
-                if v not in have and as_dynare("het_lagged_input_stops", H.model):
+                if v not in have and dynare_bug("het-lagged-input-stops", getattr(H.model, "_replicate_dynare_bugs", False), H.model):
                     raise MatlabError(f"index (0,_): subscripts must be either integers 1 to (2^63)-1 or logicals (Dynare stops here because "
                                       f"{H.agg_names[v]} has a lag in the agents' equations and in no aggregate equation; add the equation "
                                       f"{H.agg_names[v]}_lag = {H.agg_names[v]}(-1) to the model block and use {H.agg_names[v]}_lag)")
@@ -286,11 +289,37 @@ def _field(text):
 
 
 def entries(H, A):
+    """``dr.J`` and what to call when it is read (None: it is as Dynare's).  Where Dynare's loops overwrite entries or misfile
+    them, the corrected structure unless Dynare's is asked for.  Nothing in Dynare or pydyn reads the field, so only a read by
+    the MATLAB lines of the .mod file warns."""
+    right = _entries(H, A, False)
+    try:
+        dynare = _entries(H, A, True)
+    except MatlabError as exc:
+        dynare = exc
+    if isinstance(dynare, Struct) and _same(right, dynare):
+        return right, None
+    replicate = bool(getattr(H.model, "_replicate_dynare_bugs", False))
+
+    def read():
+        dynare_bug("het-dr-j-overwritten", replicate, H.model)
+    if not replicate:
+        return right, read
+    if isinstance(dynare, MatlabError):                   # Dynare stops here, read or not
+        read()
+        raise dynare
+    return dynare, read
+
+
+def _same(a, b):
+    return a.keys() == b.keys() and all(a[k].keys() == b[k].keys() and all(np.array_equal(a[k][v], b[k][v]) for v in a[k]) for k in a)
+
+
+def _entries(H, A, bug):
     """``dr.J``: for each aggregate equation and variable the date and the value of the derivative.  Dynare walks through the blocks current
     (which it files under date 0), lag (-1), lead (1) and shocks (0)."""
     dr = Struct()
     S, n = A["dG"], H.n_agg
-    bug = as_dynare("het_dr_j_overwritten", H.model)
     eq = None
     cols = np.repeat(np.arange(S.shape[1]), np.diff(S.indptr))
     for first, date, names in ((n, 0, H.agg_names), (0, -1, H.agg_names), (2 * n, 1, H.agg_names), (3 * n, 0, H.exo_names)):
@@ -333,11 +362,11 @@ def solve(H, opt, fields, A):
         for k, u in enumerate(inputs):
             for f, X in (("J_ha", J), ("F", F)):
                 dr.setdefault(f, Struct()).setdefault(out, Struct())[u] = ret(X[:, :, k, j])
-    dr["J"] = entries(H, A)
+    dr["J"], read = entries(H, A)
     shape = [T] + [int(sizes["shocks"][s]) for s in H.shocks] + [int(sizes["d"]["states"][s]) for s in H.states]
     for j, (_, _, v) in enumerate(H.aggregates):
         for k, u in enumerate(inputs):
             dr.setdefault("curlyYs", Struct()).setdefault(u, Struct())[H.names[v - 1]] = ret(cY[:, k, j].reshape(-1, 1).copy())
     for k, u in enumerate(inputs):
         dr.setdefault("curlyDs", Struct())[u] = ret(cD[:, :, k].reshape(shape, order="F"))
-    return dr
+    return dr if read is None else ReadHooks(dr, {"J": read})

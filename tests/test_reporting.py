@@ -1,6 +1,6 @@
 """The report builder (pydyn.reporting): the .tex files are those of Dynare 7.2 under Octave (tests/data/reporting, written by
 Octave from cases.mod and examples/reporting/collard_2001_reporting.mod; dates and times are masked), the errors have Dynare's
-messages, the suspected bugs have corrected versions behind keys, and a .mod file cannot write or run outside its folder."""
+messages, Dynare's bugs are corrected unless replicate_dynare_bugs is set, and a .mod file cannot write or run outside its folder."""
 import re
 import shutil
 import warnings
@@ -29,18 +29,18 @@ def same(made, ref, pattern="*.tex"):
         assert mask((made / p).read_bytes()).decode() == (ref / p).read_text(), p
 
 
-def run_mod(tmp_path, text, name="t"):
+def run_mod(tmp_path, text, name="t", replicate=False):
     (tmp_path / f"{name}.mod").write_text(text)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return pydyn.dynare(str(tmp_path / f"{name}.mod"), nograph=True)
+        return pydyn.dynare(str(tmp_path / f"{name}.mod"), nograph=True, replicate_dynare_bugs=replicate)
 
 
 MODEL = "var y; varexo e;\nmodel; y = 0.5*y(-1) + e; end;\nshocks; var e; stderr 1; end;\n"
 
 
 def test_every_element_and_option_as_octave(tmp_path, capsys):
-    run_mod(tmp_path, (DATA / "cases.mod").read_text(), "cases")
+    run_mod(tmp_path, (DATA / "cases.mod").read_text(), "cases", replicate=True)
     for case in ("c1", "c1b", "c2", "c3", "c4"):
         same(tmp_path / case, DATA / "cases_ref" / case)
     for f in ("first.csv", "named.csv"):
@@ -51,7 +51,7 @@ def test_every_element_and_option_as_octave(tmp_path, capsys):
 
 @pytest.mark.skipif(not LATEX, reason="no pdflatex")
 def test_dynare_example_collard(tmp_path):
-    run_mod(tmp_path, (DATA / "collard.mod").read_text(), "collard")
+    run_mod(tmp_path, (DATA / "collard.mod").read_text(), "collard", replicate=True)
     made = tmp_path / "tex"
     made.mkdir()
     shutil.copy(tmp_path / "report.tex", made)
@@ -60,8 +60,8 @@ def test_dynare_example_collard(tmp_path):
     assert (tmp_path / "report.pdf").stat().st_size > 10000
 
 
-def data_tables(tmp_path):
-    r = R.Report(directory=str(tmp_path), showOutput=False)
+def data_tables(tmp_path, replicate=True):
+    r = R.Report(directory=str(tmp_path), showOutput=False, replicate_dynare_bugs=replicate)
     r.addPage(title="Data").addSection()
     r.addTable(title="Title of a data table")
     r.addData(data=[["x_y", 1.25, np.nan], ["b", -0.00000001, 2.675]], column_names=["Name", "", "Var_2"])
@@ -85,7 +85,7 @@ def test_python_graph_table_and_dates(tmp_path):
                   "2001Q2", ["out_gap", "infl_rate", "trend"])
     q.data[2, 0], q.data[4, 1] = np.nan, 0
     assert q.tex == ["out\\_gap", "infl\\_rate", "trend"]
-    r = R.Report(directory=tmp_path, showOutput=False)
+    r = R.Report(directory=tmp_path, showOutput=False, replicate_dynare_bugs=True)
     r.addPage(title="Tables").addSection()
     r.addTable(data=q, title=["Quarterly", "two lines"], titleFormat=[r"\bfseries", r"\small"], showHlines=True,
                vlineAfterEndOfPeriod=True, precision=3)
@@ -106,10 +106,10 @@ def test_constructor_errors_and_unknown_options():
         R.Report(showDate=1)
 
 
-# ------------------------------------------------------------------------------------------ the suspected bugs
-def one(tmp_path, **graph):
-    r = R.Report(directory=str(tmp_path), showOutput=False)
-    r.addPage(title="p").addSection(**graph)
+# ------------------------------------------------------------------------------------------ Dynare's bugs, both modes
+def one(tmp_path, replicate=False, **section):
+    r = R.Report(directory=str(tmp_path), showOutput=False, replicate_dynare_bugs=replicate)
+    r.addPage(title="p").addSection(**section)
     return r
 
 
@@ -121,86 +121,108 @@ def read(tmp_path, rel="tmpRepDir/report_pg1.tex"):
     return (tmp_path / rel).read_text()
 
 
-def test_vspace_ends_section(tmp_path, monkeypatch):
-    def build(d):
-        r = one(d, cols=2)
+def bugs(fn):
+    """``fn()`` and the ids of the DynareBugWarnings it gave."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always", pydyn.DynareBugWarning)
+        out = fn()
+    return out, [re.search(r"#dynare-bug-([\w-]+)", str(x.message)).group(1) for x in w
+                 if issubclass(x.category, pydyn.DynareBugWarning)]
+
+
+@pytest.mark.parametrize("rep", [False, True])
+def test_vspace_ends_section(tmp_path, rep):
+    def build(d, last=False):
+        r = one(d, rep, cols=2)
         for n in ("a", "b"):
             r.addGraph(data=series(n))
         r.addVspace()
-        r.addGraph(data=series("c"))
+        if not last:
+            r.addGraph(data=series("c"))
         r.write()
         return read(d)
-    assert "row2" not in build(tmp_path / "dynare")                      # Dynare drops the third graph
-    corrected(monkeypatch, "report_vspace_ends_section")
-    assert "graph_pg1_sec1_row2_col1" in build(tmp_path / "fixed")
+    tex, ids = bugs(lambda: build(tmp_path / "a"))
+    assert ids == ["report-vspace-ends-section"]
+    assert ("graph_pg1_sec1_row2_col1" in tex) is not rep               # Dynare drops the third graph
+    assert bugs(lambda: build(tmp_path / "b", last=True))[1] == []     # nothing to drop: nothing differs
 
 
-def corrected(monkeypatch, key):
-    monkeypatch.setattr("pydyn.reporting.common.AS_DYNARE", R.AS_DYNARE - {key})
+@pytest.mark.parametrize("rep", [False, True])
+def test_data_table_title(tmp_path, rep):
+    _, ids = bugs(lambda: data_tables(tmp_path, rep).write())
+    assert ids == ["report-data-table-title-dropped"]
+    assert ("Title of a data table" in read(tmp_path, "tmpRepDir/table_pg1_sec1_row1_col1.tex")) is not rep
 
 
-def test_data_table_title(tmp_path, monkeypatch):
-    corrected(monkeypatch, "report_data_table_title_dropped")
-    data_tables(tmp_path).write()
-    assert "Title of a data table" in read(tmp_path, "tmpRepDir/table_pg1_sec1_row1_col1.tex")
-
-
-def test_graph_without_options(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rep", [False, True])
+def test_graph_without_options(tmp_path, rep):
     def build():
-        r = one(tmp_path)
+        r = one(tmp_path, rep)
         r.addGraph().addSeries(data=series("a"))
         r.write()
-    with pytest.raises(Exception, match="without any option"):
-        build()
-    corrected(monkeypatch, "report_graph_without_options")
-    build()
+    if rep:
+        with pytest.raises(Exception, match="without any option"):
+            bugs(build)
+    else:
+        assert bugs(build)[1] == ["report-graph-without-options"]
 
 
-def test_fan_chart_renames(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rep", [False, True])
+def test_fan_chart_renames(tmp_path, rep):
     def build():
         a, b = series("a"), series("b", (1, 3, 5))
-        r = one(tmp_path)
+        r = one(tmp_path, rep)
         r.addGraph(data=a).addSeries(data=b, graphFanShadeColor="red")
         r.write()
         return b.names
-    assert build() == ["2"]
-    corrected(monkeypatch, "report_fan_chart_renames_series")
-    assert build() == ["b"]
+    names, ids = bugs(build)
+    assert names == (["2"] if rep else ["b"]) and ids == ["report-fan-chart-renames-series"]
 
 
-def test_writecsv_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rep", [False, True])
+def test_writecsv_name(tmp_path, monkeypatch, rep):
     def build():
-        r = one(tmp_path)
+        r = one(tmp_path, rep)
         r.addGraph(data=series("a"), writeCSV=True)
         r.write()
     monkeypatch.chdir(tmp_path)
-    build()
-    assert (tmp_path / "dynare_series.csv").read_text().splitlines()[1] == "2001Q1,               1"
-    corrected(monkeypatch, "report_writecsv_file_name")
-    build()
-    assert (tmp_path / "tmpRepDir" / "graph_pg1_sec1_row1_col1.csv").is_file()
+    assert bugs(build)[1] == ["report-writecsv-file-name"]
+    if rep:
+        assert (tmp_path / "dynare_series.csv").read_text().splitlines()[1] == "2001Q1,               1"
+    else:
+        assert (tmp_path / "tmpRepDir" / "graph_pg1_sec1_row1_col1.csv").is_file()
+        assert not (tmp_path / "dynare_series.csv").exists()
 
 
 @pytest.mark.skipif(not LATEX, reason="no pdflatex")
-def test_compile_errors_and_latex_page(tmp_path, monkeypatch, capsys):
-    r = R.Report(directory=str(tmp_path / "bad"), header=r"\nosuchcommand")
+@pytest.mark.parametrize("rep", [False, True])
+def test_compile_errors(tmp_path, capsys, rep):
+    r = R.Report(directory=str(tmp_path), header=r"\nosuchcommand", replicate_dynare_bugs=rep)
     r.addPage().addSection().addVspace()
-    r.compile()                                                          # Octave's Dynare also says it is done
-    assert not (tmp_path / "bad" / "report.pdf").exists() and "compiled report is located" in capsys.readouterr().out
-    corrected(monkeypatch, "report_compile_errors_ignored")
-    with pytest.raises(Exception, match="There was an error in compiling report.pdf"):
-        r.compile()
+    if rep:
+        assert bugs(r.compile)[1] == ["report-compile-errors-ignored"]      # Octave's Dynare also says it is done
+        assert "compiled report is located" in capsys.readouterr().out
+    else:
+        with pytest.raises(Exception, match="There was an error in compiling report.pdf"):
+            bugs(r.compile)
+    assert not (tmp_path / "report.pdf").exists()
+
+
+@pytest.mark.skipif(not LATEX, reason="no pdflatex")
+@pytest.mark.parametrize("rep", [False, True])
+def test_latex_page_path(tmp_path, monkeypatch, rep):
     monkeypatch.chdir(tmp_path)
-    page = R.Report(directory="sub", showOutput=False)
+    page = R.Report(directory="sub", showOutput=False, replicate_dynare_bugs=rep)
     page.addPage(latex=r"Raw \LaTeX{} page", pageDirName="raw")
-    with pytest.raises(Exception, match="error in compiling"):
-        page.compile()
-    corrected_keys = R.AS_DYNARE - {"report_compile_errors_ignored", "report_latex_page_path"}
-    monkeypatch.setattr("pydyn.reporting.common.AS_DYNARE", corrected_keys)
-    page = R.Report(directory="sub2", showOutput=False)
-    page.addPage(latex=r"Raw \LaTeX{} page", pageDirName="raw")
-    page.compile()
-    assert (tmp_path / "sub2" / "report.pdf").is_file()
+    if rep:
+        with pytest.raises(Exception, match="error in compiling"):
+            bugs(page.compile)
+    else:
+        assert bugs(page.compile)[1] == ["report-latex-page-path"]
+        assert (tmp_path / "sub" / "report.pdf").is_file()
+    here = R.Report(showOutput=False)                                      # directory '.': nothing differs
+    here.addPage(latex="x", pageDirName="raw")
+    assert bugs(here.compile)[1] == []
 
 
 def test_no_compiler_keeps_the_tex(tmp_path, monkeypatch):
@@ -244,11 +266,16 @@ SUR = {"m1": dict(neqs=2.0, dof=10.0, pname=["a_1", "b"], beta=[1.0, 2.0], tstat
                   adjR2=0.4, s2=1.0, dw=2.0)}
 
 
-def test_create_sur_report(tmp_path, monkeypatch):
-    with pytest.raises(Exception, match="column_names is not a recognized option to the Report_Table constructor"):
-        R.create_sur_report(SUR, R.Report(directory=str(tmp_path), showOutput=False), compile=False)
-    corrected(monkeypatch, "create_sur_report_column_names")
-    R.create_sur_report(SUR, R.Report(directory=str(tmp_path), showOutput=False), compile=False)
+@pytest.mark.parametrize("rep", [False, True])
+def test_create_sur_report(tmp_path, rep):
+    def build():
+        r = R.Report(directory=str(tmp_path), showOutput=False)
+        R.create_sur_report(SUR, r, compile=False, replicate_dynare_bugs=rep)
+    if rep:
+        with pytest.raises(Exception, match="column_names is not a recognized option to the Report_Table constructor"):
+            bugs(build)
+        return
+    assert bugs(build)[1] == ["report-sur-column-names"]
     table = read(tmp_path, "tmpRepDir/table_pg1_sec2_row1_col1.tex")
     assert "Estimates & t-statistic" in table and r"a\_1 & 1.00000 & 3.00000 & 5.00000" in table
 
@@ -278,7 +305,9 @@ sur(x);
 create_sur_report();
 """
     with pytest.raises(Exception, match="column_names is not a recognized option"):
-        run_mod(tmp_path, text)
+        run_mod(tmp_path, text, replicate=True)
+    run_mod(tmp_path, text)
+    assert (tmp_path / "tmpRepDir" / "report_pg1.tex").is_file()
 
 
 def test_chained_calls_run_once(tmp_path):

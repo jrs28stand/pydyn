@@ -581,7 +581,7 @@ def test_unhonoured_options_are_reported(workdir):
     m = pydyn.Model(pydyn.run_preprocessor(workdir / "sd_nk.mod", extra_args=("-DCASE=3",)))
     extra = [
         {"statementName": "shock_decomposition", "options": {"shock_decomp.with_epilogue": True, "parameter_set": "calibration"}},
-        {"statementName": "realtime_shock_decomposition", "options": {"shock_decomp.forecast_params": [1], "shock_decomp.forecast": 2}},
+        {"statementName": "realtime_shock_decomposition", "options": {"shock_decomp.nonsense": [1], "shock_decomp.forecast": 2}},
         {"statementName": "plot_shock_decomposition", "options": {"plot_shock_decomp.write_xls": True,
                                                                   "plot_shock_decomp.realtime": 1,
                                                                   "plot_shock_decomp.use_shock_groups": "grp"}},
@@ -604,7 +604,7 @@ def test_unhonoured_options_are_reported(workdir):
     icd, msg = caught(lambda: smoother.initial_condition_decomposition(m, res))
     assert "write_xls" in msg and "initial_condition_decomposition options" in msg
     rt, msg = caught(lambda: smoother.realtime_shock_decomposition(m))
-    assert "forecast_params" in msg and rt.forecast == 2 and "save_realtime" not in msg
+    assert "nonsense" in msg and rt.forecast == 2 and "save_realtime" not in msg
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from pydyn import plotting

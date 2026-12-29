@@ -56,39 +56,82 @@ def test_matches_dynare(tmp_path, name):
     assert int(r.options_["mh_replic"]) == 0
 
 
-def test_corrected_pruned_states_move(tmp_path, monkeypatch):
-    """With the key removed the pruned states go forward with their particle, and the result differs from Dynare's."""
-    monkeypatch.setattr(online, "AS_DYNARE", online.AS_DYNARE - {"online_pruning_state_not_updated"})
-    run(setup(tmp_path, "l3"), replicate_dynare_bugs=False)
+def reached(path, rep, **kw):
+    """The ids of the Dynare bugs a run warns about."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(str(path), replicate_dynare_bugs=rep, octave_exact=True, **kw)
+    ws = [str(x.message) for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    ids = [m.split("#dynare-bug-")[1].rstrip(".") for m in ws]
+    assert len(ids) == len(set(ids)) and all(("REPRODUCING" in m) == rep for m in ws)
+    return {i for i in ids if i.startswith("online-")}
+
+
+@pytest.mark.parametrize("rep", [False, True])
+def test_pruned_states(tmp_path, monkeypatch, rep):
+    """The pruned states the filter starts a period from: those drawn before the first observation (Dynare), or new ones."""
+    seen, real = [], online._move
+
+    def spy(rf, x, x_, eps, pruning):
+        seen.append(x_.tobytes())
+        return real(rf, x, x_, eps, pruning)
+
+    monkeypatch.setattr(online, "_move", spy)
+    edit = [] if rep else [(",'second_resampling',1", "")]     # 120 particles resampled twice collapse when never frozen
+    assert "online-pruning-states-stuck" in reached(setup(tmp_path, "l3", edit), rep)
+    n = 2 * 120                                             # two moves of each particle a period
+    first, later = set(seen[:n]), set(seen[-n:])
+    assert (later <= first) == rep
     got = particles(tmp_path / "l3" / "online")
-    assert got.shape == particles(DATA / "l3").shape
-    assert not np.array_equal(got, particles(DATA / "l3"))
+    if rep:
+        np.testing.assert_array_equal(got, particles(DATA / "l3"))
 
 
-@pytest.mark.parametrize("key", ["online_student_weights", "online_neff_sample_size"])
-def test_corrected_variants_run(tmp_path, monkeypatch, key):
-    monkeypatch.setattr(online, "AS_DYNARE", online.AS_DYNARE - {key})
-    run(setup(tmp_path, "l1"), replicate_dynare_bugs=False)
-    got = particles(tmp_path / "l1" / "online")
-    assert got.shape == particles(DATA / "l1").shape
-    if key == "online_student_weights":         # on this case the resampling threshold is never the deciding one
-        assert not np.array_equal(got, particles(DATA / "l1"))
+@pytest.mark.parametrize("rep", [False, True])
+def test_student_weights(tmp_path, rep):
+    assert "online-student-weights" in reached(setup(tmp_path, "l1"), rep)
+    assert np.array_equal(particles(tmp_path / "l1" / "online"), particles(DATA / "l1")) == rep
 
 
-def test_percentile_index(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rep", [False, True])
+def test_the_kernel_variance_is_never_frozen(tmp_path, monkeypatch, rep):
+    seen, real = [], online._chol_lower
+
+    def spy(A, what):
+        if "parameter particles" in what:
+            seen.append(what)
+        return real(A, what)
+
+    monkeypatch.setattr(online, "_chol_lower", spy)
+    assert "online-resampling-threshold" in reached(setup(tmp_path, "l1"), rep)
+    assert (len(seen) < 30) == rep                                            # recomputed in each of the 30 periods, or not
+
+
+def test_collapsed_particles_say_what_to_do(tmp_path, monkeypatch):
+    real = online._chol_lower
+
+    def fail(A, what):
+        return real(-np.eye(len(A)) if "parameter particles" in what else A, what)
+
+    monkeypatch.setattr(online, "_chol_lower", fail)
+    with pytest.raises(pydyn.results.ResultsError, match="positive definite.*collapsed"):
+        run(setup(tmp_path, "l1"), replicate_dynare_bugs=False)
+
+
+def test_percentile_index(tmp_path):
     edit = [("'particles',120", "'particles',101,'second_resampling',1"), ("sub_draws=120", "sub_draws=101")]
     with pytest.raises(pydyn.results.ResultsError, match="multiple of 40"):
         run(setup(tmp_path, "l1", edit))
-    monkeypatch.setattr(online, "AS_DYNARE", online.AS_DYNARE - {"online_percentile_index"})
-    run(tmp_path / "l1.mod", replicate_dynare_bugs=False)
+    edit = [("'particles',120", "'particles',2001,'second_resampling',1"), ("sub_draws=120", "sub_draws=2001")]
+    assert "online-percentile-index" in reached(setup(tmp_path, "l1", edit), False)
 
 
-def test_subplot_grid(tmp_path, monkeypatch):
+def test_subplot_grid(tmp_path):
     edit = [("stderr u, 0.3, uniform_pdf, , , 0.05, 1;\n", "")]
     with pytest.raises(pydyn.results.ResultsError, match="grid"):
         run(setup(tmp_path, "l1", edit))
+    assert "online-subplot-grid" in reached(setup(tmp_path, "l1", edit), False)          # also with nograph
     pytest.importorskip("matplotlib")
-    monkeypatch.setattr(online, "AS_DYNARE", online.AS_DYNARE - {"online_subplot_grid"})
     run(setup(tmp_path, "l1", edit + [("nograph, ", "")]), replicate_dynare_bugs=False, nograph=False)
     assert list((tmp_path / "l1" / "online").glob("*.eps"))
 

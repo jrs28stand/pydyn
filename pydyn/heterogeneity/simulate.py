@@ -16,7 +16,7 @@ import numpy as np
 
 from .. import reflapack as _rl
 from ..matlab import DatesV, MatlabError, Struct, dynare_seed, farr, ret, sa_parts
-from .bugs import as_dynare
+from ..dynare_bugs import dynare_bug
 from .context import names_of, vector
 
 
@@ -99,7 +99,11 @@ def simulate(ws, var_list):
         raise _err("simulate:NegativePeriods", "Option periods cannot be negative.")
     ws.set_oo("irfs", irfs(ws, var_list, shocks))
     if periods > 0:
-        stochastic(ws, var_list, shocks if as_dynare("het_irf_shocks_in_simulation", ws.model) else exo)
+        S = np.atleast_2d(np.asarray(farr(M["Sigma_e"]), float)) if not _empty(M.get("Sigma_e")) else np.zeros((0, 0))
+        left_out = any(e not in shocks and k < len(S) and S[k, k] != 0 for k, e in enumerate(exo))
+        if left_out and not dynare_bug("het-irf-shocks-in-simulation", getattr(ws.model, "_replicate_dynare_bugs", False), ws.model):
+            shocks = exo                                     # irf_shocks chooses the responses, not the shocks of the path
+        stochastic(ws, var_list, shocks)
 
 
 def irfs(ws, var_list, shocks):
@@ -113,14 +117,19 @@ def irfs(ws, var_list, shocks):
     from ..moments import get_lower_cholesky_covariance
     S = np.asarray(farr(M["Sigma_e"]), float) if not _empty(M.get("Sigma_e")) else np.zeros((0, 0))
     cs = np.asarray(get_lower_cholesky_covariance(S, _num(ws, "add_tiny_number_to_cholesky")), float) if S.size else S
-    relative, own = _flag(ws, "relative_irf"), as_dynare("het_irf_correlated_shocks", ws.model)
+    relative, alone = _flag(ws, "relative_irf"), _flag(ws, "irf_shock_alone")
     out = Struct()
     for s in shocks:
         k = exo.index(s)
         std = cs[k, k] if k < len(cs) else 0.0
         size = {s: 100.0 if relative else std}
-        if not own and std > 0:                 # as stoch_simul: the shocks correlated with this one move too
-            size.update({e: cs[i, k] * (100.0 / std if relative else 1.0) for i, e in enumerate(exo) if e != s and cs[i, k] != 0})
+        if alone:                               # pydyn's own: this shock only, at its full standard deviation
+            if not relative and std > 0:
+                size[s] = float(np.sqrt(S[k, k]))
+        elif std > 0:                           # as stoch_simul: the shocks correlated with this one move too
+            others = {e: cs[i, k] * (100.0 / std if relative else 1.0) for i, e in enumerate(exo) if e != s and i < len(cs) and cs[i, k] != 0}
+            if others and not dynare_bug("het-irf-correlated-shocks", getattr(ws.model, "_replicate_dynare_bugs", False), ws.model):
+                size.update(others)
         for v in var_list:
             if v not in endo:
                 ws.het_warning(f'Variable "{v}" not found, skipping')
@@ -245,9 +254,9 @@ def news_shocks(ws, var_list, shocks):
     s = oo.get("initval_series")
     if s is not None and getattr(s, "nobs", 0):
         raise stop("InitvalSeriesNotSupported", "initval_series not supported for news shock simulation. Simulation starts from steady state.")
-    if not as_dynare("het_news_last_shock_lost", ws.model):
-        last = max(int(vector(d["periods"]).max()) for d in sa_parts(M["det_shocks"])[1])
-        if len(X) < lag + last + lead:                           # rows for the leads after the last shock
+    last = max(int(vector(d["periods"]).max()) for d in sa_parts(M["det_shocks"])[1])
+    if len(X) < lag + last + lead:                               # no rows for the leads after the last shock: its period is lost
+        if not dynare_bug("het-news-last-shock-lost", getattr(ws.model, "_replicate_dynare_bugs", False), ws.model):
             X = np.vstack([X, np.zeros((lag + last + lead - len(X), X.shape[1]))])
     ws.set_oo("exo_simul", ret(np.asfortranarray(X)))
     periods, T = len(X) - lag - lead, int(_num(ws, "heterogeneity.solve.truncation_horizon"))

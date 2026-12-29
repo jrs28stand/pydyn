@@ -122,15 +122,14 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 Reproduced by default, without a switch, because they are intended or the owner has not decided (`AGENT_REPORT.md`, "needs the owner's decision"):
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
+- `conditional_likelihood.order` other than 1 gives the ordinary likelihood, as in Dynare, with a warning (decided, 29 December:
+  it stays so).
 - `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
   `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
-- Kept as Dynare in both modes (`pydyn.dseries.AS_DYNARE`, `backcast_first_value`): `backcast` starts every variable from the
-  first value of the first variable.
-- Refused: `[a, b]` of two series that both have a tag with different values, because Dynare gives `b` the values of `a`.
-- Refused: a `merge` (`ds.x = series`) where a tag of the same name sits at a different place in the two series, because
-  Dynare mixes the values of different tags.
-- Refused: `insert` that puts a variable after the last one. Dynare stops unless the variable has an operation history,
-  which pydyn does not keep. `onesidedhptrend(..., 'hpfilter')` stops as in Dynare.
+- Corrected, `replicate_dynare_bugs=True` as Dynare ([list](DYNARE_BUGS.md#dynare-bug-dseries-backcast-first-variable)):
+  `backcast` of several variables, the tags of `[a, b]` and of `merge`, and the one-sided HP filters with `'hpfilter'`.
+  `insert` after the last variable runs in both modes (Dynare runs or stops by the operation history, which pydyn does
+  not keep).
 - pydyn accepts `./`, `.*` and `.^` between two series. Dynare's class has no such method, so Dynare stops there.
 - A `.mat` file in Octave's text format (what `ts.save` writes under Octave by default) is refused; save it with `-v7`.
 - Sums and differences of series with different numbers of variables name the result differently from Dynare (`a - t` gives
@@ -185,14 +184,9 @@ Dynare need `replicate_dynare_bugs=True`.
 1e-10 (`tests/test_q2a.py`). Still refused in these figures: `use_shock_groups`, `detail_plot`, `init2shocks`, `interactive`
 (`pydyn.plotting` has the first three).
 
-Refused because Dynare stops or gives nonsense. Suspected bugs, for the owner's ruling:
-
-- q2a without `name` stops (`gtxt` undefined); with `type=0` it also needs `gname` and `tex_gname`.
-- q2a with `aux` and no realtime stops: `plot_shock_decomposition.m` asks for the auxiliary decomposition without
-  `get_decomp_only` and gets the whole `oo_`.
-- `plot_init_date` or `plot_end_date` outside the sample stops in the warning meant to report it.
-- q2a type 4 of a series that changes sign gives complex numbers.
-- `squeeze_shock_decomposition` stops when a q2a entry has no `aux` field.
+Dynare stops on these or gives nonsense; pydyn's corrections are in [DYNARE_BUGS.md](DYNARE_BUGS.md): `q2a-without-name-stops`,
+`q2a-aux-without-realtime-stops`, `q2a-entry-without-aux-stops`, `plot-dates-outside-sample-stop`, `q2a-type-4-complex`; the label and
+the Excel file name of the initial-condition decomposition: `initval-decomposition-label`, `initval-decomposition-file-names`.
 
 Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.
 

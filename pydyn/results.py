@@ -293,7 +293,8 @@ def _copy_tree(s):
 #: columns (``[1;2]``).  Every other numeric list (``option_vec_value``: ``[0 1]``) is written as a row; the JSON does not tell them apart
 _VEC_INT = {"additional_optimizer_steps", "bandpass.passband", "conditional_variance_decomposition", "convergence.geweke.taper_steps",
             "filter.particle.diagnostics.graph_periods", "filter_step_ahead", "first_obs", "ms.equations", "nobs",
-            "shock_decomp.fast_realtime", "shock_decomp.save_realtime", "write_regimes.periods"}
+            "shock_decomp.fast_realtime", "shock_decomp.forecast_params", "shock_decomp.save_realtime",
+            "write_regimes.periods"}
 _DATE_OPTION = re.compile(r"\s*dates\(\s*'[^']*'\s*\)\s*")
 
 
@@ -2156,7 +2157,7 @@ class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin
 def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
            heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None,
-           octave_exact=None, quiet=False) -> Results:
+           octave_exact=None, quiet=False, palette=None, palette_pins=None) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     Dynare's results tables (steady state, model summary, decision rules, moments, estimation results ...) are printed as
@@ -2198,6 +2199,10 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     elementary functions; needs the reference libraries, see ``pydyn.reflapack``), ``False`` on the default numpy/OpenBLAS
     path. It applies to the run made here (``run=True``); otherwise use ``pydyn.reflapack.set_exact``. README, "Two arithmetic modes".
 
+    ``palette`` (pydyn extension): the colour list of every figure that colours shocks, groups or variables (a name, a
+    sequence of colours or an n x 3 matrix; ``options_.palette``), ``palette_pins``: ``{shock name: colour}``
+    (``docs/PALETTES.md``).
+
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
     from .preprocessor import run_preprocessor
@@ -2226,12 +2231,23 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     res.quiet = bool(quiet)
+    if palette is not None:
+        from .palettes import _as_list
+        res.set_options("palette", palette if isinstance(palette, str) else np.array(_as_list(palette), float))
+    if palette_pins:
+        from .palettes import to_rgb
+        for key, colour in palette_pins.items():
+            res.set_options(f"palette_pins.{key}", np.array(to_rgb(colour), float))
+    res._palette_sync()
     if not run:
         return res
     shown = contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext()
     with run_scope(model), shown:
-        if octave_exact is None:
-            return res.run()
-        from . import reflapack
-        with reflapack.octave_exact(octave_exact):
-            return res.run()
+        try:
+            if octave_exact is None:
+                return res.run()
+            from . import reflapack
+            with reflapack.octave_exact(octave_exact):
+                return res.run()
+        finally:
+            res._palette_sync()

@@ -44,7 +44,7 @@ def test_tables_are_disjoint_and_cover_the_grammar():
     import options_audit
     gt = options_audit.statements(SRC)
     for st, s in P.SPECS.items():
-        assert s["honoured"] | s["harmless"] | s["refused"] == set(gt[st]), st
+        assert (s["honoured"] | s["harmless"] | s["refused"]) - P.PYDYN_OWN.get(st, frozenset()) == set(gt[st]), st
 
 
 @pytest.fixture

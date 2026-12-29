@@ -131,12 +131,42 @@ def plot_contributions(ws, equationname, ds1, ds0):
     return contribution[:, :len(vnames) + 1], vnames
 
 
+#: the bars of each variable in the colour chosen for it
+_RECOLOUR = """
+for i_=1:numel(B)
+    set(H(i_), 'facecolor', colours_(i_,:));
+    set(B(i_), 'facecolor', colours_(i_,:));
+end
+"""
+
+
 def _figure(ws, lhs, vnames, contribution, nobs):
     from ..matlab import Cell
     body, funcs = parse(_FIGURE)
     scope = Scope({"lhs": lhs, "vnames": Cell(list(vnames), (1, len(vnames))), "contribution": contribution.copy(),
                    "nobs_": np.float64(nobs)}, funcs)
     ws.I.run_parsed(body, scope, 0)
+    _colour(ws, list(vnames), scope)
+
+
+def _colour(ws, vnames, scope):
+    """Dynare's figure takes the seven colours of the axes and starts again.  With more variables the colours go on
+    (pydyn.palettes); a list chosen for the run applies, and one that is too short is hatched."""
+    from .. import palettes
+    from ..mlgfx import COLOR_ORDER, _gs, _record_of
+    scheme = ws._palette_scheme() if hasattr(ws, "_palette_scheme") else palettes.scheme(ws.model)
+    if not vnames or (not scheme.changed and len(vnames) <= len(COLOR_ORDER)):
+        return
+    got = scheme.assign(vnames, hatch_from=0,
+                        base=lambda n: palettes.series_colours(n, [palettes.to_rgb(c) for c in COLOR_ORDER]))
+    scope.vars["colours_"] = np.array([got[v][0] for v in vnames], float)
+    body, _ = parse(_RECOLOUR)
+    ws.I.run_parsed(body, scope, 0)
+    g = _gs(ws.I)
+    for name in ("H", "B"):
+        for handle, v in zip(np.asarray(scope.vars[name], float).ravel(), vnames):
+            if got[v][1]:
+                _record_of(g, handle)["hatch"] = got[v][1]
 
 
 # ----------------------------------------------------------------------------- MATLAB lines

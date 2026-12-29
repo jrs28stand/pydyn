@@ -20,11 +20,11 @@ from pathlib import Path
 import numpy as np
 
 from .. import reflapack as _rl
+from ..dynare_bugs import dynare_bug
 from ..matlab import _F, Cell, MatlabError, Struct, StructArray, Unsupported, farr, ret
 from ..results_gsa import _Store as _FileStore
 from . import figures, numerics, programs, setup
 from . import sbvar as _s
-from .bugs import as_dynare
 
 _ALL = object()
 #: ``initialize_ms_sbvar_options.m``: the fields every ms_* command starts from (``drop`` follows from ``mh_replic``)
@@ -42,7 +42,7 @@ DEFAULTS = {
     "real_time_smoothed_probabilities": False, "horizon": 12, "percentiles": [.16, .5, .84], "parameter_uncertainty": False,
     "shock_draws": 10000, "shocks_per_parameter": 10, "median": 0, "regime": 0, "regimes": False, "forecast_data_obs": 0, "error_bands": True,
 }
-#: the seed passed for Dynare's seed 0 when seed_zero is corrected: std::mt19937's own default
+#: the seed passed for Dynare's seed 0 (ms-seed-zero): std::mt19937's own default
 SEED_FOR_ZERO = 5489
 
 
@@ -69,8 +69,9 @@ class Toolbox:
         self.base = self.store.base                              # the .mod file's folder, Dynare's current folder
 
     # ------------------------------------------------------------------ options_.ms
-    def bug(self, key):
-        return as_dynare(key, self.s.model)
+    @property
+    def rep(self):
+        return bool(getattr(self.s.model, "_replicate_dynare_bugs", False))
 
     def ms(self, name, default=None):
         return self.s.opt("ms." + name, default)
@@ -158,8 +159,12 @@ class Toolbox:
         from scipy.io import loadmat
         d = loadmat(str(folder / mat))
         fields = {k: ret(np.array(d[k], float)) for k in ("A0", "Aplus", "Zeta", "Q")}
-        if self.bug("oo_ms_replaced"):
-            self.s.set_oo("ms", R.rstruct("oo_.ms", **fields))
+        ms = self.s.oo_["ms"] if "ms" in self.s.oo_ else {}
+        replicate = self.rep
+        if "mueller_log_mdd" in ms or "bridged_log_mdd" in ms:       # Dynare would lose a stored log density
+            replicate = dynare_bug("ms-oo-replaced", self.rep, self.s.model)
+        if replicate:
+            self.s.set_oo("ms", R.rstruct("oo_.ms", **fields))       # also drops maxparams
         else:
             for k, v in {"maxparams": R.col(params), **fields}.items():
                 self.s.set_oo("ms." + k, v)
@@ -192,12 +197,8 @@ class Toolbox:
             v = int(float(v))
         except (TypeError, ValueError):
             raise MatlabError("options_.DynareRandomStreams.seed must be a number") from None
-        if v == 0 and not self.bug("seed_zero"):
+        if v == 0 and not dynare_bug("ms-seed-zero", self.rep, self.s.model):
             return SEED_FOR_ZERO
-        if v == 0:
-            from ..options import warn_once
-            warn_once(self.s.model, "MS-SBVAR: without set_dynare_seed the seed is 0, and Dynare's C programs then take a random one: "
-                                    "each run gives other results.  set_dynare_seed(5); makes them reproducible", stacklevel=2)
         return v
 
     def command(self, kind, ft, fto, args, sources, folder=None, keep=()):
@@ -259,19 +260,14 @@ class Toolbox:
     def labels(self):
         """The names Dynare writes on the figures for the variables 1, 2, ..."""
         names, obs = list(self.s.model.endo_names), self.names()
-        if not self.bug("labels_in_var_order") or len(names) != len(obs):
-            return obs
-        if names != obs:
-            from ..options import warn_once
-            warn_once(self.s.model, "MS-SBVAR: the figures (and the lines printed for them) give the series, which are in the order of varobs ("
-                      + " ".join(obs) + "), the names in the order of the var statement (" + " ".join(names) + "), as Dynare 7.2 does: the "
-                      "names are wrong. Declare both in the same order", stacklevel=2)
-        return names
+        if len(names) == len(obs) and names != obs and dynare_bug("ms-labels-variable-order", self.rep, self.s.model):
+            return names
+        return obs
 
     def chains(self):
         """``options_.ms.ms_chain``: a list of :class:`pydyn.ms_sbvar.setup.Chain`, with the transition restrictions of each."""
         ms = self.s.options_.get("ms")
-        out, limits = [], []
+        out, limits, free = [], [], []
         for i, c in enumerate(_elements(ms.get("ms_chain")), 1):
             regimes = _elements(c.get("regime"))
             if not regimes:
@@ -286,18 +282,40 @@ class Toolbox:
             r = c.get("restrictions")
             rows = [] if r is None else [np.ravel(farr(x)).tolist() for x in (r.items if isinstance(r, Cell) else [r])]
             limits.append([x for x in rows if len(x) == 3])
+            free.append(isinstance(r, Cell) and not r.items)
             out.append(setup.Chain(durations, *which))
         if not out:
             raise MatlabError("options_.ms.ms_chain is missing: declare a Markov chain with markov_switching")
-        if not self.bug("transition_restrictions"):
-            for c, rows in zip(out, limits):
-                c.restrict(rows)
-        elif any(limits) or any(len(c.durations) > 2 for c in out):
-            from ..options import warn_once
-            warn_once(self.s.model, "markov_switching: Dynare 7.2 ignores the option restrictions, and with three regimes or more it allows only "
-                                    "moves to a neighbouring regime (from 1 to 2, not from 1 to 3), with equal probabilities up and down; so does pydyn",
-                      stacklevel=2)
+        self.transitions(out, limits, free)
         return out
+
+    def transitions(self, chains, limits, free):
+        """The transitions each chain allows.  Without restrictions: Dynare's matrix (only to a neighbouring regime, up and down
+        equally likely; Sims, Waggoner and Zha, 2006, equation 2), in both modes.  ``limits``: the rows of
+        ``markov_switching(restrictions=)`` of each chain; ``free``: the chains whose restrictions are an empty cell."""
+        if any(limits) or any(free):
+            theirs = setup.markov_file(chains, 1, 1)
+            corrected = [setup.Chain(c.durations, c.coefficients, c.variances) for c in chains]
+            refused = None
+            try:
+                for c, rows, unrestricted in zip(corrected, limits, free):
+                    if rows or unrestricted:
+                        c.restrict(rows)
+                changes = setup.markov_file(corrected, 1, 1) != theirs
+            except MatlabError as exc:                               # probabilities the C programs cannot fix
+                refused, changes = exc, True
+            if changes and not dynare_bug("ms-transition-restrictions", self.rep, self.s.model):
+                if refused:
+                    raise refused
+                for c, new in zip(chains, corrected):
+                    c.targets = new.targets
+        if any(len(c.durations) > 2 and not (rows or unrestricted) for c, rows, unrestricted in zip(chains, limits, free)):
+            from ..options import warn_once
+            warn_once(self.s.model, "markov_switching without restrictions, three regimes or more: a regime can only be followed by itself or "
+                      "a neighbouring regime (1 by 2, not by 3), up and down with equal probabilities. This is deliberate (Sims, Waggoner and "
+                      "Zha, FRB Atlanta WP 2006-22, equation 2), though Dynare's manual does not say it. For a free transition matrix put the "
+                      "line  options_.ms.ms_chain(1).restrictions = {};  after markov_switching (ignored with replicate_dynare_bugs=True)",
+                      stacklevel=2)
 
     def regimes(self):
         """``n_regimes``: the number of combinations of the regimes of all chains."""
@@ -336,23 +354,31 @@ class Toolbox:
     def ordered(self, Q, R, nvar):
         """``Qi`` and ``Ri`` with their columns in the order of the data (Dynare leaves them in the order of the var statement)."""
         var, obs = list(self.s.model.endo_names), self.names()
-        if self.bug("restrictions_in_var_order") or var == obs or sorted(var) != sorted(obs):
-            if var != obs:
-                from ..options import warn_once
-                warn_once(self.s.model, "svar_identification: the restrictions number the variables in the order of the var statement ("
-                          + " ".join(var) + ") and the data are in the order of varobs (" + " ".join(obs) + "). Dynare 7.2 does not match "
-                          "them, nor does pydyn: declare both in the same order", stacklevel=2)
+        if var == obs:
+            return Q, R
+        if sorted(var) != sorted(obs):
+            from ..options import warn_once
+            warn_once(self.s.model, "svar_identification: the restrictions number the variables in the order of the var statement ("
+                      + " ".join(var) + ") and the data are those of varobs (" + " ".join(obs) + "), another set: they are not matched",
+                      stacklevel=2)
             return Q, R
         at = [var.index(v) for v in obs]
+
+        def padded(M):
+            P = np.zeros((M.shape[0], -(-M.shape[1] // nvar) * nvar))
+            P[:, :M.shape[1]] = M
+            return P
 
         def columns(M):
             if not M.size:
                 return M
-            blocks = -(-M.shape[1] // nvar)
-            P = np.zeros((M.shape[0], blocks * nvar))
-            P[:, :M.shape[1]] = M
-            return P[:, [b * nvar + j for b in range(blocks) for j in at]]
-        return [columns(M) for M in Q], [columns(M) for M in R]
+            P = padded(M)
+            return P[:, [b * nvar + j for b in range(P.shape[1] // nvar) for j in at]]
+        Q2, R2 = [columns(M) for M in Q], [columns(M) for M in R]
+        same = all(not M.size or np.array_equal(padded(M), N) for M, N in zip([*Q, *R], [*Q2, *R2]))
+        if not same and dynare_bug("ms-restrictions-variable-order", self.rep, self.s.model):
+            return Q, R
+        return Q2, R2
 
     def data(self):
         """``(observations of the sample, freq, first (year, subperiod), last (year, subperiod), all observations)``."""
@@ -468,17 +494,21 @@ class Toolbox:
              ("h", self.number("proposal_upper_bound"))]
         if self.flag("use_mean_center"):
             o.append(("use_mean", None))
-            if not self.bug("mean_center_ignored"):
+            if not dynare_bug("ms-mean-center-ignored", self.rep, self.s.model):
                 o.append(("mean", None))
         written = st
-        if not self.bug("mdd_output_tag"):
+        if fto != st and not dynare_bug("ms-mdd-output-tag", self.rep, self.s.model):
             o.append(("outtag", fto))
             written = fto
         if written != fto:
             self.delete(f"mdd_t{kind}_{written}.out", f"proposal_t{kind}_{written}.out")
         self.command("mdd", st, fto, o, self.inputs(st, draws={st: st}), keep=(f"mdd_t{kind}_{written}.out",))
         if (self.base / mdd).is_file():
-            muller, bridge = log_densities((self.base / mdd).read_text(), self.bug("mdd_negative"))
+            text = (self.base / mdd).read_text()
+            muller, bridge = log_densities(text)
+            if (not np.array_equal([muller, bridge], log_densities(text, True), equal_nan=True)
+                    and dynare_bug("ms-mdd-negative", self.rep, self.s.model)):
+                muller, bridge = log_densities(text, True)
             self.s.set_oo("ms.mueller_log_mdd", _F(muller))
             self.s.set_oo("ms.bridged_log_mdd", _F(bridge))
 
@@ -527,7 +557,7 @@ class Toolbox:
         draws = None
         if self.flag("parameter_uncertainty"):
             st = self.simulation_file(ft)
-            source = ft if self.bug("simulation_tag_ignored") else st
+            source = ft if st != ft and dynare_bug("ms-simulation-tag-ignored", self.rep, self.s.model) else st
             if not (self.base / f"simulation_{source}.out").is_file():
                 raise MatlabError(f"Unable to open posterior draws file: simulation_{source}.out (Dynare 7.2 checks that the file of "
                                   f"simulation_file_tag is there and then reads the one of file_tag)")
@@ -574,7 +604,7 @@ class Toolbox:
             i = r[7:] if r.startswith("regime_") else None
             self.save(where, f"irf_regime_{i}.mat" if i else "irf.mat", "irf_data", data)
             title = f"Impulse Response{'s' if self.flag('regimes') else ''}, Regime {int(i) + 1}" if i else f"Impulse Response {r.capitalize()}"
-            if varlist and self.bug("irf_varlist"):
+            if varlist and dynare_bug("ms-irf-variable-list", self.rep, self.s.model):
                 raise MatlabError("'var_list' undefined (plot_ms_irf.m: Dynare 7.2 stops when ms_irf has a list of variables; the results are in "
                                   f"{where})")
             figures.irf(self, data, title, fto, varlist)
@@ -584,7 +614,10 @@ class Toolbox:
         fto, where, size, runs = self.after("MS-SBVAR Forecasts", "Forecast", "forecast", [("nodate", None), ("data", d)], True)
         n = len(self.names())
         for file, r in runs:
-            data = self.table(file, size, n, None if self.bug("forecast_data_rows") else self.integer("horizon") + d)
+            rows = self.integer("horizon") + d                     # the program writes the data rows as well
+            if d and size > 1 and dynare_bug("ms-forecast-data-rows", self.rep, self.s.model):
+                rows = None
+            data = self.table(file, size, n, rows)
             i = r[7:] if r.startswith("regime_") else None
             self.save(where, f"forecast_regime_{i}.mat" if i else "forecast.mat", "forecast_data", data)
             title = f"Forecast, Regime{'s' if self.flag('regimes') else ''} {int(i) + 1}" if i else "Forecast"
@@ -604,7 +637,8 @@ class Toolbox:
     # ------------------------------------------------------------------ svar_global_identification_check.m
     def global_identification(self):
         name = self.ms("restriction_fname")
-        if not self.bug("check_with_cholesky") and (self.flag("upper_cholesky") or self.flag("lower_cholesky")):
+        if ((self.flag("upper_cholesky") or self.flag("lower_cholesky")) and name not in ("upper_cholesky", "lower_cholesky")
+                and not dynare_bug("ms-check-with-cholesky", self.rep, self.s.model)):
             name = "upper_cholesky"
         if name in ("upper_cholesky", "lower_cholesky"):
             self.say("\nSBVAR: Cholesky identification is always identified\n")
@@ -677,12 +711,9 @@ class Toolbox:
         actual, _ = _s.growth_tables(past, freq, logs)
         self.show("yafyrghate", out["yafyrghate"])
         want = self.flag("indxgforhat")
-        if not self.bug("forecast_figure_switch") and self.ms("indxgforehat") is not None:
-            want = self.flag("indxgforehat")
-        elif self.ms("indxgforehat") is not None and not self.flag("indxgforehat"):
-            from ..options import warn_once
-            warn_once(self.s.model, "sbvar(indxgforehat = 0): Dynare 7.2 stores the option under a name its m-files do not read and draws the "
-                                    "figure all the same; so does pydyn", stacklevel=2)
+        if self.ms("indxgforehat") is not None and self.flag("indxgforehat") != want:
+            if not (self.s.fig_on() and dynare_bug("ms-forecast-figure-switch", self.rep, self.s.model)):
+                want = self.flag("indxgforehat")
         figures.sbvar_forecast(self, out["yafyrghate"], actual, names, freq, f"{last[0]}:{last[1]} Forecast", want)
         out["rootsinv"] = _s.inverse_roots(B, n, nlags)
         say("Moduli of the roots: " + " ".join("%.5g" % v for v in np.abs(out["rootsinv"])))

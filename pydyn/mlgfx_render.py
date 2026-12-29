@@ -326,7 +326,7 @@ def _draw_polys(ax, kr, col, Polygon):
     for xs, ys in kr["polys"]:
         poly = Polygon(np.column_stack([xs, ys]), closed=True, facecolor="none" if fc == "none" else col(fc),
                        edgecolor="none" if ec == "none" else col(ec if ec not in (None, "auto", "flat") else (0.0, 0.0, 0.0)), linewidth=lw,
-                       alpha=None if alpha is None else float(np.asarray(alpha).ravel()[0]))
+                       alpha=None if alpha is None else float(np.asarray(alpha).ravel()[0]), hatch=kr.get("hatch"))
         poly.set_visible(str(_val(kr, "visible", "on")) == "on")
         ax.add_patch(poly)
         if first is None:

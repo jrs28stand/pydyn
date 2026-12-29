@@ -6,10 +6,13 @@ getNameForLegend, isZero}.m (Dynare 7.2, Copyright (C) 2013-2025 Dynare Team, GP
 """
 from __future__ import annotations
 
+import posixpath
+
 import numpy as np
 
 from ..dseries import DSeries, hcat
-from .common import (Options, as_dynare, cellstr, check, empty, fail, fmt, islogical, isint, isnumber, max_range, num2str,
+from ..dynare_bugs import dynare_bug
+from .common import (Options, cellstr, check, empty, fail, fmt, islogical, isint, isnumber, max_range, num2str,
                      on_dates, same_dates, scalar_int, series_dates, to_dates, vector)
 
 _FONTS = ["tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge"]
@@ -39,9 +42,11 @@ def write_csv(ds, base, ctx):
 def csv_base(ctx, dirname, chosen, default):
     """The file written by ``writeCSV``: Dynare saves ``strrep(<name option>, '.tex', '')`` in the current folder, which is
     ``dynare_series`` when no name was given; the manual says <dirname>/<name>.csv."""
-    if as_dynare("report_writecsv_file_name"):
-        return chosen.replace(".tex", "") or "dynare_series"
-    return f"{ctx.directory}/{dirname}/{(chosen or default).replace('.tex', '')}"
+    dynare = chosen.replace(".tex", "") or "dynare_series"
+    fixed = f"{ctx.directory}/{dirname}/{(chosen or default).replace('.tex', '')}"
+    if posixpath.normpath(dynare) == posixpath.normpath(fixed):
+        return fixed
+    return dynare if dynare_bug("report-writecsv-file-name", ctx.replicate) else fixed
 
 
 class Series(Options):
@@ -55,8 +60,12 @@ class Series(Options):
     UNKNOWN = "@report_series.report_series: %s is not a recognized option."
     PAIRS = "@report_series.report_series: options must be supplied in name/value pairs."
 
+    #: ((r, g, b), hatched) from pydyn.palettes, set by Report.write when a list or a pin applies to the series
+    chosen = None
+
     def __init__(self, *pairs, **kw):
         self._set_options(pairs, kw)
+        self.given = {str(k).lower() for k in (*pairs[::2], *kw)}
         if not empty(self.graphLegendName):
             check(isinstance(self.data, DSeries), "@report_series.report_series: graphLegendName needs data")
             check(self.data.vobs == 1, "dseries::tex_rename: with one argument, the dseries contain only one variable.")
@@ -85,15 +94,27 @@ class Series(Options):
 
     def _line_options(self, out, num):
         mac, win = _platform()
+        line, bar, fill, style = self.graphLineColor, self.graphBarColor, self.graphBarFillColor, self.graphLineStyle
+        if self.chosen is not None:                # colours the series did not set itself
+            (r, g, b), repeated = self.chosen
+            colour = f"{{rgb,255:red,{round(255 * r)};green,{round(255 * g)};blue,{round(255 * b)}}}"
+            if "graphlinecolor" not in self.given:
+                line = colour
+                if repeated and "graphlinestyle" not in self.given:          # too short a list: dashed on the repeats
+                    style = "dashed" if repeated == 1 else "dotted"
+            if "graphbarcolor" not in self.given:
+                bar = colour
+            if "graphbarfillcolor" not in self.given:
+                fill = colour + (",fill opacity=0.5" if repeated else "")
         if self.graphBar:
-            out.append(f"[ybar,ybar legend,color={self.graphBarColor},fill={self.graphBarFillColor},line width="
+            out.append(f"[ybar,ybar legend,color={bar},fill={fill},line width="
                        f"{fmt('%f', self.graphBarWidth)}pt")
         else:
-            out.append(f"[color={self.graphLineColor},{self.graphLineStyle},line width={fmt('%f', self.graphLineWidth)}pt,"
+            out.append(f"[color={line},{style},line width={fmt('%f', self.graphLineWidth)}pt,"
                        "line join=round")
             if not empty(self.graphMarker):
-                edge = self.graphMarkerEdgeColor or self.graphLineColor
-                face = self.graphMarkerFaceColor or self.graphLineColor
+                edge = self.graphMarkerEdgeColor or line
+                face = self.graphMarkerFaceColor or line
                 out.append(f",mark={self.graphMarker},mark size={fmt('%f', self.graphMarkerSize)},every mark/.append style="
                            f"{{draw={edge},fill={face}}}")
         if not empty(self.graphMiscTikzAddPlotOptions):
@@ -377,7 +398,7 @@ class Graph(Options):
             out.append(f",anchor={self.xTickLabelAnchor}")
         out.append(f"}},\nwidth={fmt('%f', self.width)}in,\nheight={fmt('%f', self.height)}in,\n"
                    "scale only axis,\nunbounded coords=jump,\n")
-        if self.no_options and as_dynare("report_graph_without_options"):
+        if self.no_options and dynare_bug("report-graph-without-options", ctx.replicate):
             fail("'{' undefined for arguments of type 'char' (Dynare 7.2 cannot write a graph that was added without any "
                  "option; give one, e.g. addGraph('showGrid', true))")
         out.append("axis lines=box,\n" if self.axisShape.lower() == "box" else "axis x line=bottom,\naxis y line=left,\n")
@@ -439,7 +460,7 @@ class Graph(Options):
             out.append(f"%zeroline\n\\addplot[{self.zeroLineColor},line width=.5,forget plot] coordinates "
                        f"{{(1,0)({dd.ndat},0)}};\n")
         if not mac and not win:
-            self._fan(out, dd)
+            self._fan(out, dd, ctx.replicate)
         csv = []
         for i, s in enumerate(self.series, 1):
             s.write_graph(out, dd, i)
@@ -458,7 +479,7 @@ class Graph(Options):
             write_csv(hcat(csv), csv_base(ctx, self.graphDirName, self.graphName, default), ctx)
         out.append("\\end{axis}\n\\end{tikzpicture}%")
 
-    def _fan(self, out, dd):
+    def _fan(self, out, dd, replicate):
         """The fan chart areas (the branch of writeGraphFile.m for Linux, where pgfplots' fillbetween is not used)."""
         if all(empty(s.graphFanShadeColor) for s in self.series):
             return
@@ -468,7 +489,8 @@ class Graph(Options):
             check(s.has_data and s.data.vobs == 1, "@report_graph.writeGraphFile: a fan chart needs data in every series")
             # tmp = o.series{i}.data; tmp = tmp.set_names(int2str(i)): dseries are handles and set_names renames in place,
             # so the series keeps the name in the graph file's comment and in the caller's variable
-            d = s.data if as_dynare("report_fan_chart_renames_series") else s.data.copy()
+            renamed = s.data.names != [str(i)]
+            d = s.data if renamed and dynare_bug("report-fan-chart-renames-series", replicate) else s.data.copy()
             d.names = [str(i)]
             parts.append(d)
         data = hcat(parts)
