@@ -38,6 +38,9 @@ def _R():
 AS_DYNARE = {
     "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
     "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
+    # prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the
+    # initial state gives the deviations of the states as their levels (the draws add the steady state, the mean does not)
+    "mean_retry_without_steady_state",
 }
 
 
@@ -2540,9 +2543,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             def draw():
                 return root @ np.asarray(self.rng.randn(keep.size), float).ravel() + mean
 
-            def from_state(x):
+            def from_state(x, values_without_steady_state=False):
                 dev = -ys.copy()           # M_local.endo_initial_state.values is zero but for the states
-                dev[state] = x
+                dev[state] = x - ys[state] if values_without_steady_state else x
                 return run(_occbin_initial_state=dev, lik_init=2, Harvey_scale_factor=0.0)
 
             x = draw() if keep.size else mean
@@ -2552,14 +2555,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 r2 = from_state(x)
                 flag = r2.occbin.error_flag
                 if flag:
-                    if keep.size and niter == 1:
-                        r2 = from_state(mean)
+                    if keep.size and niter == 1:      # "first check if smoother mean works": if it does, draw again (the else below)
+                        r2 = from_state(mean, _as_dynare("mean_retry_without_steady_state", self.model))
                         flag = r2.occbin.error_flag
                     if flag and niter in (1, 10):
                         r2 = run()
                         flag = r2.occbin.error_flag
-                    elif flag:
-                        x = draw()
+                    else:                             # also when the retry from the mean has just worked
+                        x = draw() if keep.size else mean
                         flag = 1
                 failed = bool(flag)
             res = r2
