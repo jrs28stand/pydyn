@@ -104,8 +104,20 @@ The 32 runs of `RBC_MoM_optimizer` (eleven optimisers) end at the same bits.
 
 The default mode uses numpy and compiled code. On the same files it ends at the same optimum to about 1e-7, except where the optimiser stops early on a flat
 objective: there the last digits decide where it stops (`cet_mle`: distance 630.14 against Dynare's 630.54; `RBC_MoM_SMM_ME`: 0.0012 against 0.0025).
-Numerical standard errors are only as good as their step: the AFVRR files set `se_tolx = 1e-10`, and with it the standard errors move by 10 to 30
-per cent between any two computations. Prefer the default step (1e-5) or `analytic_standard_errors`.
+Numerical standard errors are only as good as their step: the AFVRR files set `se_tolx = 1e-10`, and with it the derivatives are mostly rounding error. The
+standard error of `RRA` in `AFVRR_MFB` is then 231 in Octave and between 27 and 411 in the default mode, depending on the processor; the true value is
+447.1, which both give with the default step 1e-5. Leave `se_tolx` at its default.
+
+`options_.mom_standard_errors_method` (pydyn's own, before the statement; GMM and SMM in the default mode, off by default):
+
+- `'check'` keeps Dynare's numbers and warns when `se_tolx` is so small that rounding error moves a standard error by more than 5 per cent (8 more evaluations
+  of the moments). It does not see a step that is too large.
+- `'adaptive'` computes them with steps relative to each parameter, chosen from the numbers (8 evaluations per parameter), and without forming `D'WD`.
+  `se_tolx` and `analytic_standard_errors` are then not used. It warns when the result still moves with the error of the derivatives.
+
+`analytic_standard_errors` and `analytic_jacobian` treat every parameter that is not estimated as fixed. When the `steady_state_model` block or
+steady-state file sets one of them from the estimated ones (a weight of leisure from a target for hours, say) the derivatives are wrong, without a message, in Dynare 7.2
+and in pydyn: use numerical standard errors there.
 
 The derivatives of the decision rules (`pydyn.perturbation_params_derivs.solution_derivatives`, orders 1 to 3) agree with Dynare's symbolic truth for the
 Brock-Mirman model (`BrockMirman_PertParamsDerivs.mod`) to 1e-14 relative.
