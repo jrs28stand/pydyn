@@ -116,6 +116,8 @@ def lib():
     L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 6 + [_i] + [_vp] * 7 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_skewed_filter_ss.restype = _i
     L.pydyn_skewed_filter_ss.argtypes = [_i] * 5 + [_vp] * 7 + [_i] + [_vp] * 7 + [_d, _i, _d, _vp, _vp]
+    L.pydyn_csn_gradient_ss.restype = _i
+    L.pydyn_csn_gradient_ss.argtypes = [_i] * 3 + [_vp] * 8
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -1912,6 +1914,22 @@ def csn_gradient(D1, nu, fast):
     q = len(nu)
     D, v, der = np.asfortranarray(D1, dtype=float), np.ascontiguousarray(nu, dtype=float), np.empty(q)
     return None if L.pydyn_csn_gradient(q, _addr(D), _addr(v), int(fast), _addr(der)) else der
+
+
+def csn_gradient_groups(L, Mp, q, E, zz, C, live):
+    """``skew_normal.gradient_ratio`` where the variables come in groups, one per period, whose covariances go through the states (``_ckernels/csn_ss.c``,
+    pydyn.skewed_kalman._smoother_moments).  First axis: the period; ``live``: which variables take part.  None when the dense code has to run."""
+    lib_ = _lib if _tried else lib()
+    if lib_ is None:
+        return None
+    T, ns, ne = L.shape[0], L.shape[1], zz.shape[1]
+    # each period's matrix column-major
+    F = [np.ascontiguousarray(x.transpose(0, 2, 1)) for x in (L, Mp, q, E)]
+    zz, C, live = np.ascontiguousarray(zz), np.ascontiguousarray(C), np.ascontiguousarray(live, dtype=np.uint8)
+    if not (np.isfinite(C).all() and np.isfinite(zz).all()):
+        return None
+    out = np.empty(ne * T)
+    return None if lib_.pydyn_csn_gradient_ss(T, ns, ne, *map(_addr, F), _addr(zz), _addr(C), _addr(live), _addr(out)) else out
 
 
 _gesvd = [None, {}, 0]            # the routine, {order: work space}, the largest number of skewness dimensions met

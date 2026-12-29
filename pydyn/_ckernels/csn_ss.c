@@ -77,69 +77,162 @@ static double dot(I n, const double *a, const double *b)
  * and zz (ne) the covariance matrix and the mean of w - nu, all given the data so far; live (ne). */
 typedef struct { double *L, *Mp, *q, *E, *zz; char *live; int nlive; } group;
 
-/* The approximation of Mendell and Elston over the live variables of the periods first .. last, oldest first.  work: 4 ns^2 + 3 ns + 2 ns ne + ne^2 + ne.
- * Returns 1 where a conditional variance is negative. */
-CLONES static int pass(const group *g, int first, int last, I ns, I ne, double *work, double *out)
+/* What the variables passed so far have taught about the state: S and b (zero while any is 0), the sum of the logarithms, and work space. */
+typedef struct { double *S, *LS, *Sn, *b, *bn, *Sq, *u, *G, *z, sum; int any; } passed;
+#define PASS_WORK(ns, ne) (4 * (ns) * (ns) + 3 * (ns) + 2 * (ns) * (ne) + (ne) * (ne) + (ne))
+
+static void start_pass(passed *v, double *work, I ns, I ne)
+{
+    v->S = work; v->LS = v->S + ns * ns; v->Sn = v->LS + ns * ns; v->b = v->Sn + ns * ns; v->bn = v->b + ns; v->Sq = v->bn + ns; v->u = v->Sq + ns * ne;
+    v->G = v->u + ns * ne; v->z = v->G + ne * ne; v->sum = 0.0; v->any = 0;
+}
+
+/* The approximation of Mendell and Elston over the live variables of one period.  Returns 1 where a conditional variance is negative. */
+CLONES static int step(const group *p, I ns, I ne, passed *v)
 {
     const double root2 = sqrt(2.0), root2pi = sqrt(2.0 * PI);
-    double *S = work, *LS = S + ns * ns, *Sn = LS + ns * ns, *b = Sn + ns * ns, *bn = b + ns, *Sq = bn + ns, *u = Sq + ns * ne, *G = u + ns * ne,
-           *z = G + ne * ne, sum = 0.0;
-    int any = 0;                                                   /* S and b are zero until a variable has been passed */
-    for (int s = first; s <= last; s++) {
-        const group *p = g + s;
-        if (!any && !p->nlive) continue;
-        if (any) { mul(ns, ns, ns, p->L, S, LS); mul(ns, ns, 1, p->L, b, bn); mult_sym(ns, ns, LS, p->L, Sn); }
-        else { memset(Sn, 0, sizeof(double) * (size_t)(ns * ns)); memset(bn, 0, sizeof(double) * (size_t)ns); }
-        if (p->nlive) {
-            for (I k = 0; k < ne; k++) {
-                if (!p->live[k]) continue;
-                const double *qk = p->q + k * ns, e = p->E[k + k * ne];
-                if (!(e >= 0)) return 1;
-                const double top = 6.0 * sqrt(e);
-                double x = p->zz[k];
-                if (x > top) x = top;
-                if (x < -top) x = -top;
-                memcpy(u + k * ns, p->Mp + k * ns, sizeof(double) * (size_t)ns);
-                if (any) {
-                    double *restrict sq = Sq + k * ns, *restrict uk = u + k * ns;
-                    for (I i = 0; i < ns; i++) sq[i] = 0.0;
-                    for (I l = 0; l < ns; l++) { const double t = qk[l], *restrict c = S + l * ns; for (I i = 0; i < ns; i++) sq[i] += t * c[i]; }
-                    for (I l = 0; l < ns; l++) { const double t = qk[l], *restrict c = LS + l * ns; for (I i = 0; i < ns; i++) uk[i] += t * c[i]; }
-                    x -= dot(ns, b, qk);
-                    for (I j = 0; j <= k; j++) if (p->live[j]) G[k + j * ne] = p->E[k + j * ne] - dot(ns, Sq + j * ns, qk);
-                } else for (I j = 0; j <= k; j++) G[k + j * ne] = p->E[k + j * ne];
-                z[k] = x;
+    double *S = v->S, *LS = v->LS, *Sn = v->Sn, *b = v->b, *bn = v->bn, *Sq = v->Sq, *u = v->u, *G = v->G, *z = v->z;
+    int any = v->any;
+    if (!any && !p->nlive) return 0;
+    if (any) { mul(ns, ns, ns, p->L, S, LS); mul(ns, ns, 1, p->L, b, bn); mult_sym(ns, ns, LS, p->L, Sn); }
+    else { memset(Sn, 0, sizeof(double) * (size_t)(ns * ns)); memset(bn, 0, sizeof(double) * (size_t)ns); }
+    if (p->nlive) {
+        for (I k = 0; k < ne; k++) {
+            if (!p->live[k]) continue;
+            const double *qk = p->q + k * ns, e = p->E[k + k * ne];
+            if (!(e >= 0)) return 1;
+            const double top = 6.0 * sqrt(e);
+            double x = p->zz[k];
+            if (x > top) x = top;
+            if (x < -top) x = -top;
+            memcpy(u + k * ns, p->Mp + k * ns, sizeof(double) * (size_t)ns);
+            if (any) {
+                double *restrict sq = Sq + k * ns, *restrict uk = u + k * ns;
+                for (I i = 0; i < ns; i++) sq[i] = 0.0;
+                for (I l = 0; l < ns; l++) { const double t = qk[l], *restrict c = S + l * ns; for (I i = 0; i < ns; i++) sq[i] += t * c[i]; }
+                for (I l = 0; l < ns; l++) { const double t = qk[l], *restrict c = LS + l * ns; for (I i = 0; i < ns; i++) uk[i] += t * c[i]; }
+                x -= dot(ns, b, qk);
+                for (I j = 0; j <= k; j++) if (p->live[j]) G[k + j * ne] = p->E[k + j * ne] - dot(ns, Sq + j * ns, qk);
+            } else for (I j = 0; j <= k; j++) G[k + j * ne] = p->E[k + j * ne];
+            z[k] = x;
+        }
+        for (I k = 0; k < ne; k++) {
+            if (!p->live[k]) continue;
+            const double d = G[k + k * ne];
+            if (!(d >= 0)) return 1;
+            const double sd = sqrt(d);
+            double x = z[k] / sd;
+            if (x > 38.0) x = 38.0;
+            if (x < -38.0) x = -38.0;
+            const double cdf = erfc(-x / root2) / 2, pdf = exp(-x * x / 2) / root2pi;
+            v->sum += log(cdf);
+            if (pdf < 1e-100) continue;
+            const double a = pdf / cdf, gk = (a + x) * a / d, az = a / sd, *restrict uk = u + k * ns;
+            for (I i = k + 1; i < ne; i++) {
+                if (!p->live[i]) continue;
+                const double c = G[i + k * ne], t = gk * c;
+                z[i] += az * c;
+                for (I j = k + 1; j <= i; j++) if (p->live[j]) G[i + j * ne] -= t * G[j + k * ne];
+                double *restrict ui = u + i * ns;
+                for (I l = 0; l < ns; l++) ui[l] -= t * uk[l];
             }
-            for (I k = 0; k < ne; k++) {
-                if (!p->live[k]) continue;
-                const double d = G[k + k * ne];
-                if (!(d >= 0)) return 1;
-                const double sd = sqrt(d);
-                double x = z[k] / sd;
-                if (x > 38.0) x = 38.0;
-                if (x < -38.0) x = -38.0;
-                const double cdf = erfc(-x / root2) / 2, pdf = exp(-x * x / 2) / root2pi;
-                sum += log(cdf);
-                if (pdf < 1e-100) continue;
-                const double a = pdf / cdf, gk = (a + x) * a / d, az = a / sd, *restrict uk = u + k * ns;
-                for (I i = k + 1; i < ne; i++) {
-                    if (!p->live[i]) continue;
-                    const double c = G[i + k * ne], t = gk * c;
-                    z[i] += az * c;
-                    for (I j = k + 1; j <= i; j++) if (p->live[j]) G[i + j * ne] -= t * G[j + k * ne];
-                    double *restrict ui = u + i * ns;
-                    for (I l = 0; l < ns; l++) ui[l] -= t * uk[l];
+            for (I l = 0; l < ns; l++) bn[l] += az * uk[l];
+            for (I j = 0; j < ns; j++) { const double t = gk * uk[j]; double *restrict c = Sn + j * ns; for (I i = 0; i < ns; i++) c[i] += t * uk[i]; }
+            any = 1;
+        }
+    }
+    v->S = Sn; v->Sn = S; v->b = bn; v->bn = b; v->any = any;
+    return 0;
+}
+
+/* The same over the periods first .. last, oldest first: the logarithm of the distribution function.  work: PASS_WORK. */
+static int pass(const group *g, int first, int last, I ns, I ne, double *work, double *out)
+{
+    passed v;
+    start_pass(&v, work, ns, ne);
+    for (int s = first; s <= last; s++) if (step(g + s, ns, ne, &v)) return 1;
+    *out = v.sum;
+    return 0;
+}
+
+/* skew_normal.gradient_ratio for the live variables of T periods of ne: psi(j) = density of w(j) at its bound times the distribution function of the others
+ * given that, over the distribution function.  Lt (ns x ns x T), Mpt, qt (ns x ne x T), Et (ne x ne x T), zzt (ne x T): the groups as described above; C (Q x Q, Q = ne*T):
+ * the covariance matrix of all the variables.  Given w(j) the covariances change by -C(:,j)*C(j,:)/C(j,j): up to the period of j that is one more state, which
+ * does not change; from then on it is a change of the covariances with the states.  0; 1: a conditional variance is negative; 2: not a number; 4: no memory. */
+int pydyn_csn_gradient_ss(int T, int ns_, int ne_, const double *Lt, const double *Mpt, const double *qt, const double *Et, const double *zzt, const double *C, const char *live,
+                          double *psi)
+{
+    const I ns = ns_, ne = ne_, n1 = ns + 1, Q = ne * T;
+    int first = 0, last = T - 1, ret = 0;
+    double all;
+    group *g = (group *)malloc(sizeof(group) * (size_t)(T + 1)), h;
+    double *mem = (double *)malloc(sizeof(double) * (size_t)(n1 * n1 * T + 2 * PASS_WORK(n1, ne) + 2 * n1 * ne + ne * ne + ne + 2 * n1 + 8));
+    char lv[256];
+    if (!g || !mem || ne > 256) { free(g); free(mem); return g && mem ? 2 : 4; }
+    double *L1 = mem, *w1 = L1 + n1 * n1 * T, *w2 = w1 + PASS_WORK(n1, ne), *M1 = w2 + PASS_WORK(n1, ne), *q1 = M1 + n1 * ne, *E1 = q1 + n1 * ne, *z1 = E1 + ne * ne,
+           *mj = z1 + ne, *mn = mj + n1;
+    memset(L1, 0, sizeof(double) * (size_t)(n1 * n1 * T));
+    for (int s = 0; s < T; s++) {
+        g[s].L = (double *)Lt + s * ns * ns; g[s].Mp = (double *)Mpt + s * ns * ne; g[s].q = (double *)qt + s * ns * ne; g[s].E = (double *)Et + s * ne * ne;
+        g[s].zz = (double *)zzt + s * ne; g[s].live = (char *)live + s * ne; g[s].nlive = 0;
+        for (I k = 0; k < ne; k++) g[s].nlive += g[s].live[k] != 0;
+        double *l = L1 + s * n1 * n1;
+        for (I j = 0; j < ns; j++) memcpy(l + j * n1, g[s].L + j * ns, sizeof(double) * (size_t)ns);
+        l[n1 * n1 - 1] = 1.0;
+    }
+    memset(psi, 0, sizeof(double) * (size_t)Q);
+    while (first < T && !g[first].nlive) first++;
+    while (last > first && !g[last].nlive) last--;
+    if (first == T) goto end;
+    if (pass(g, first, last, ns, ne, w1, &all)) { ret = 1; goto end; }
+    for (int sj = first; sj <= last && !ret; sj++) for (I kj = 0; kj < ne && !ret; kj++) {
+        if (!g[sj].live[kj]) continue;
+        const I j = sj * ne + kj;
+        const double cjj = C[j + j * Q], zj = g[sj].zz[kj], *cj = C + j * Q;
+        if (!(cjj > 0) || !isfinite(cjj)) { ret = 2; break; }
+        passed v, x;
+        start_pass(&v, w1, n1, ne);
+        start_pass(&x, w2, ns, ne);
+        for (int s = first; s <= last; s++) {
+            const group *p = g + s;
+            const I d = s <= sj ? n1 : ns;
+            h.L = s <= sj ? L1 + s * n1 * n1 : p->L; h.Mp = M1; h.q = p->q; h.E = E1; h.zz = z1; h.live = p->live; h.nlive = p->nlive;
+            if (s > sj) { mul(ns, ns, 1, p->L, mj, mn); memcpy(mj, mn, sizeof(double) * (size_t)ns); }
+            if (p->nlive) {
+                const double *c = cj + s * ne;
+                for (I k = 0; k < ne; k++) {
+                    const double r = c[k] / cjj;
+                    z1[k] = p->zz[k] - r * zj;
+                    for (I i = 0; i < ne; i++) E1[i + k * ne] = p->E[i + k * ne] - c[i] * r;
+                    memcpy(M1 + k * d, p->Mp + k * ns, sizeof(double) * (size_t)ns);
+                    if (s <= sj) {
+                        M1[ns + k * d] = c[k];
+                        memcpy(q1 + k * d, p->q + k * ns, sizeof(double) * (size_t)ns);
+                        q1[ns + k * d] = r;
+                    } else for (I i = 0; i < ns; i++) M1[i + k * d] -= r * mj[i];
                 }
-                for (I l = 0; l < ns; l++) bn[l] += az * uk[l];
-                for (I j = 0; j < ns; j++) { const double t = gk * uk[j]; double *restrict c = Sn + j * ns; for (I i = 0; i < ns; i++) c[i] += t * uk[i]; }
-                any = 1;
+                if (s <= sj) h.q = q1;
+                if (s == sj) { memcpy(lv, p->live, (size_t)ne); lv[kj] = 0; h.live = lv; h.nlive--; }
+            }
+            if (step(&h, d, ne, s <= sj ? &v : &x)) { ret = 1; break; }
+            if (s == sj) {                                         /* from here on the states alone: S = [I, -m/cjj] * S * [I, -m/cjj]' */
+                memcpy(mj, p->Mp + kj * ns, sizeof(double) * (size_t)ns);
+                x.any = v.any; x.sum = v.sum;
+                if (v.any) {
+                    const double *a = v.S + ns * n1, saa = a[ns];
+                    for (I k = 0; k < ns; k++) {
+                        const double rk = mj[k] / cjj;
+                        x.b[k] = v.b[k] - rk * v.b[ns];
+                        for (I i = 0; i < ns; i++) { const double ri = mj[i] / cjj; x.S[i + k * ns] = v.S[i + k * n1] - ri * a[k] - rk * a[i] + ri * rk * saa; }
+                    }
+                }
             }
         }
-        double *t = S; S = Sn; Sn = t;
-        t = b; b = bn; bn = t;
+        if (!ret) psi[j] = exp(x.sum - all - zj * zj / cjj / 2) / sqrt(2.0 * PI * cjj);
     }
-    *out = sum;
-    return 0;
+end:
+    free(g); free(mem);
+    return ret;
 }
 
 /* Y (pp x smpl); a (n), P0 (n x n): the normal state in period 0 or, predicted, its prediction for period 1; B (n x ns) the columns of the
@@ -164,7 +257,7 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
 #define TAKE(name, count) double *name = p; p += (count)
     TAKE(m, n); TAKE(mf, ns); TAKE(Pf, ns * ns); TAKE(BP, n * ns); TAKE(dP, n); TAKE(Pss, ns * ns); TAKE(PZ, ns * pp); TAKE(Om, pp * pp); TAKE(C, pp * pp); TAKE(iO, pp * pp);
     TAKE(e, pp); TAKE(sd, pp); TAKE(ie, pp); TAKE(K, ns * pp); TAKE(Bz, pp * ns); TAKE(Hs, pp * ns); TAKE(Hn, pp * ns); TAKE(h, pp * ne); TAKE(ih, pp * ne);
-    TAKE(work, 4 * ns * ns + 3 * ns + 2 * ns * ne + ne * ne + ne); TAKE(Cn, ne * ne); TAKE(xn, ne); TAKE(wn, 4 * ne + 1); TAKE(tmp, ns); TAKE(Bst, ns * ns); TAKE(f, n);
+    TAKE(work, PASS_WORK(ns, ne)); TAKE(Cn, ne * ne); TAKE(xn, ne); TAKE(wn, 4 * ne + 1); TAKE(tmp, ns); TAKE(Bst, ns * ns); TAKE(f, n);
     TAKE(store, (I)per * smpl);
     double *mm = store + (I)(per - (size_t)(ns * ne)) * smpl;     /* cov(state, w) now: ns x (ne * smpl) */
     for (int t = 0; t < smpl; t++) {

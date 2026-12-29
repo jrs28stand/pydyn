@@ -359,8 +359,6 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
             S = 0.5 * (S + S.T)
         mp.append(m)
         Sp.append(S)
-        if t < 3:                                                         # says so where Dynare inverts singular values that are rounding errors
-            note(S)
         o = np.arange(pp) if seen is None else np.flatnonzero(seen[:, t])
         zo = z[o]
         if o.size:
@@ -403,16 +401,28 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
         C[:i.start, i] = -A[:i.start] @ WN[t].T
         C[i, :i.start] = C[:i.start, i].T
     C = 0.5 * (C + C.T)
+    # the same covariances through the states: transition given the data, cov(state after the period, w), the vectors q_k of _ckernels/csn_ss.c
+    periods, after = range(off, smpl), []
+    trans = np.zeros((smpl - off, len(st), len(st)))
+    for t in periods:
+        zo, _, iO = news[t]
+        G = Sp[t][np.ix_(st, zo)] @ iO
+        trans[t - off] = T[np.ix_(st, st)] - G @ T[np.ix_(zo, st)]
+        after.append(W[:, st].T - G @ W[:, zo].T)
+    groups = (trans, np.array(after), np.array([Ts.T @ WN[t].T for t in periods]), np.array([C[at[t], at[t]] for t in periods]), -nu.reshape(-1, ne)) if ne else None
     psi = {}
 
     def weights(keep):
         key = keep.tobytes()
         v = psi.get(key)
         if v is None:
-            v = psi[key] = np.zeros(q)
-            if keep.any():
+            v = _ckernel.csn_gradient_groups(*groups, C, keep) if len(st) and np.count_nonzero(keep) > 2 * len(st) else None
+            if v is None:
+                v = np.zeros(q)
                 k = np.flatnonzero(keep)
-                v[k] = _sn.gradient_ratio(C[np.ix_(k, k)], nu[k])
+                if len(k):
+                    v[k] = _sn.gradient_ratio(C[np.ix_(k, k)], nu[k])
+            psi[key] = v
         return v
 
     def expect(m, var, cov, scale):
@@ -428,7 +438,7 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
     scale_x = np.max([np.diag(s) for s in ([S0] + Sp if Q is None else Sp[1:])], axis=0)
     scale_e = np.diag(csn.Sigma)
     alphahat, etahat, alphahat0 = np.empty((n, smpl)), np.empty((neta, smpl)), None
-    ES = to_eta @ S_e
+    ES, noted = to_eta @ S_e, False
     B = np.zeros((q, n))                                                  # cov(w, x(t) | data) = -B * var(x(t) | data before t) for the w after period t
     for t in range(smpl - 1, -1, -1):
         upto = ne * max(t - off + 1, 0)
@@ -444,6 +454,7 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
             cu[at[t]] += W @ to_eta.T
         ms = mp[t] + Sp[t] @ r[t]
         SN = Sp[t] @ N[t]
+        noted = noted or note(Sp[t])
         alphahat[:, t] = expect(ms, np.diag(Sp[t]) - np.einsum("ij,ij->i", SN, Sp[t]), cov, scale_x)
         if t or Q is None:
             var = np.einsum("ij,ij->i", ES, to_eta) - np.einsum("ij,ij->i", ES @ N[t], ES)
@@ -498,6 +509,14 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
             if (s[~k] > max(A.shape) * s[0] * _sn.EPS).any():            # those that Dynare inverts
                 dynare_bug("skew-smoother-rounding", replicate)
             return (Vt[k].T / s[k]) @ U[:, k].T
+
+    def note(A):
+        """Says that Dynare's result depends on rounding: a singular value of a rounding error's size that its pinv inverts, or nearly."""
+        s = np.linalg.svd(A, compute_uv=False)
+        near = (s <= 1e-10 * s[0]) & (s > 0.1 * len(s) * s[0] * _sn.EPS)
+        if near.any():
+            dynare_bug("skew-smoother-rounding", replicate)
+        return bool(near.any())
     inverse = pinv if al.rcond(T) < kalman_tol else (lambda A: _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A))
     eta = shock_parameters(al, R, csn, False)
     _, S_e, G_e, nu_e, D_e = eta
@@ -508,7 +527,7 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
     if not replicate and mvnlogcdf == _sn.MENDELL and _rl.regroup():
         alphahat, etahat, alphahat0, m1, S1 = _smoother_moments(Y, np.asarray(a, float), np.asarray(P, float), T, R, z, csn, np.zeros((pp, pp)) + H, eta,
-                                                                GS_e, D22, prune_tol, seen, Q, pinv)
+                                                                GS_e, D22, prune_tol, seen, Q, note)
         if Q is not None:
             r = pinv(S1) @ (alphahat[:, 0] - m1)
             etahat[:, 0], alphahat0 = Q @ (R.T @ r), np.asarray(a, float) + P @ (T.T @ r)

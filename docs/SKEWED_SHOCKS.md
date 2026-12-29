@@ -74,6 +74,17 @@ Dynare's test files, Octave and pydyn (default mode), in seconds: `ireland2004_m
 `ireland2004_stoch_simul` 170 and 2. `skewed_kalman_rank_deficiency_transform` is slower (about 45 ms for 93 observations): that step is
 not compiled.
 
+The default mode does not use Dynare's formulas as they stand (30 December 2026). Dynare inverts the covariance matrix of all endogenous
+variables with `pinv` in every period; with more variables than states and shocks that matrix is singular and the rounding errors grow
+over the sample. pydyn works with the joint covariance matrix of the variables and the skewness dimensions, from which the inverse
+drops out: the same likelihood, the same approximation of the distribution functions, the same pruning rule. For the model of Smets
+and Wouters (40 variables, 230 quarters, three skewed shocks) one likelihood with Dynare's formulas is off by 0.04 log points and moves by
+0.03 when the parameters move by one unit in the last place; pydyn's agrees with a calculation in 60 digits to 1e-8 or better and moves by 3e-11.
+Every period costs a pass through the earlier periods with matrices of the size of the states, instead of a matrix with a row for every
+skewness dimension that has not been pruned (700 to 1,600 here): 1.6 -> 0.15 s per likelihood with three skewed shocks, 47 -> 0.24 s
+with seven. The smoother gains in the same way (three skewed shocks, 80 quarters: 11 -> 0.4 s; 230 quarters: 4 s).
+Octave mode and `PYDYN_REGROUP=0` keep Dynare's formulas.
+
 ## What is refused
 
 - By Dynare and pydyn, with `kalman_algo=5`: `smoother_redux`, `smoothed_state_uncertainty`, `forecast`, `filter_covariance`,
