@@ -38,6 +38,29 @@ def test_matches_dynare(tmp_path, name):
                                ref[name + "/ll"], rtol=1e-9)
 
 
+def test_history_and_binding_indicator_together(tmp_path):
+    """init_regime_history and init_binding_indicator both given, to the likelihood and to the smoother (which prepends the first period of the
+    history before check_regimes.m applies row t+1 of the indicator to period t).  Smoother numbers: Dynare 7.2 under Octave 8.4; the
+    log likelihood Dynare prints for this case is -6086.1607."""
+    ref = np.load(DATA / "both.npz")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = pydyn.dynare(str(_copy(tmp_path, "g5")), quiet=True, octave_exact=True, replicate_dynare_bugs=True)
+    occ = res.oo_["occbin"]["smoother"]
+    np.testing.assert_array_equal([np.size(e["regime"]) for e in occ["realtime_regime_history"].elems], ref["realtime"])
+    np.testing.assert_array_equal(np.concatenate([np.ravel(e["regimestart"]) for e in occ["regime_history"].elems]), ref["regimes"])
+    np.testing.assert_allclose(np.ravel(res.oo_["SmoothedShocks"]["e_u"]), ref["e_u"], rtol=1e-7, atol=1e-10)
+    np.testing.assert_allclose(np.ravel(res.oo_["SmoothedVariables"]["y"]), ref["y"], rtol=1e-7, atol=1e-10)
+    model = pydyn.Model(pydyn.run_preprocessor(tmp_path / "g5.mod"))
+    start = [{"regime": [1, 0], "regimestart": [1, 2 + t % 4]} if t % 3 == 0 else {"regime": [0, 1, 0], "regimestart": [1, 2, 4]} if t == 4
+             else {"regime": 0, "regimestart": 1} for t in range(1, 151)]
+    bi = np.zeros(150, bool)
+    bi[[1, 2, 4, 7, 8, 11]] = True
+    est = OccbinEstimation(model, occbin={"likelihood.init_regime_history": start, "likelihood.init_binding_indicator": bi,
+                                          "likelihood.first_period_occbin_update": 12})
+    assert est.log_likelihood([0.01]) == pytest.approx(float(ref["ll"]), rel=1e-9)
+
+
 def test_guess_regime_reaches_the_filter(tmp_path, monkeypatch):
     seen = []
     algo = occbin_filter._algo
