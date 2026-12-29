@@ -64,8 +64,32 @@ def q_arrays(model, nobs, first_obs=1, first_date=None):
     return Qvalue, Qscale
 
 
+_KEPT = [None, None, None]                          # the last two arrays (never written to after q_arrays) and their regimes
+
+
+def regimes(Qvalue, Qscale):
+    """The periods with the same settings: ``(first period of each regime, regime of each period)``."""
+    if _KEPT[0] is not Qvalue or _KEPT[1] is not Qscale:
+        _KEPT[:] = Qvalue, Qscale, _regimes(Qvalue, Qscale)
+    return _KEPT[2]
+
+
+def _regimes(Qvalue, Qscale):
+    X = np.vstack([Qvalue, Qscale])
+    _, first, which = np.unique(np.where(np.isnan(X), np.inf, X), axis=1, return_index=True, return_inverse=True)
+    return first, which.ravel()
+
+
 def qvec(Q, Qvalue, Qscale):
     """``get_Qvec_heteroskedastic_filter.m``: (n_exo, n_exo, nobs + 1)."""
+    if Qvalue.shape[1] == 1:
+        return _qvec(Q, Qvalue, Qscale)
+    first, which = regimes(Qvalue, Qscale)
+    return _qvec(Q, Qvalue[:, first], Qscale[:, first])[:, :, which]
+
+
+def _qvec(Q, Qvalue, Qscale):
+    """One matrix for every column of the settings."""
     Q = np.asarray(Q, float)
     k_n = Qvalue.shape[1]
     isqdiag = bool(np.all(np.abs(Q - np.diag(np.diag(Q))) < 1e-14))
@@ -96,6 +120,17 @@ def qvec(Q, Qvalue, Qscale):
                     Qk[s, :] = Qk[s, :] * tmpscale
                     Qk[:, s] = Qk[:, s] * tmpscale
     return out
+
+
+def rqr_path(R, Q, Qvalue, Qscale):
+    """``rqr(R, qvec(Q, Qvalue, Qscale))``.  In the default mode one product for each regime, in the order ``(R*Q)*R'`` and with the periods first in
+    memory, as the filter reads them."""
+    from . import reflapack as _rl
+    if not _rl.regroup():
+        return rqr(R, qvec(Q, Qvalue, Qscale))
+    first, which = regimes(Qvalue, Qscale)
+    Qv = _qvec(Q, Qvalue[:, first], Qscale[:, first])
+    return np.moveaxis(np.array([R @ Qv[:, :, k] @ R.T for k in range(len(first))])[which], 0, 2)
 
 
 def rqr(R, Qv):
