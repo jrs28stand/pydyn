@@ -153,7 +153,8 @@ The same model with the bound in reach (order 1, 500 particles, 40 periods, 8 se
 8.2 / 0.4 if the sample starts at the bound, 9.8 / 1.4 if the series begin during a spell at the bound. The mean rises by 12 and 15 log points.
 
 **Small models gain little.** On `nk` and NKM (orders 1 and 2, late series, gaps, a series observed every third period, series that begin during a spell at the bound) the noise is the
-same within its uncertainty.
+same within its uncertainty. In samples of 10 periods that start at the bound, with a gap that runs into two periods without data, it was 5 to 11% larger with the look-ahead (standard deviation 0.23
+instead of 0.21, 20 particles).
 
 **Terms by period.** Inside such a stretch the particles know later data. The density of a single period and the filtered means must not. They come from a second run without psi through the
 stretch, from the same particles. The period in which the last missing value arrives gets the rest, so the sum is the better estimate. `presample` and
@@ -167,8 +168,8 @@ period (order 2: 1.20 and 1.23, 1.12 and 1.22). `run_filter` adds the second run
 `obc_pf_look_ahead = false` gives the earlier numbers in every case.
 
 **Checks.** Mean likelihood ratio to the exact value with 20 particles and 2,000 seeds: 30 linear cases (orders 1 and 2; late, gap, empty first periods, often missing; correlated measurement errors;
-`initial_scale` 0.4) and 8 `nk` cases that start at the bound (exact value on a grid). The deviations from 1 are 0.8 standard errors in root mean square and 2.7 at most;
-that case gave 0.992 (se 0.012) with 6,000 new seeds. Compiled and numpy code agree to 1e-7. The bootstrap filter of the package `particles` (N. Chopin), which shares no code
+`initial_scale` 0.4; a burn-in) and 8 `nk` cases that start at the bound (exact value on a grid). The deviations from 1 are 0.8 standard errors in root mean square and 2.7 at most;
+that case gave 0.992 (se 0.012) with 6,000 new seeds. The 8 cases with a gap that runs into periods without data gave 1.000 to 1.005 (se 0.006). Compiled and numpy code agree to 1e-7. The bootstrap filter of the package `particles` (N. Chopin), which shares no code
 with pydyn, agrees on `nk` at the bound and on a linear model (`tests/test_obc_ahead.py`; skipped if the package is not installed).
 
 **What it does not cover.** The ensemble filter and the guided reference filter (`enkf.particle_filter`) do not look ahead. With `burnin` the start still ignores the data; psi only weights it. The filter takes one constraint, as before.
