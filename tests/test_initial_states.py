@@ -86,7 +86,8 @@ def _step4(tmp_path):
     from pydyn.init_states import InitStates
     ref = np.load(DATA / "step4_octave.npz")
     m, e = make(tmp_path, datafile=str(tmp_path / "fsdat_simul"))
-    return ref, e, InitStates(e, (ref["lb"], ref["ub"]), (ref["lb"], ref["ub"]))
+    e.model._replicate_dynare_bugs = True                   # Dynare's draws (init-state-draw-no-proposal-density)
+    return ref, e, InitStates(e, (ref["lb"], ref["ub"]), (ref["lb"], ref["ub"]), replicate_bugs=True)
 
 
 def test_step4_set_init_state_equals_octave_bit_for_bit(tmp_path, octave_mode):

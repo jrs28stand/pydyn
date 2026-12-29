@@ -152,8 +152,9 @@ def test_bug_draw_init_state_loglinear_rw_center_both_settings(tmp_path, monkeyp
         d = tmp_path / str(rep)
         d.mkdir()
         _, warned = run(d, "p_log", src, replicate=rep)
-        assert any("random-walk centre" in m for m in warned), rep
-        assert any(("REPRODUCING" in m) == rep for m in warned if "random-walk centre" in m)
+        # the corrected draw (init-state-draw-no-proposal-density) has no such centre
+        assert any("random-walk centre" in m and "REPRODUCING" in m for m in warned) == rep
+        assert any("proposes initial states from the smoother" in m and ("REPRODUCING" in m) == rep for m in warned)
         out[rep] = chain(d, "p_log")["x2"]
     assert not np.array_equal(out[True], out[False])
 

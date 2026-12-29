@@ -83,7 +83,8 @@ states `use_prior_draws` is refused (Dynare never finishes there), so this appli
 
 After an accepted draw, `draw_init_state_from_smoother.m` (line 314) sets the random-walk centre `alphahat0 = store_endo_initial_state.values -
 dr.ys` with no `loglinear` branch, while lines 216-220 (and `update_parameters_filter_initial_state`) treat `alphahat0` as a log deviation
-under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn uses `log(values) - log(dr.ys)`;
+under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn's corrected draw
+([`init-state-draw-no-proposal-density`](#dynare-bug-init-state-draw-no-proposal-density)) has no such centre and works in log deviations;
 `replicate_dynare_bugs=True` uses Dynare's level deviation. Found in the port of the option (16 Dec; JDyn, same id).
 
 <a id="dynare-bug-init-state-draw-no-proposal-density"></a>
