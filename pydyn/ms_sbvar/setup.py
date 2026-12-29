@@ -35,6 +35,8 @@ class Chain:
         n = len(self.durations)
         out = [set(range(n)) for _ in range(n)]
         for today, tomorrow, p in rows:
+            if today not in range(1, n + 1) or tomorrow not in range(1, n + 1):
+                raise MatlabError(f"markov_switching: restriction [{today:g}, {tomorrow:g}, {p:g}]: the regimes are numbered 1 to {n}")
             if p == 1:
                 out[int(today) - 1] &= {int(tomorrow) - 1}
             elif p == 0:
@@ -129,6 +131,9 @@ def markov_file(chains, nvar, nlags, log=lambda *_: None):
             with np.errstate(all="ignore"):
                 p = 1 - 1 / np.float64(duration)
                 Alpha[i, i] = p * (n - 1) / (1 - p)
+                if chain.targets is not None and i in chain.targets[i] and len(chain.targets[i]) > 1:
+                    # fewer moves than n: the prior mean of staying keeps the declared duration
+                    Alpha[i, i] = p * (len(chain.targets[i]) - 1) / (1 - p)
             out.append("".join("%22.16f" % v for v in Alpha[i]) + "\n")
         columns = [column_restrictions(n, i) for i in range(n)] if chain.targets is None else [np.eye(n)[:, t] for t in chain.targets]
         out.append("\n//== Dirichlet dimensions for state_variable[%d] ==//\n" % c + "".join("%d " % M.shape[1] for M in columns) + "\n\n"
