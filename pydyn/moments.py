@@ -824,13 +824,19 @@ def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     return gamma, stationary
 
 
-def _pruned_order2(R, Sigma, ivar, o, out=None):
+def _pruned_order2(R, Sigma, ivar, o, out=None, system=False):
     """Order-2 pruned-state-space moments (``pruned_state_space_system.m`` with order 2).
 
-    Returns ``(E_y, Var_y, Corr_y, Corr_yi)`` for the variables ``ivar``."""
+    Returns ``(E_y, Var_y, Corr_y, Corr_yi)`` for the variables ``ivar``; ``out`` receives the variances and autocovariances too, with
+    ``system`` also the matrices of the state space.  The default mode takes the moments from smaller equations
+    (:func:`pydyn.pruned_moments.pruned_order2`, equal up to rounding)."""
     nar = o["ar"]
     if not R.has2:
         raise ValueError("second-order decision rules (ghxx, ghxu, ghuu, ghs2) are needed")
+    from . import reflapack
+    if not system and reflapack.regroup():
+        from .pruned_moments import pruned_order2
+        return pruned_order2(R, Sigma, ivar, o, out)
     x, u = R.nspred, R.nexo
     indx = R.index_states
     indy = R.inv_order_var[ivar]

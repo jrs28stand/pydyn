@@ -93,7 +93,10 @@ class PrunedStateSpaceMixin:
         if order == 1:
             res = self._pruned_first_order(rules, Sigma, indy0, o, nlags, useautocorr)
         else:
-            (MO._pruned_order3 if order == 3 else MO._pruned_order2)(rules, Sigma, ivar, o, out)
+            if order == 3:
+                MO._pruned_order3(rules, Sigma, ivar, o, out)
+            else:
+                MO._pruned_order2(rules, Sigma, ivar, o, out, system=True)
             Var_yi = np.full((ny, ny, nlags), np.nan)
             for i, v in enumerate(out["Var_yi"]):
                 Var_yi[:, :, i] = v
