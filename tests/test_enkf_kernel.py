@@ -17,8 +17,10 @@ from pydyn import enkf_estimation as ee
 from pydyn import enkf_kernel as ek
 from pydyn import obc_kernel as ok
 from pydyn import obc_pf
+from pydyn import reflapack as rl
 from pydyn.obc_ho import HigherOrderNews
 from pydyn.obc_irf import Engine
+from pydyn.occbin import Occbin
 from pydyn.occbin_estimation import OccbinEstimation
 
 pytestmark = pytest.mark.skipif(_ck.lib() is None, reason="no compiled kernels")
@@ -67,6 +69,11 @@ def make(tmp_path_factory):
         Y[T // 3:2 * T // 3, 0] -= .05
         Y[T // 3:2 * T // 3, 2] = -.004 + 1e-5 * g.standard_normal(2 * T // 3 - T // 3)
         Y[:, 2] = np.maximum(Y[:, 2], -.004)
+        if given:                                             # (inversion filter) from the model; no series tells the rate shock at the bound
+            u = g.standard_normal((T, m.n_exo)) * np.sqrt(np.diag(m.Sigma_e)) + np.eye(m.n_exo)[0] * np.where(np.arange(T) % 20 < 6, -.03, 0.0)[:, None]
+            Y = Occbin(m).simulate(u, periods=T).piecewise[:, [m.endo_names.index(v) for v in m.varobs]]
+            Y[Y[:, 2] <= -.004 + 1e-9, 2] = np.nan
+            assert np.isnan(Y).sum() > 5
         if gaps:
             Y[g.random(Y.shape) < .1] = np.nan
             Y[T // 2] = np.nan
@@ -299,15 +306,17 @@ def test_occbin_filters(make, monkeypatch, exact, extra):
     """The inversion filter and the univariate Kalman filter with eight and more series: the bits of the Python code (numpy adds eight and more
     numbers in another order than fewer)."""
     from pydyn import occbin_kernel
-    for given, options in (({"likelihood.inversion_filter": True}, {}), (None, dict(kalman_algo=2)), (None, {})):
+    monkeypatch.setenv("PYDYN_REGROUP", str(int(not exact)))
+    for given, options in (({"likelihood.inversion_filter": True}, {}), (None, dict(rescale_prediction_error_covariance=True)), (None, {})):
         e = make(filt=None, extra=extra, seed=extra, me=0.0 if given else 1e-4, gaps=False, given=given)
         e.options.update(options)
-        monkeypatch.setenv("PYDYN_REGROUP", str(int(not exact)))
-        new, old = both(monkeypatch, lambda: e.run_filter(THETA), "PYDYN_OCCBIN_KERNEL")
-        if isinstance(old, str):
-            assert new == old
-            continue
-        if exact or given:
-            assert new.LIK == old.LIK
-        assert new.LIK == pytest.approx(old.LIK, rel=1e-11)
+        with rl.octave_exact(exact):
+            new, old = both(monkeypatch, lambda: e.run_filter(THETA), "PYDYN_OCCBIN_KERNEL")
+            assert not isinstance(old, str) and not isinstance(new, str), (new, old)
+            if exact:
+                assert new.LIK == old.LIK
+            assert new.LIK == pytest.approx(old.LIK, rel=1e-11)
+            if not given and not options:                                         # the smoother's filter is the univariate one
+                new, old = both(monkeypatch, lambda: e.smoother(THETA), "PYDYN_OCCBIN_KERNEL")
+                (np.testing.assert_array_equal if exact else np.testing.assert_allclose)(new.smoothed, old.smoothed, **({} if exact else dict(atol=1e-10)))
     assert occbin_kernel._library() is not None
