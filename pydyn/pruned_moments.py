@@ -216,9 +216,10 @@ def rules_of(R, obs):
     """The arrays of :class:`Order2` from ``_Rules``: hx, hu, hxx, hxu, huu, gx, gu, gxx, gxu, guu, hss, gss (tensors, symmetric)."""
     s, r = R.index_states, R.inv_order_var[obs]
     n, u, p = R.nspred, R.nexo, len(r)
-    return [R.ghx[s], R.ghu[s], _sym(R.ghxx[s].reshape(n, n, n)), R.ghxu[s].reshape(n, n, u), _sym(R.ghuu[s].reshape(n, u, u)),
-            R.ghx[r], R.ghu[r], _sym(R.ghxx[r].reshape(p, n, n)), R.ghxu[r].reshape(p, n, u), _sym(R.ghuu[r].reshape(p, u, u)),
-            R.ghs2[s], R.ghs2[r]]
+    xx, xu, uu, ss = (np.asarray(R.dr[k], float) for k in ("ghxx", "ghxu", "ghuu", "ghs2"))
+    ss = ss.ravel()
+    return [R.ghx[s], R.ghu[s], _sym(xx[s].reshape(n, n, n)), xu[s].reshape(n, n, u), _sym(uu[s].reshape(n, u, u)),
+            R.ghx[r], R.ghu[r], _sym(xx[r].reshape(p, n, n)), xu[r].reshape(p, n, u), _sym(uu[r].reshape(p, u, u)), ss[s], ss[r]]
 
 
 def without_unit_roots(rules, split, names):
@@ -255,17 +256,16 @@ class PrunedOrder2:
         return self.linear.increments(K) + 2 * (np.diag(self.second.var2) - self.second.second_order_autocovariances(K))
 
 
-def pruned_order2(R, Sigma, ivar, o, out=None):
-    """What :func:`pydyn.moments._pruned_order2` returns: ``(E_y, Var_y, Corr_y, Corr_yi)``; ``out``: also ``Var_yi``."""
-    Sigma = np.asarray(Sigma, float)
-    rules = rules_of(R, ivar)
-    hx, hu, H, U, W, gx, gu, Gx, Gu, Gw, hss, gss = rules
+def _refuse_unit_roots(hx, o):
     limit = 2 - o["qz_criterium"] if len(hx) > 1 else 1 - 1e-15                  # lyapunov_symm.m does not look for the root of a scalar
     if len(hx) and np.abs(np.linalg.eigvals(hx)).max() > limit:
         raise NotImplementedError("pruned_state_space_system: the pruned state space currently does not support unit roots at higher order.")
-    m = Order2(rules, Sigma)
-    Exs = np.linalg.solve(np.eye(len(hx)) - hx, .5 * (np.tensordot(H, m.S, 2) + np.tensordot(W, Sigma, 2) + hss))
-    E_y = R.ys[R.order_var][R.inv_order_var[ivar]] + gx @ Exs + .5 * (np.tensordot(Gx, m.S, 2) + np.tensordot(Gw, Sigma, 2) + gss)
+
+
+def _results(R, rules, Sigma, ivar, second, m, o, out):
+    hx, hu, H, U, W, gx, gu, Gx, Gu, Gw, hss, gss = rules
+    Exs = np.linalg.solve(np.eye(len(hx)) - hx, .5 * (np.tensordot(H, second.S, 2) + np.tensordot(W, Sigma, 2) + hss))
+    E_y = R.ys[R.order_var][R.inv_order_var[ivar]] + gx @ Exs + .5 * (np.tensordot(Gx, second.S, 2) + np.tensordot(Gw, Sigma, 2) + gss)
     Var_y = np.where(np.abs(m.var) < 1e-12, 0.0, m.var)
     Var_yi = m.autocovariances(int(o["ar"]))
     sd = np.sqrt(np.diag(Var_y))
@@ -275,6 +275,350 @@ def pruned_order2(R, Sigma, ivar, o, out=None):
     if out is not None:
         out.update(Var_y=Var_y, Var_yi=Var_yi, Corr_y=Corr_y, E_y=E_y)
     return E_y, Var_y, Corr_y, Corr_yi
+
+
+def pruned_order2(R, Sigma, ivar, o, out=None):
+    """What :func:`pydyn.moments._pruned_order2` returns: ``(E_y, Var_y, Corr_y, Corr_yi)``; ``out``: also ``Var_yi``."""
+    Sigma = np.asarray(Sigma, float)
+    rules = rules_of(R, ivar)
+    _refuse_unit_roots(rules[0], o)
+    m = Order2(rules, Sigma)
+    return _results(R, rules, Sigma, ivar, m, m, o, out)
+
+
+# ----------------------------------------------------------------------------------------------------------------- order 3
+def _all_axes(A, X):
+    """``A`` applied to every axis of ``X`` (each application moves the axis to the end, so that the order is the old one after all)."""
+    for _ in range(X.ndim):
+        X = np.tensordot(X, A, (0, 1))
+    return X
+
+
+def _solve_tensor(A, F):
+    """``X = A(X) + F`` with ``A`` applied to every axis, by doubling."""
+    X = F
+    for _ in range(64):
+        D = _all_axes(A, X)
+        X = X + D
+        A = A @ A
+        if not np.abs(D).max(initial=0.0) > 1e-17 * np.abs(X).max(initial=0.0):
+            break
+    return X
+
+
+def _dot2(X, Y):
+    """``sum_ij X[..., i, j] Y[i, j, ...]``."""
+    return np.tensordot(X, Y, 2)
+
+
+def _sym3(K):
+    """Symmetric in the last three axes."""
+    return (K + K.transpose(0, 1, 3, 2) + K.transpose(0, 2, 1, 3) + K.transpose(0, 2, 3, 1) + K.transpose(0, 3, 1, 2)
+            + K.transpose(0, 3, 2, 1)) / 6
+
+
+class Order3:
+    """The pruned solution at order 3.  With ``v_t = (xf_{t-1}, e_t)``, the first-order states before the shocks and the shocks,
+
+        ``xs_t = hx xs_{t-1} + 1/2 H(v_t, v_t) + 1/2 hss``
+        ``xr_t = hx xr_{t-1} + H(v_t, xs_{t-1}) + 1/6 K(v_t, v_t, v_t) + 1/2 l v_t``
+
+    and ``y_t`` likewise.  All of this is polynomial in Gaussian variables.  It splits into uncorrelated pieces: the second-order part
+    (:class:`Order2`, even in the shocks) and, of the odd part, what is linear in the shocks of all dates (``first``) and what is of
+    third degree without its linear part (``third``: products with all contractions taken out).  Products of Gaussian variables have known
+    covariances; ``c_t[a, i]``, the linear part of ``xf_t[a] (xs_t[i] - E xs[i])``, brings the only equation in ``x^4`` elements with three others
+    in ``x^3`` or ``x^4``.  No equation is larger; the cost grows with ``x^5``, against ``x^9`` for the state space of
+    ``pruned_state_space_system.m``."""
+
+    def __init__(self, rules, third, Q, second=None):
+        hx, hu, H2, U2, W2, gx, gu, Gx, Gu, Gw, hss, gss = rules
+        n, u, p = len(hx), hu.shape[1], len(gx)
+        self.n, self.p, self.Q, self.hx, self.gx = n, p, Q, hx, gx
+        self.even = second or Order2(rules, Q)
+        S, C, Vs = self.even.S, self.even.C, self.even.Vs
+        m = n + u
+        V = np.zeros((m, m))
+        V[:n, :n], V[n:, n:] = S, Q
+        self.V, self.C, self.Vs = V, C, Vs
+        F = np.hstack([hx, hu])
+
+        def square(xx, xu, uu):
+            T = np.zeros((len(xx), m, m))
+            T[:, :n, :n], T[:, :n, n:], T[:, n:, :n], T[:, n:, n:] = xx, xu, xu.swapaxes(1, 2), uu
+            return T
+
+        def cube(xxx, xxu, xuu, uuu):
+            K = np.zeros((len(xxx), m, m, m))
+            x, e = slice(0, n), slice(n, m)
+            K[:, x, x, x], K[:, e, e, e] = _sym3(xxx), _sym3(uuu)
+            a, b = (xxu + xxu.swapaxes(1, 2)) / 2, (xuu + xuu.swapaxes(2, 3)) / 2
+            K[:, x, x, e], K[:, x, e, x], K[:, e, x, x] = a, a.transpose(0, 1, 3, 2), a.transpose(0, 3, 1, 2)
+            K[:, x, e, e], K[:, e, x, e], K[:, e, e, x] = b, b.transpose(0, 2, 1, 3), b.transpose(0, 2, 3, 1)
+            return K
+
+        hK, gK = cube(*third[0][:4]), cube(*third[1][:4])
+        hl, gl = np.hstack(third[0][4:]), np.hstack(third[1][4:])
+        H, G = square(H2, U2, W2), square(Gx, Gu, Gw)
+        self.gxss = third[1][4]
+        self.F, self.H, self.H1, self.G1 = F, H, H[:, :, :n], G[:, :, :n]                       # ..1: (v, xs)
+        self.Hx, self.Gx, self.hK, self.gK = H2, Gx, hK, gK
+        self.mean = mu = np.linalg.solve(np.eye(n) - hx, .5 * (_dot2(H, V) + hss))
+        self._first(F, H, hl, gl, mu, hu, gu)
+        self._third()
+        self.var = self.even.var2 + self.var_first + self.var_third
+
+    # the part that is linear in the shocks: states xf, r = xf + the linear part of xr, c
+    def _first(self, F, H, hl, gl, mu, hu, gu):
+        n, V, hx, gx = self.n, self.V, self.hx, self.gx
+        h1 = self.H1 @ mu + .5 * np.tensordot(self.hK, V, 2) + .5 * hl
+        g1 = self.G1 @ mu + .5 * np.tensordot(self.gK, V, 2) + .5 * gl
+        h1[:, n:] += hu
+        g1[:, n:] += gu
+        self.h1, self.g1 = h1, g1
+        self.M = M = (F @ V @ H).transpose(1, 0, 2)                                    # c_t = hx c_{t-1} hx' + M v_t
+        VM = np.tensordot(M, V, 1)
+        Cxf = _solve_tensor(hx, np.tensordot(VM, F, (2, 1)))                          # Cov(c_t, xf_t)
+        cv = np.zeros((n, n, self.V.shape[0]))                                        # Cov(c_{t-1}, v_t)
+        cv[:, :, :n] = Cxf
+        X = np.tensordot(hx @ cv.transpose(2, 0, 1) @ hx.T, M, (0, 2))
+        self.Ccc = Ccc = _solve_tensor(hx, X + X.transpose(2, 3, 0, 1) + np.tensordot(VM, M, (2, 2)))
+        Hc = _dot2(self.Hx, Cxf)                                                      # Cov(Hxx : c, xf)
+        HC = _dot2(self.Hx, Ccc)                                                      # (n, n, n): Cov(Hxx : c, c)
+        self.Cxf = Cxf
+        self.Crf = Crf = _solve_tensor(hx, h1 @ V @ F.T + Hc @ hx.T)
+        rv = np.zeros((n, V.shape[0]))
+        rv[:, :n] = Crf
+        cv2 = np.moveaxis(cv, 2, 0)                                                   # Cov(v_t, c_{t-1})
+        self.cv2 = cv2
+
+        def with_c(a1, HCx, Hcx):
+            """Cov(a1 v_t + X : c_{t-1}, c_t), from Cov(X : c, c) and Cov(X : c, v)."""
+            return (np.tensordot(a1, VM, (1, 2)) + hx @ (np.tensordot(a1, cv2, 1) + HCx) @ hx.T
+                    + np.tensordot(Hcx, M, (1, 2)))
+        Hcv = np.zeros((n, V.shape[0]))
+        Hcv[:, :n] = Hc
+        Crc = _solve_tensor(hx, np.tensordot(hx @ rv, M, (1, 2)) + with_c(h1, HC, Hcv))
+
+        def cov(a, A, Ac, Av, b, B, Bv):
+            """Cov(a v_t + A : c_{t-1}, b v_t + B : c_{t-1}); Ac = Cov(A : c, c), Av = Cov(A : c, v)."""
+            return a @ V @ b.T + a @ Bv.T + Av @ b.T + np.tensordot(Ac, B, ((1, 2), (1, 2)))
+        Gc = _dot2(self.Gx, Cxf)
+        GC = _dot2(self.Gx, Ccc)
+        Gcv = np.zeros((self.p, V.shape[0]))
+        Gcv[:, :n] = Gc
+        h, g = (h1, self.Hx, HC, Hcv), (g1, self.Gx, GC, Gcv)
+
+        def short(a):
+            return a[0], a[1], a[3]
+        rh = rv @ h1.T + np.tensordot(Crc, self.Hx, ((1, 2), (1, 2)))                  # Cov(r_{t-1}, the new terms of r_t)
+        rg = rv @ g1.T + np.tensordot(Crc, self.Gx, ((1, 2), (1, 2)))
+        Crr = _solve_tensor(hx, cov(*h, *short(h)) + hx @ rh + (hx @ rh).T)
+        a = gx @ rg
+        self.var_first = gx @ Crr @ gx.T + a + a.T + cov(*g, *short(g))
+        # Cov(xf_t, y_t), Cov(r_t, y_t), Cov(c_t, y_t) of the linear part of y
+        fy = (gx @ Crf @ hx.T + g1 @ V @ F.T + Gc @ hx.T).T
+        ry = hx @ (Crr @ gx.T + rg) + rh.T @ gx.T + cov(*h, *short(g))
+        cy = hx @ np.tensordot(gx, Crc, 1) @ hx.T + np.tensordot(gx @ rv, M, (1, 2)) + with_c(g1, GC, Gcv)
+        self.first0 = fy, ry, cy
+
+    def _first_step(self, s):
+        xf, r, c = s
+        n, hx = self.n, self.hx
+        return (hx @ xf, hx @ r + self.h1[:, :n] @ xf + np.tensordot(self.Hx, c, ((1, 2), (1, 2))),
+                hx @ c @ hx.T + np.tensordot(xf, self.M[:, :, :n], (0, 2)))
+
+    def _first_y(self, s):
+        xf, r, c = s
+        return self.gx @ r + self.g1[:, :self.n] @ xf + np.tensordot(self.Gx, c, ((1, 2), (1, 2)))
+
+    # the part of third degree: states xr, p = xf xs, t = xf xf xf, all without their linear parts
+    def _with_t(self, X1, K):
+        """Cov(X1 : (v, xs) + 1/6 K : (v, v, v), xf_t xf_t xf_t)."""
+        n, hx, VF = self.n, self.hx, self.V @ self.F.T
+        a = np.tensordot(VF.T @ X1, hx @ self.C @ hx.T, 1)                            # (., a, b, c), symmetric in b, c
+        for _ in range(3):
+            K = np.tensordot(K, VF, (1, 0))
+        return a + a.transpose(0, 2, 1, 3) + a.transpose(0, 2, 3, 1) + K
+
+    def _with_p(self, X1, K):
+        """Cov(X1 : (v, xs) + 1/6 K : (v, v, v), xf_t xs_t)."""
+        n, hx, V, F, H, C = self.n, self.hx, self.V, self.F, self.H, self.C
+        VF = V @ F.T
+        a = VF.T @ X1                                                                 # (., a, xs)
+        out = a @ (self.Vs @ hx.T + .5 * np.tensordot(C, H[:, :n, :n], ((1, 2), (1, 2))))
+        Y = np.tensordot(X1[:, :n], self.Ccc, ((1, 2), (0, 3)))                       # (., l, c): X[b,k] Ccc[b,l,c,k]
+        out = out + hx @ Y.transpose(0, 2, 1) @ hx.T
+        # V_ab H_j,bg C_k,dg F_ad: X1[., a, k] (V H_j)[a, g] (C_k hx')[g, a']
+        Z = np.tensordot(X1, C @ hx.T, (2, 0))                                        # (., alpha, g, a')
+        out = out + np.tensordot(Z, (V @ H)[:, :, :n], ((1, 2), (1, 2)))
+        k = VF.T @ K.reshape(len(K), V.shape[0], -1)
+        k = k.reshape(len(K), n, V.shape[0], V.shape[0])
+        out = out + .5 * np.tensordot(k, V @ H @ V, ((2, 3), (1, 2)))
+        return out + .5 * np.tensordot(k[:, :, :n, :n], C, ((2, 3), (1, 2))) @ hx.T
+
+    def _between(self, X1, K, Y1, L):
+        """Cov(X1 : (v, xs) + 1/6 K : (v, v, v), Y1 : (v, xs) + 1/6 L : (v, v, v))."""
+        n, V, C = self.n, self.V, self.C
+
+        def f(a, b):
+            return a.reshape(len(a), -1) @ b.reshape(len(b), -1).T
+        out = f(V @ X1 @ self.Vs, Y1)
+        Z = np.tensordot(X1[:, :n], self.Ccc, ((1, 2), (0, 3)))                       # (., j, b)
+        out = out + f(Z.transpose(0, 2, 1), Y1[:, :n])
+
+        def mixed(X, T):
+            return f(V @ X, .5 * np.tensordot(T[:, :, :n, :n], C, ((2, 3), (1, 2))))
+        out = out + mixed(X1, L) + mixed(Y1, K).T
+        for _ in range(3):
+            K = np.tensordot(K, V, (1, 0))
+        return out + f(K, L) / 6
+
+    def _third(self):
+        n, hx, gx = self.n, self.hx, self.gx
+        h, g = (self.H1, self.hK), (self.G1, self.gK)
+        E4 = _solve_tensor(hx, self._with_t(*h))
+        hE4 = np.tensordot(hx, E4, 1)
+        B = .5 * hx @ np.tensordot(hE4, self.Hx, ((2, 3), (1, 2)))
+        E3 = _solve_tensor(hx, B + self._with_p(*h))
+
+        def lagged(X1, K):                                                            # Cov(xr_{t-1}, new terms)
+            return (np.tensordot(E3, X1[:, :n], ((1, 2), (1, 2)))
+                    + np.tensordot(E4, K[:, :n, :n, :n], ((1, 2, 3), (1, 2, 3))) / 6)
+        rh, rg = lagged(*h), lagged(*g)
+        E = _solve_tensor(hx, self._between(*h, *h) + hx @ rh + (hx @ rh).T)
+        a = gx @ rg
+        self.var_third = gx @ E @ gx.T + a + a.T + self._between(*g, *g)
+        gE4 = np.tensordot(gx, E4, 1)
+        t = gE4
+        for _ in range(3):
+            t = np.tensordot(t, hx, (1, 1))
+        self.third0 = (hx @ (E @ gx.T + rg) + rh.T @ gx.T + self._between(*h, *g),
+                       hx @ np.tensordot(gx, E3, 1) @ hx.T + .5 * hx @ np.tensordot(gE4, self.Hx, ((2, 3), (1, 2)))
+                       + self._with_p(*g), t + self._with_t(*g))
+
+    def _third_step(self, s):
+        r, q, t = s
+        n, hx, p = self.n, self.hx, len(s[1])
+        r = hx @ r + np.tensordot(self.Hx, q, ((1, 2), (1, 2))) + np.tensordot(self.hK[:, :n, :n, :n], t, ((1, 2, 3), (1, 2, 3))) / 6
+        t1 = (hx @ t.reshape(p, n, -1)).reshape(t.shape)                              # hx on the first of the three axes
+        q = hx @ q @ hx.T + .5 * t1.reshape(p, n, -1) @ self.Hx.reshape(n, -1).T
+        return r, q, hx @ t1 @ hx.T
+
+    def _third_y(self, s):
+        r, q, t = s
+        n = self.n
+        return (self.gx @ r + np.tensordot(self.Gx, q, ((1, 2), (1, 2)))
+                + np.tensordot(self.gK[:, :n, :n, :n], t, ((1, 2, 3), (1, 2, 3))) / 6)
+
+    def odd_autocovariances(self, K, diagonal=False):
+        """``Cov(y_t, y_{t-k})`` of the odd part, ``k = 1..K``."""
+        a, b, out = self.first0, self.third0, []
+        for k in range(K):
+            v = self._first_y(a) + self._third_y(b)
+            out.append(np.diag(v) if diagonal else v)
+            if k < K - 1:
+                a, b = self._first_step(a), self._third_step(b)
+        return out
+
+    def _omitted(self, nlags):
+        """What Dynare 7.2 leaves out of ``Var_yi`` at order 3: in ``pruned_state_space_system.m`` the products ``xf(-1) u u`` of the periods
+        after ``t`` are taken as uncorrelated with the shocks of ``t``, although ``xf`` contains them."""
+        n, hx, gx, S, Q = self.n, self.hx, self.gx, self.even.S, self.Q
+        Crf, Gc = self.Crf, _dot2(self.Gx, self.Cxf)
+        gxf = self.G1[:, :n] @ self.mean + .5 * np.tensordot(self.gK[:, :n, :n, :n], S, 2) + .5 * self.gxss
+        J = self.first0[0] - hx @ (gx @ Crf + gxf @ S + Gc).T                          # Cov(xf_t, the terms of y_t with shocks of t)
+        gq, hq = (.5 * np.tensordot(K[:, :n, n:, n:], Q, 2) for K in (self.gK, self.hK))
+        F, H, p = self.F, self.H, self.p
+        hu = F[:, n:]
+        QQ, m0, HQ = hu @ Q @ hu.T, .5 * np.tensordot(H[:, n:, n:], Q, 2), np.tensordot(hu @ Q, H[:, :n, n:], (1, 2))
+        out, state = [], (np.zeros((n, p)), np.zeros((p, n, n)), np.zeros((p, n, n, n)))
+        for _ in range(nlags):
+            out.append(self._third_y(state) + gq @ J)
+            r, q, t = self._third_step(state)
+            hJ = hx @ J
+            a = hJ.T[:, :, None, None] * QQ                                            # xf u u in xf, xf xs and xf xf xf of the next period
+            state = (r + hq @ J, q + hJ.T[:, :, None] * m0 + np.tensordot(J, HQ, (0, 2)),
+                     t + a + a.transpose(0, 2, 1, 3) + a.transpose(0, 2, 3, 1))
+            J = hJ
+        return out
+
+    def autocovariances(self, nlags, complete=False):
+        """``Cov(y_t, y_{t-i})``, ``i = 1..nlags``: Dynare's (:meth:`_omitted`), or with ``complete`` all of it."""
+        if nlags == 0:
+            return []
+        gx, hx = self.gx, self.hx
+        first = _rows(gx, hx, nlags) @ (hx @ self.even.S @ gx.T + self.even.rules[1] @ self.Q @ self.even.rules[6].T)
+        every = [e - f + v for e, f, v in zip(self.even.autocovariances(nlags), first, self.odd_autocovariances(nlags))]
+        return every if complete else [a - b for a, b in zip(every, self._omitted(nlags))]
+
+    def shock_responses(self, w, K):
+        """``Cov(y_t, w_i e_{t-k})`` for each variable ``i``, ``k = 0..K-1``."""
+        n = self.n
+        Qw = self.Q @ w.T
+        s = (self.F[:, n:] @ Qw, self.h1[:, n:] @ Qw, np.tensordot(Qw, self.M[:, :, n:], (0, 2)))
+        out = [np.diag(self.g1[:, n:] @ Qw)]
+        for k in range(1, K):
+            out.append(np.diag(self._first_y(s)))
+            s = self._first_step(s)
+        return np.array(out)
+
+
+def third_rules_of(R, obs):
+    """``(states, variables)``: the arrays ghxxx, ghxxu, ghxuu, ghuuu, ghxss, ghuss as tensors."""
+    s, r = R.index_states, R.inv_order_var[obs]
+    n, u, g = R.nspred, R.nexo, R.dr
+    shapes = (("ghxxx", (n, n, n)), ("ghxxu", (n, n, u)), ("ghxuu", (n, u, u)), ("ghuuu", (u, u, u)), ("ghxss", (n,)), ("ghuss", (u,)))
+    return [[np.asarray(g[k], float)[i].reshape((len(i),) + sh) for k, sh in shapes] for i in (s, r)]
+
+
+def third_without_unit_roots(third, split, c):
+    """As :func:`without_unit_roots` for the arrays of :func:`third_rules_of`; ``c``: how the variables load on the states' unit roots."""
+    P, tol = split.P, 1e-8 * max(1.0, max(np.abs(X).max(initial=0.0) for part in third for X in part))
+    for part in third:
+        for X, axes in zip(part, ((1, 2, 3), (1, 2), (1,), (), (1,), ())):
+            if any(np.abs(np.tensordot(X, split.U, (a, 0))).max(initial=0.0) > tol for a in axes):
+                raise NotDefined("a variable with a unit root enters the third-order terms, so that the variance of the changes grows with time")
+    if any(np.abs(np.tensordot(c, X, 1)).max(initial=0.0) > tol for X in third[0]):
+        raise NotDefined("the unit root moves with terms of third order: not available at order 3")
+    return [[np.tensordot(P, X, 1) for X in third[0]], third[1]]
+
+
+class PrunedOrder3:
+    """``increments(K)`` of the pruned solution at order 3 (``K`` steps; the products of three states are carried along)."""
+
+    def __init__(self, R, Q, obs, names):
+        rules, third = rules_of(R, obs), third_rules_of(R, obs)
+        split = Split(rules[0])
+        self.u = None
+        if split.k:
+            hu = rules[1]
+            c = split.loading(rules[5], names) @ split.L
+            third = third_without_unit_roots(third, split, c)
+            rules = without_unit_roots(rules, split, names)
+            self.u = c @ hu
+        self.Q, self.all = Q, Order3(rules, third, Q)
+        self.g0 = np.diag(self.all.var)
+
+    @property
+    def unit_root(self):
+        return np.zeros(len(self.g0), bool) if self.u is None else np.any(self.u != 0, axis=1)
+
+    def increments(self, K):
+        g = np.array(self.all.odd_autocovariances(K, True)) + self.all.even.second_order_autocovariances(K)
+        D = 2 * (self.g0 - g)
+        if self.u is not None:
+            s2 = np.einsum("ij,jk,ik->i", self.u, self.Q, self.u)
+            D = D + np.arange(1, K + 1)[:, None] * s2 + 2 * np.cumsum(self.all.shock_responses(self.u, K), axis=0)
+        return D
+
+
+def pruned_order3(R, Sigma, ivar, o, out=None):
+    """What :func:`pydyn.moments._pruned_order3` returns."""
+    Sigma = np.asarray(Sigma, float)
+    rules = rules_of(R, ivar)
+    _refuse_unit_roots(rules[0], o)
+    m = Order3(rules, third_rules_of(R, ivar), Sigma)
+    return _results(R, rules, Sigma, ivar, m.even, m, o, out)
 
 
 # ----------------------------------------------------------------------------------------------------- finite samples

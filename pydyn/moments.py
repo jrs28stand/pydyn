@@ -958,16 +958,20 @@ def _resF(a, r, c):
     return np.reshape(a, (r, c), order="F")
 
 
-def _pruned_order3(R, Sigma, ivar, o, out=None):
+def _pruned_order3(R, Sigma, ivar, o, out=None, system=False):
     """Order-3 pruned-state-space moments (``pruned_state_space_system.m`` with order 3, no derivatives).
 
     Returns ``(E_y, Var_y, Corr_y, Corr_yi)`` for the variables ``ivar``. Literal port: vec/reshape are
-    column-major as in MATLAB."""
+    column-major as in MATLAB.  ``out``, ``system`` and the default mode: as :func:`_pruned_order2`."""
     nar = o["ar"]
     dr = R.dr
     need = ("ghxx", "ghxu", "ghuu", "ghs2", "ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss")
     if not all(k in dr for k in need):
         raise ValueError("third-order decision rules (ghxxx, ghxxu, ghxuu, ghuuu, ghxss, ghuss) are needed")
+    from . import reflapack
+    if not system and reflapack.regroup():
+        from .pruned_moments import pruned_order3
+        return pruned_order3(R, Sigma, ivar, o, out)
     x, u = R.nspred, R.nexo
     indx = R.index_states
     indy = R.inv_order_var[ivar]
