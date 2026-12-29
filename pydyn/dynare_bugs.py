@@ -264,6 +264,10 @@ _LIST = [
     _b("redux-updated-after-missing-period",
        "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
        "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),
+    _b("slice-loglinear-initial-states-in-levels",
+       "loglinear with draw_init_state_with_rotated_slice: slice_sampler.m moves the levels of the initial states along the eigenvectors of "
+       "the covariance of their logs, although their density is one of the logs: their posterior means are off by about one variance, and "
+       "states tied by exact relations leave them"),
     _b("slice-initial-states-fixed-values",
        "slice_sampler.m and rotated_slice_sampler.m keep the values of the estimated initial states while a parameter moves: when the states "
        "obey exact relations, points are evaluated where the states contradict them, or after a projection whose change of variables is not "

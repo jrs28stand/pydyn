@@ -237,8 +237,27 @@ class InitStates:
         sd = np.sqrt(D)
         WR = sd * 3
         rth = np.column_stack([[norminv(1e-10, 0.0, x) for x in sd], [norminv(1 - 1e-10, 0.0, x) for x in sd]])
+        in_logs = self.loglinear and not dynare_bug("slice-loglinear-initial-states-in-levels", self.replicate_bugs)
+        if in_logs:
+            # the covariance and the density of the states are those of their logs: the logs move along the eigenvectors, which also
+            # keeps the relations between tied states
+            def levels(y):
+                x = np.array(y, float)
+                x[self.index] = _exp(x[self.index])
+                return x
+            in_levels, reject_levels = logpost, rejection
+
+            def logpost(y):
+                return in_levels(levels(y))
+            if rejection is not None:
+                def rejection(y, threshold):
+                    return reject_levels(levels(y), threshold)
+            theta = np.array(theta, float)
+            theta[self.index] = _log(theta[self.index])
         th, fx, nev = rotated_slice_iteration(logpost, theta, lb, ub, V1, WR, r, rejection=rejection,
                                               rejection_penalty=rejection_penalty, rthetaprior=rth)
+        if in_logs:
+            th = levels(th)
         return th, fx, nev[:nslice]
 
     def tied(self, theta):

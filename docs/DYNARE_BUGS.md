@@ -177,6 +177,17 @@ Dynare's step is exact. If the covariance becomes singular only in part of the p
 **Checks** (`tests/test_slice_tied_states.py`): both samplers against the exact posterior on a grid, for a relation with an estimated constant, one with an estimated coefficient, and the latter
 under `loglinear`. Outside the tests, all parameters together against the usual estimation. `replicate_dynare_bugs=True` gives Dynare's steps. Ruling of 29 December.
 
+<a id="dynare-bug-slice-loglinear-initial-states-in-levels"></a>
+## `draw_init_state_with_rotated_slice` under `loglinear` (`slice-loglinear-initial-states-in-levels`)
+
+`slice_sampler.m` draws the initial states with the rotated slice along the eigenvectors of their unconditional covariance. Under `loglinear` that covariance, and the
+states' density in the posterior, are those of the logs, but the estimated initial states are levels and `rotated_slice_sampler.m` moves the levels. The
+density then lacks a Jacobian: the posterior means of the logs are too high by about one variance (0.510 and -0.105 for 0.502 and -0.115 in a small model). Steps and bounds are in the
+wrong units, and states tied by exact relations leave them. pydyn moves the logs along the same eigenvectors, with the same steps and bounds: no Jacobian, and the relations hold,
+as in the parameter steps of [`slice-initial-states-fixed-values`](#dynare-bug-slice-initial-states-fixed-values). The same holds with several modes. The default draw
+(`draw_init_state_from_smoother`) is not affected. Checked against the exact distribution, free and tied states (`tests/test_slice_loglinear_states.py`).
+`replicate_dynare_bugs=True` moves the levels. Ruling of 29 December.
+
 <a id="dynare-bug-hssmc-final-resampling-log-posterior"></a>
 ## Last resampling of `hssmc` (`hssmc-final-resampling-log-posterior`)
 
