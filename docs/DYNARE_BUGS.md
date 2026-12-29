@@ -1643,3 +1643,32 @@ forecast of `log(y)`, about 0.69, is 0.97 in period 1, then 1.20, 1.36, 1.48, 1.
 **What pydyn does.** `ghud` is divided by the steady state of the logged variables, and the forecast after estimation goes around the
 logged steady state. The results are those of the same model written in logs by hand. `replicate_dynare_bugs=True` gives Dynare's
 numbers. The warning fires only when a logged variable that a deterministic shock moves has a steady state other than 1.
+
+<a id="dynare-bug-occbin-k-step-variance-regimes"></a>
+## OccBin smoother, k-step-ahead variances (`occbin-k-step-variance-regimes`)
+
+**What Dynare does** (`+occbin/kalman_update_algo_3.m`, the loop after `QQ = R(:,:,2)*QQQ(:,:,3)*transpose(R(:,:,2))`). The
+variance `k` periods ahead uses the transition matrix `T` of each period, but adds the shocks with the impact matrix `R` of the
+next period's regime at every step.
+
+**Example.** Zero lower bound, `filter_step_ahead=[1 2 8]`, `filter_covariance`: two steps ahead the standard deviation of `y` in
+one period is 0.0209 in Dynare and 0.0092 with each period's own rules; eight steps ahead that of `pi` is 0.032 against 0.011.
+The error goes either way.
+
+**What pydyn does.** Each step takes `T` and `R` of its own period. `replicate_dynare_bugs=True` gives Dynare's numbers. This
+reaches `oo_.FilteredVariablesKStepAheadVariances` (also the posterior bands). One step ahead, the means and the likelihood do not
+change. The warning fires only when `filter_covariance` is on and a later period's regime gives another shock term. The shock
+covariance stays that of the next period, as in Dynare.
+
+<a id="dynare-bug-occbin-posterior-duration2"></a>
+## OccBin posterior bands, `duration2` (`occbin-posterior-duration2`)
+
+**What Dynare does** (`estimation/pm3.m`). With two constraints, the third column of the regime bands is filled by the branch for a
+start (`j==1` picks the duration, every other column the start), so `oo_.Smoother.Occbin_Regime.*.duration2` and its figure show
+when the second constraint first binds, less one. `Occbin_Realtime_Regime` is the same.
+
+**Example.** A second constraint that binds from period 1 in every draw: Dynare's `duration2` is zero throughout; the duration is up
+to 8.2 quarters (posterior mean).
+
+**What pydyn does.** `duration2` is the duration, as `duration1` is, in the results and the figures. `replicate_dynare_bugs=True`
+gives the start. The warning fires only when the two differ in some draw and period.

@@ -1024,6 +1024,7 @@ class _Update:
     etahat: np.ndarray = None
     alphahat: np.ndarray = None
     cycled: bool = False            # the regime search cycled (and filter.periodic_solution went on)
+    P_own: tuple = None             # as P, each step with its own period's R; None where that is the same as P
 
 
 def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _Update:
@@ -1134,12 +1135,17 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     QQ = R2n @ step.Q3 @ R2n.T
     P_next = T2n @ P_t @ T2n.T + QQ
     Pk = [P_t, P_next]
-    for j in range(2, nk + 1):       # k steps ahead: the regimes' transitions, the shocks of period t + 1 throughout (as Dynare)
-        Tj = ctx.rule(out.ss[j])[0]
+    own, P_own = [P_t, P_next], False
+    for j in range(2, nk + 1):       # k steps ahead: T of period t + j; Dynare keeps the R of period t + 1 (the shock covariance too)
+        Tj, Rj, _ = ctx.rule(out.ss[j])
         Pk.append(Tj @ Pk[-1] @ Tj.T + QQ)
+        QQj = Rj @ step.Q3 @ Rj.T
+        P_own = P_own or bool(np.abs(QQj - QQ).max(initial=0.0) > 1e-12 * np.abs(QQ).max(initial=0.0))
+        own.append(Tj @ own[-1] @ Tj.T + QQj)
     return _Update(error_flag=error_flag, lik=float(lik), regimes=tuple(regs[:3]), a=a, a1=up["a1"],
                    P=tuple(Pk), P1_2=up["P1_2"], v2=up["v2"], Fi2=up.get("Fi2"), Ki2=up.get("Ki2"),
-                   T=(T1, T2n), R=(R1, R2n), C=(C1, C2n), etahat=up["etahat2"], alphahat=up["alphahat"], cycled=is_periodic)
+                   T=(T1, T2n), R=(R1, R2n), C=(C1, C2n), etahat=up["etahat2"], alphahat=up["alphahat"], cycled=is_periodic,
+                   P_own=tuple(own) if P_own else None)
 
 
 def _as_tuple(guess):
@@ -1681,8 +1687,13 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             if aKk is not None:
                 for j in range(nk):
                     aKk[j, :, t + j] = res.a[:, 1 + j]
-                    if PKk is not None:
-                        PKk[j, :, :, t + j] = res.P[1 + j]
+                if PKk is not None:
+                    Pk = res.P
+                    if res.P_own is not None and not dynare_bug("occbin-k-step-variance-regimes",
+                                                                getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model):
+                        Pk = res.P_own
+                    for j in range(nk):
+                        PKk[j, :, :, t + j] = Pk[1 + j]
             vv[di, i] = res.v2[di]
             if univariate:
                 Fi[di, i] = res.Fi2[di]
