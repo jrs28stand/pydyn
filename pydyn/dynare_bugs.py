@@ -250,6 +250,10 @@ _LIST = [
     _b("draw-init-state-loglinear-rw-center",
        "draw_init_state_from_smoother.m under loglinear: after an accepted draw (line 314) the random-walk centre is set to a level "
        "deviation, store_endo_initial_state.values - dr.ys, where lines 216-220 treat it as a log deviation"),
+    _b("init-state-draw-no-proposal-density",
+       "draw_init_state_from_smoother.m proposes initial states from the smoother's distribution, independently of the current ones, but "
+       "accepts them with the ratio of the posteriors alone and stops after a given number of acceptances: their posterior is too narrow "
+       "(about 0.76 of the right standard deviation in a linear model)"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
