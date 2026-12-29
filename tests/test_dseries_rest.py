@@ -204,3 +204,10 @@ def test_spreadsheets_and_saved_tags(tmp_path):
     saved = loadmat(DATA / "tagged.mat")
     assert cells(out["g"]) == cells(out["g2"]) == cells(saved["TAGS__"][0, 0]["u"]) == ["", "B", 5.0]
     np.testing.assert_array_equal(out["d"], saved["DATA__"])
+
+
+def test_hptrend_of_a_long_series_needs_no_square_matrix():
+    """The band solver (Octave's ``D \\\\ y``, bit for bit): 200,000 periods, where the full matrix would take 300 GB (found by JDyn)."""
+    y = np.cumsum(np.ones((200000, 1)), axis=0)
+    h = D._hptrend_data(D.DSeries(y, ["y"], D.Date.parse("2000Q1"), ["y"]), 1600.0, "t")
+    assert np.allclose(h, y, rtol=1e-9)
