@@ -964,6 +964,10 @@ def _concat_nd(vals, d, hv):
 
 
 def _concat(vals, d):
+    if len(vals) == 2:                                    # x = [x; number]: a vector that grows in a loop
+        a, b = vals
+        if type(a) is np.ndarray and type(b) is _F and a.dtype == np.float64 and a.ndim == 2 and a.size > 1 and a.shape[1 - d] == 1:
+            return ret(np.concatenate([a, arr(b)], axis=d))
     what = "vertical" if d == 0 else "horizontal"
     if any(isinstance(v, Cell) for v in vals):
         vals = [v for v in vals if not (isinstance(v, np.ndarray) and v.size == 0) and not (isinstance(v, str) and v == "")
