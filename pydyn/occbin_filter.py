@@ -1200,7 +1200,7 @@ def _findmin(ctx, step):
     at the minimum, or None if it fails."""
     di = step.di2
     Z = ctx.Z
-    err_index = np.flatnonzero(np.diag(ctx.Q) != 0)
+    err_index = np.flatnonzero(np.diag(step.Q2) != 0)         # findmin.m: Qt(:,:,2), the shocks of this period
     obs = np.argmax(Z[di] != 0, axis=1)
     obs_decl = ctx.r[obs]
     current_obs = step.y2[di] + ctx.ob.ys[obs_decl]
@@ -1353,7 +1353,7 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     last = len(data_index)
     lik = np.zeros(last)
     P = np.tril(P0) + np.tril(P0, -1).T                  # missing_observations_kalman_filter.m: P = tril(P) + tril(P,-1)'
-    QQ = mt(mt(R, Q), R, tb=True)
+    QQ = mt(mt(R, Q), R, tb=True)                        # heteroskedastic_filter: Q is the first period's, as Dynare
     if lik_init == 2 and harvey == 0 and fpou == 1:
         P = mt(mt(T, P), T, tb=True) + QQ
     oldK = None
@@ -1361,6 +1361,8 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     log_dF = 0.0
     for t in range(1, last + 1):
         di = np.asarray(data_index[t - 1], int)
+        if ctx.Qv is not None:                           # Qvec(:,:,t+1); no steady-state shortcut
+            QQ = mt(mt(R, ctx.Qv[:, :, t]), R, tb=True)
         if not notsteady:
             lik[t - 1] = log_dF + len(di) * LOG2PI
         elif di.size == 0:
@@ -1394,7 +1396,7 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
             lik[t - 1] = log_dF + len(di) * LOG2PI
             K = mt(mt(P, z.T), iF)
             P = mt(mt(T, P - mt(mt(K, z), P)), T, tb=True) + QQ
-            if t >= no_more_missing:
+            if t >= no_more_missing and ctx.Qv is None:
                 kv = K.ravel(order="F")
                 notsteady = oldK is None or float(np.max(np.abs(kv - oldK))) > riccati_tol
                 oldK = kv
@@ -1510,7 +1512,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         a1[:, i] = a
         P1[i] = P
         C, R, T = CC[t], RR[t], TT[t]
-        QQ = R @ ctx.Qt(i) @ R.T
+        QQ = R @ ctx.Qt(i) @ R.T          # univariate filter at t = 1 (missing_DiffuseKalmanSmootherH3_Z.m)
         if t == 1:
             Pinit, ainit = P1[0].copy(), a1[:, 0].copy()
         di = data_index[i]
@@ -1550,7 +1552,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                     PKk[j, :, :, t + j] = Pf
             continue
         if t < fpou or not use_updated:
-            # the linear branch (Dynare uses it before first_period_occbin_update)
+            # the linear branch (Dynare uses it before first_period_occbin_update): the prediction of period t + 1 has that
+            # period's shock covariance (heteroskedastic_filter: Qvec(:,:,t+1))
+            QQ = R @ ctx.Qt(t) @ R.T
             if len(di) == 0:
                 a = T @ a + C
                 P = T @ P @ T.T + QQ

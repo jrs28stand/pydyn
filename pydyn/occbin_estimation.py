@@ -292,8 +292,6 @@ class OccbinEstimation(Estimation):
         if ctx.Qv is not None and _ppf.requested(self.occbin_options):
             raise NotImplementedError("the OccBin particle filter with heteroskedastic_filter is not supported by pydyn (its "
                                       "particles are drawn with constant shock variances)")
-        if ctx.Qv is not None and self._base_value is not None:
-            self._base_value = None             # the bound of likelihood_base_value is for constant shock variances: no early stop
         return ctx, Q, Hm
 
     def _qvec(self, Q):
