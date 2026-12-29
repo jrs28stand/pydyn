@@ -1324,7 +1324,7 @@ static void chsolve(int r, const double *L, int m, double *x)
  * A direction of relative variance w (largest: w0) keeps the share (c^2 / (w^2 + c^2))^2 with c = 1e-7 w0.  Where every direction is either well
  * determined (w > 1e-5 w0) or an exact linear combination of the others, that is the projection on the complement plus c^4 (A'A)^-4 z, from the
  * normal equations applied twice; else by the singular value decomposition as in Python.  Returns the number of directions, -1: LAPACK failed */
-static int project(int m, int k, int N, double *A, double *z, int k_left)
+int pydyn_enkf_project(int m, int k, int N, double *A, double *z)
 {
     double *sd = (double *)xmalloc(sizeof(double) * (size_t)(m + 1)), mx = 0.0;
     int m1 = 0, r = 0, out = 0;
@@ -1409,7 +1409,7 @@ static int project(int m, int k, int N, double *A, double *z, int k_left)
             for (int it = 0; it < 4; it++) { chsolve(r, LT, k, y2); chsolve(r, Kr, k, y2); }
             mul(1, 0, k, N, r, 1.0, y2, k, Ar, N, 1.0, zz, N);
         }
-        if (good && N > k_left + r + 1) memcpy(z, zz, sizeof(double) * (size_t)k * (size_t)N);
+        if (good && N > k + r + 1) memcpy(z, zz, sizeof(double) * (size_t)k * (size_t)N);
         out = r;
     }
     free(pv); free(K);
@@ -1431,7 +1431,7 @@ static int project(int m, int k, int N, double *A, double *z, int k_left)
         for (int j = 0; j < N; j++) Un[(size_t)out * (size_t)N + (size_t)j] *= sqrt(f);
         out++;
     }
-    if (!info && N > k_left + out + 1) for (int it = 0; it < 2; it++) {
+    if (!info && N > k + out + 1) for (int it = 0; it < 2; it++) {
         mul(0, 1, k, out, N, 1.0, z, N, Un, N, 0.0, c1, out);
         mul(0, 0, k, N, out, -1.0, c1, out, Un, N, 1.0, z, N);
     }
@@ -1449,7 +1449,7 @@ static int shocks_of(enkf_t *h, wk_t *k, int t)
     if (!h->orth || !nx || N <= nx + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
     for (int i = 0; i < m; i++) { const double *a = i < ns ? st + (size_t)i * nn : h->U + (size_t)(i - ns) * nn; scaled(N, 1.0, a, rowsum(N, a) / N, k->A + (size_t)i * nn); }
     for (int i = 0; i < nx; i++) { const double *a = Z + (size_t)i * nn; scaled(N, 1.0, a, rowsum(N, a) / N, z + (size_t)i * nn); }
-    const int r = project(m, nx, N, k->A, z, nx);
+    const int r = pydyn_enkf_project(m, nx, N, k->A, z);
     if (r < 0) return -1;
     if (N <= nx + r + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
     double *S = k->K, *w = S + nx * nx, *R = w + nx, *R2 = R + nx * nx;

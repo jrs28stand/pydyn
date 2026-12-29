@@ -34,6 +34,8 @@ def library():
     if L is not None and not _ready[0]:
         for f in (L.pydyn_enkf_run, L.pydyn_enkf_step):
             f.restype, f.argtypes = _i, [_vp, _vp]
+        L.pydyn_enkf_project.restype = _i
+        L.pydyn_enkf_project.argtypes = [_i] * 3 + [_vp] * 2
         L.pydyn_enkf_burnin.restype = None
         L.pydyn_enkf_burnin.argtypes = [_i] * 6 + [_vp] * 11
         L.pydyn_enkf_free.restype = None
