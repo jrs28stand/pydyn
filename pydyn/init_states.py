@@ -60,6 +60,7 @@ class InitStates:
         # OccBin's piecewise Kalman filter is the likelihood (options_.occbin.likelihood.status)
         self.occbin = bool(getattr(est, "uses_piecewise_kalman_filter", lambda: False)())
         self.last_occbin_smoother = None
+        self._tied = False
         self.last_draw = None                               # the corrected draw's last call: proposals and acceptances by kind
         self.n_calls = {"pstar": 0, "set_init_state": 0, "draw": 0, "smoother": 0}
 
@@ -239,6 +240,55 @@ class InitStates:
         th, fx, nev = rotated_slice_iteration(logpost, theta, lb, ub, V1, WR, r, rejection=rejection,
                                               rejection_penalty=rejection_penalty, rthetaprior=rth)
         return th, fx, nev[:nslice]
+
+    def tied(self, theta):
+        """Whether the states obey exact relations (a singular unconditional covariance) at ``theta``: the parameter steps of the slice
+        samplers then go through :meth:`standardised` (Dynare bug slice-initial-states-fixed-values), from the first time on."""
+        if not self._tied:
+            Pstar, info = self.get_pstar(theta)
+            self._tied = not info and len(self._range(Pstar)[1]) < len(self.mf0)
+        return self._tied and not dynare_bug("slice-initial-states-fixed-values", self.replicate_bugs)
+
+    def _range(self, Pstar):
+        """The eigenvectors and the variances of the states' unconditional covariance above set_init_state.m's tolerances."""
+        P0 = Pstar[np.ix_(self.mf0, self.mf0)]
+        UP, sv = np.linalg.svd(0.5 * (P0 + P0.T))[:2]
+        keep = np.flatnonzero(sv > self.kalman_tol)
+        keep = keep[:int(np.sum(sv[keep] / sv[keep[0]] > self.eps))] if keep.size else keep
+        return UP[:, keep], sv[keep]
+
+    def standardised(self, theta, r):
+        """For a step in the other parameters: the states in deviations from the steady state (logs under loglinear) are
+        ``a = P^(1/2) c``, ``P`` their unconditional covariance and ``c`` standard normal a priori, and ``c`` is held fixed while
+        the parameters move.  Returns ``trial(theta) -> (theta with the states that belong to it, minus the log prior density of
+        the states)``: the posterior density of the parameters given ``c`` is the log posterior plus that number, with no
+        Jacobian, and every trial point satisfies the relations between the states of its own parameters.  ``trial`` gives
+        ``-inf`` where the model has no solution or a state leaves its bounds.  The components of ``c`` that do not enter ``a`` are drawn
+        from their distribution."""
+        IB, sv_ = self.index, self.state_var
+
+        def steady(x):
+            ys = self.ys_of(x)[sv_]
+            return _log(ys) if self.loglinear else ys
+
+        def trial(x):
+            x = np.array(x, float)
+            Pstar, info = self.get_pstar(x)
+            if info:
+                return x, -np.inf
+            U, var = self._range(Pstar)
+            w = U.T @ c
+            v = steady(x) + U @ (np.sqrt(var) * w)
+            x[IB] = _exp(v) if self.loglinear else v
+            if not (np.all(x[IB] >= self.slb[IB]) and np.all(x[IB] <= self.sub[IB])):
+                return x, -np.inf
+            return x, 0.5 * float(np.sum(np.log(var)) + w @ w)
+        x0 = np.asarray(theta, float)
+        U, var = self._range(self.get_pstar(x0)[0])
+        a = (_log(x0[IB]) if self.loglinear else x0[IB]) - steady(x0)
+        z = np.asarray(r.randn(len(IB)), float).reshape(-1)
+        c = U @ (U.T @ a / np.sqrt(var)) + z - U @ (U.T @ z)
+        return trial
 
     def _occbin_smoothed_initial_state(self, theta):
         """``occbin.DSGE_smoother`` at ``theta`` as draw_init_state_from_smoother.m runs it (``lik_init = 1``, the estimated initial

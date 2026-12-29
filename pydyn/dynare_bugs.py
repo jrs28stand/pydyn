@@ -261,6 +261,10 @@ _LIST = [
     _b("redux-heteroskedastic",
        "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
        "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("slice-initial-states-fixed-values",
+       "slice_sampler.m and rotated_slice_sampler.m keep the values of the estimated initial states while a parameter moves: when the states "
+       "obey exact relations, points are evaluated where the states contradict them, or after a projection whose change of variables is not "
+       "accounted for, and the posterior of the parameters is off"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),

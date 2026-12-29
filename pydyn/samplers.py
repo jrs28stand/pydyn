@@ -583,11 +583,27 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
     log = log or (lambda *_: None)
 
     def rlogpost(x, Zt):
-        return logpost(x) if rejection is None else rejection(x, Zt - rejection_penalty)
+        if extra == -np.inf:
+            return extra
+        return (logpost(x) if rejection is None else rejection(x, Zt - extra - rejection_penalty)) + extra
+
+    def flogpost(x):
+        return logpost(x) + extra if extra > -np.inf else extra
+
+    def move(th0):
+        """The trial point with the initial states that belong to its parameters."""
+        nonlocal icheck, extra
+        if states is not None:
+            x, extra = states(th0)
+        else:
+            x, icheck = init_states.set_init_state(th0, ys0)
+        return x
     theta = np.array(theta, float)
     npar = theta.size
     endo_init = init_states is not None
     icheck = False
+    ys0 = states = None
+    extra = 0.0                                   # minus the log prior density of the states (init_states.standardised)
     if endo_init:
         lb, ub = np.array(lb, float), np.array(ub, float)
         idx0 = int(init_states.index[0]) if len(init_states.index) else 0
@@ -630,8 +646,12 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
         theta0 = theta.copy()
         if XLB == XUB:
             continue
+        if endo_init and init_states.tied(theta):
+            states = init_states.standardised(theta, r)
+            theta0 = move(theta0)
+            theta = theta0.copy()
         fxold = logpost(theta)
-        if endo_init:
+        if endo_init and states is None:
             ys0 = init_states.ys_of(theta)
         if not np.isfinite(fxold):
             log(f"slice_sampler:: Iteration {it} started with bad parameter set (fval is inf or nan)")
@@ -646,8 +666,14 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             W = W1[k]
             xold = theta[k]
             XLB, XUB = lb[k], ub[k]
+            if states is not None:
+                states = init_states.standardised(theta, r)
+                theta0 = move(theta)
+                theta = theta0.copy()
+                fxold = logpost(theta)
         neval[k] += 1
-        Z = fxold + math.log(r.rand())
+        start, extra0 = theta.copy(), extra
+        Z = fxold + extra + math.log(r.rand())
         u = r.rand()
         L = max(XLB, xold - W * u)
         R = min(XUB, L + W)
@@ -655,7 +681,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             theta[k] = L
             if endo_init:
                 theta0[k] = L
-                theta, icheck = init_states.set_init_state(theta0, ys0)
+                theta = move(theta0)
             fxl = rlogpost(theta, Z)
             neval[k] += 1
             if fxl <= Z:
@@ -670,8 +696,8 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 theta[k] = L
                 if endo_init:
                     theta0[k] = L
-                    theta, icheck = init_states.set_init_state(theta0, ys0)
-                fxl = logpost(theta)
+                    theta = move(theta0)
+                fxl = flogpost(theta)
                 icount = 0
                 while (np.isinf(fxl) or np.isnan(fxl)) and icount < 300:
                     icount += 1
@@ -679,14 +705,14 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                     theta[k] = L
                     if endo_init:
                         theta0[k] = L
-                        theta, icheck = init_states.set_init_state(theta0, ys0)
-                    fxl = logpost(theta)
+                        theta = move(theta0)
+                    fxl = flogpost(theta)
         neval1 = neval[k]
         while R < XUB:
             theta[k] = R
             if endo_init:
                 theta0[k] = R
-                theta, icheck = init_states.set_init_state(theta0, ys0)
+                theta = move(theta0)
             fxr = rlogpost(theta, Z)
             neval[k] += 1
             if fxr <= Z:
@@ -697,8 +723,8 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 theta[k] = R
                 if endo_init:
                     theta0[k] = R
-                    theta, icheck = init_states.set_init_state(theta0, ys0)
-                fxr = logpost(theta)
+                    theta = move(theta0)
+                fxr = flogpost(theta)
                 icount = 0
                 while (np.isinf(fxr) or np.isnan(fxr)) and icount < 300:
                     icount += 1
@@ -706,8 +732,8 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                     theta[k] = R
                     if endo_init:
                         theta0[k] = R
-                        theta, icheck = init_states.set_init_state(theta0, ys0)
-                    fxr = logpost(theta)
+                        theta = move(theta0)
+                    fxr = flogpost(theta)
         fxsim = Z - 1
         while fxsim < Z:
             u = r.rand()
@@ -715,7 +741,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             theta[k] = xsim
             if endo_init:
                 theta0[k] = xsim
-                theta, icheck = init_states.set_init_state(theta0, ys0)
+                theta = move(theta0)
             fxsim = rlogpost(theta, Z)
             neval[k] += 1
             if xsim > xold:
@@ -726,14 +752,18 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 log(f"The sampling for parameter number {it} is taking too long as the sampling set is too tight. "
                     "Check the prior.")
                 islow[k] = True
+                if states is not None:
+                    theta, extra = start, extra0
                 theta[k] = xold
-                fxsim = fxold
+                fxsim = fxold + extra
                 break
+        fxsim = fxsim - extra
+        extra = 0.0
         if np.isinf(fxsim) or np.isnan(fxsim):
             theta[k] = xold
             fxsim = fxold
             log("SLICE: posterior density is infinite. Reset values at initial ones.")
-        if endo_init and icheck:
+        if endo_init and icheck and states is None:
             theta, fxsim, neval_init = init_states.draw((False, 1), theta, fxsim, r)
             neval[idx0] += neval_init
             if np.isinf(fxsim) or np.isnan(fxsim):
@@ -780,7 +810,9 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, r
     ``set_init_state``, and the states are drawn from the smoother after a direction whose last point was projected.  Returns
     ``(theta, fxsim, neval)``, ``neval`` over the parameters."""
     def rlogpost(x, Zt):
-        return logpost(x) if rejection is None else rejection(x, Zt - rejection_penalty)
+        if extra == -np.inf:
+            return extra
+        return (logpost(x) if rejection is None else rejection(x, Zt - extra - rejection_penalty)) + extra
     theta = np.array(theta, float)
     npar = V1.shape[1]
     neval = np.zeros(len(theta))
@@ -788,13 +820,19 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, r
     endo = init_states is not None
     IP = np.setdiff1d(np.arange(len(theta)), init_states.index) if endo else np.arange(len(theta))
     icheck = False
-    ys0 = None
+    ys0 = states = None
+    extra = 0.0                                   # minus the log prior density of the states (init_states.standardised)
 
     def trial(base, xs, v):
+        nonlocal icheck, extra
         th = base + xs * v
         if not endo:
             return th
-        nonlocal icheck
+        if states is not None:
+            th1 = base.copy()
+            th1[IP] = th[IP]
+            th1, extra = states(th1)
+            return th1
         th1 = base.copy()
         th1[IP] = th[IP]
         th2, icheck = init_states.set_init_state(th1, ys0)
@@ -811,11 +849,15 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, r
             XLB = float(np.nanmax(tb[:, 0]))          # MATLAB's max and min ignore NaN
             XUB = float(np.nanmin(tb[:, 1]))
         W = (XUB - XLB) if W1 is None else W1[it]
+        if endo and init_states.tied(theta):
+            states = init_states.standardised(theta, r)
+            theta0, extra = states(theta)
+            theta = theta0.copy()
         fxold = logpost(theta)
-        if endo:
+        if endo and states is None:
             ys0 = init_states.ys_of(theta)
         neval[it] += 1
-        Z = fxold + math.log(r.rand())
+        Z = fxold + extra + math.log(r.rand())
         u = r.rand()
         L = max(XLB, xold - W * u)
         R = min(XUB, L + W)
@@ -844,7 +886,9 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, r
                 R = xsim
             else:
                 L = xsim
-        if endo and icheck:
+        fxsim = fxsim - extra
+        extra = 0.0
+        if endo and icheck and states is None:
             theta, fxsim, neval_init = init_states.draw((False, 1), theta, fxsim, r)
             neval[it] += neval_init
     return theta, fxsim, neval
