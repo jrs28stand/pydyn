@@ -1,7 +1,17 @@
 # Do the likelihood filters recover known parameters?  Three models with an occasionally binding bound
 
-**Interim, 26 December 2026.  The main case (1% measurement error, told correctly) is complete for ten datasets; the measurement error
-cases for five.  The run goes on to twenty datasets (eight for sw).**
+**Finished 29 December 2026, except the posterior sampling (section 7), which is running.**
+
+## In short
+1. **The two second-order filters (ensemble and particle) recover impulse responses best** on the nonlinear New Keynesian model, and agree
+   with each other.  The particle filter costs 25 times as much there.
+2. **Ignoring the bound, or treating it as piecewise linear, can give parameters at which the nonlinear model has no solution:** on 10 and 8
+   of 20 datasets of that model.  It never happens with the second-order filters.
+3. **Tell the filter about measurement error, or let it be estimated.**  Told much too little, every filter is far off, and the particle
+   filter's responses suffer more than the ensemble filter's.
+4. **The ensemble filter gives no likelihood at all on 4 of 20 (nkbase) and 2 of 8 (sw) datasets**, not even at the true parameters.
+   The particle filter always gives one.
+5. **On the linear model (sw) the piecewise and the ensemble filter are equally good**, and both beat ignoring the bound slightly.
 
 ## Question
 Data are simulated from a model with a bound that binds some of the time.  Parameters are then estimated by maximum
@@ -29,51 +39,107 @@ variance is 0, 1 or 5% of each series' variance.  Parameters are held at the tru
 c and d start from the estimate of e and then search without derivatives.  Because b and d can use starting points that
 a user would not have (the truth), the tables say how often this changed the answer.
 
-## Results so far (main case, datasets 1 to 10)
+## 1. Parameters (1% measurement error, told correctly)
+Median over parameters of the relative root mean squared error, and coverage of the 95% intervals (mean over parameters):
 
-**Parameters.**  Median over parameters of the relative root mean squared error, in %:
-
-| model (datasets) | a | b | c | d | e |
+| model (datasets where all methods have an estimate) | a | b | c | d | e |
 |---|---|---|---|---|---|
-| borrow (11) | 8.7 | 14.1 | 12.0 | 8.2 | 12.4 |
-| nkbase (10) | 16.1 | 7.6 | - | 7.6 | 7.9 |
-| sw (6; e has no likelihood at the start in the other two) | 16.5 | 11.7 | - | - | 12.0 |
+| borrow (20) | 8.3% / 0.81 | 13.1% / 0.69 | 12.4% / 0.66 | 7.3% / 0.97 | 10.7% / 0.94 |
+| nkbase (16) | 17.1% / 0.67 | 7.1% / 0.82 | - | 7.6% / 0.84 | 7.5% / 0.86 |
+| sw (6) | 16.5% / 0.83 | 11.7% / 0.91 | - | - | 12.0% / 0.89 |
 
-The median hides what goes wrong on nkbase.  Median error (estimate over truth, minus 1) of the parameters with the largest errors:
+**Method a has an advantage on borrow:** without the limit the data do not identify GAMMAC, so it was held at the truth for a and estimated
+for the others.
+
+Differences in the mean absolute error over parameters, in points, with Monte Carlo standard errors (negative: the first is closer):
+
+| | a - e | a - d | b - e | b - d | e - d |
+|---|---|---|---|---|---|
+| borrow | 0.3 (0.9) | 2.2 (0.7) | 2.7 (1.3) | 4.5 (1.0) | 1.8 (0.5) |
+| nkbase | 22.8 (8.2) | 23.0 (8.2) | 31.6 (12.3) | 31.8 (12.3) | 0.1 (0.4) |
+| sw | 2.4 (0.8) | - | 0.0 (0.5) | - | - |
+
+On nkbase a few parameters make the difference.  Median of estimate over truth, minus 1 (16 datasets):
 
 | nkbase | a | b | e | d |
 |---|---|---|---|---|
-| standard deviation of the demand shock | -34% | +126% | -8% | -9% |
-| standard deviation of the shock phi | 0% (up to 391%) | +84% | +13% | +9% |
-| gammma | -31% | +49% | +17% | +13% |
-| Taylor rule coefficient on inflation | -20% | +4% | -5% | -4% |
+| standard deviation of the demand shock | -34% | +126% | -1% | -9% |
+| standard deviation of the shock phi | +3% (worst 755%) | +74% | +11% | +5% |
+| gammma | +3% (typical error 49%) | +51% | +14% | +11% |
+| Taylor rule coefficient on inflation | -19% | +5% | -2% | -1% |
+| kappa (worst case) | 18 times the truth | 32 times | 39% off | 42% off |
 
-**Impulse responses, every shock of its own estimated size.**  Whole-path error relative to the true response, median over shocks and
-variables, mean over the datasets in which all methods give one, in %.  "At the bound": after three shocks that take the model there
-(borrow: into the slack regime).
+## 2. Impulse responses, every shock
+Each shock at its own estimated size; error of the whole path relative to the true response; median over shocks and variables, then mean over
+the datasets where all methods in the row give a response.  "Other regime": after three shocks that take the model to the bound (nkbase,
+sw) or make the limit slack (borrow).
 
-| | a | b | c | d | e |
-|---|---|---|---|---|---|
-| borrow, normal (10 datasets) | 20 | 37 | 33 | 17 | 16 |
-| borrow, slack (10) | 28 | 64 | 55 | 38 | 34 |
-| nkbase, normal (5) | none for most | 23 | - | 14 | 16 |
-| nkbase, at the bound (5) | none for most | 43 | - | 20 | 22 |
-| sw, normal (6) | 24 | 20 | - | - | 20 |
-| sw, at the bound (5) | 42 | 33 | - | - | 29 |
+| | datasets | a | b | c | d | e |
+|---|---|---|---|---|---|---|
+| borrow, normal | 20 | 19% | 34% | 28% | 15% | 19% |
+| borrow, limit slack | 20 | 25% | 57% | 47% | 33% | 34% |
+| nkbase, normal | 8 | 32% | 24% | - | 12% | 12% |
+| nkbase, at the bound | 7 | 46% | 53% | - | 19% | 19% |
+| sw, normal | 6 | 24% | 20% | - | - | 20% |
+| sw, at the bound | 5 | 42% | 33% | - | - | 29% |
 
-**Estimates at which the model has no solution.**  On nkbase the second-order model with the bound has no solution even without a shock,
-starting from its mean state, at 6 of the 10 estimates of method a and at 5 of the 10 of method b (a horizon of 200 quarters instead of 40
-does not help).  At the estimates of d and e it always has one.  Those datasets are missing from the table above, which therefore
-flatters a and b.  `data/irf_failed.jsonl` lists them.
+- nkbase: d and e are closer than a and b on every one of these datasets, for every shock.  At the bound the worst are the responses to the
+  technology and investment shocks (b: 70 to 81%; e: 18 to 44%).  Those to the monetary policy shock differ least between b and e
+  there (18 and 9%): **a comparison of the policy rate shock alone would have missed most of the difference.**
+- sw: at the bound a and b miss the responses to the technology and government shocks (62 to 84%; e: 27 to 32%); few datasets.
+- `irf_summary.py` prints all of it by shock.
 
-**Measurement error** (five datasets): told too little, the error of the estimates at least doubles in most cases on borrow and sw;
-estimating its size costs little.  Told none, a and b have no usable likelihood on nkbase.
+## 3. Estimates at which the model has no solution
+nkbase, second-order model with the bound, from its mean state without any shock (at the bound in brackets), of 20 estimates: a 10 (12),
+b 8 (10), d 0, e 0 of 16.  A horizon of 200 quarters instead of 40 does not help (checked on datasets 1 to 10).  Those datasets are not in the
+table of section 2, which therefore flatters a and b.  `data/irf_failed.jsonl` lists them.
 
-**Levels of the likelihood cannot be compared between filters.**  At the true parameters and order 2 the ensemble filter is 18 to 44 log
-points below the particle filter on borrow and 5 to 16 below on nkbase.
+## 4. Measurement error
+Median error of the estimates in %, over the datasets where the method has an estimate in every case.  "5, told 1": the data have measurement
+error of 5% of each series' variance, the filter is told 1%.  For e, "none" means 0.1%.
 
-Note that the data come from the second-order solution, which is what d and e assume; a, b and c use a first-order one.  Part of their
-disadvantage on borrow and nkbase is that, not the treatment of the bound.
+| | none, told none | 1, told 1 | 1, estimated | 1, told none | 5, told 5 | 5, estimated | 5, told 1 | 5, told none |
+|---|---|---|---|---|---|---|---|---|
+| borrow a (20) | 5.7 | 6.1 | 12.8 | 12.0 | 13.2 | 16.3 | 26.0 | 32.0 |
+| borrow b (12) | 7.3 | 6.9 | 7.9 | 14.5 | 8.8 | 8.9 | 26.5 | 39.6 |
+| borrow e (20) | 5.4 | 5.5 | 6.2 | 7.5 | 7.7 | 8.1 | 20.5 | 25.9 |
+| nkbase a (5) | 7.7 | 8.8 | 6.4 | 7.7 | 10.4 | 6.5 | 10.7 | 7.7 |
+| nkbase e (5) | 4.1 | 4.9 | 4.4 | 7.4 | 5.8 | 5.0 | 12.0 | 11.6 |
+| sw a (8) | 7.0 | 9.8 | 9.9 | 12.0 | 10.0 | 13.5 | 16.8 | 27.3 |
+| sw b (8) | 6.6 | 7.7 | 8.7 | 10.4 | 7.4 | 11.3 | 15.5 | 24.2 |
+| sw e (5) | 6.7 | 8.1 | 8.8 | 9.8 | 8.4 | 10.7 | 16.5 | 23.0 |
+
+- The nkbase row of a rests on the few datasets where it has a likelihood when told none (5 of 16) and should not be read as robustness.
+- **Told none, methods often have no likelihood:** a on nkbase on 10 or 11 of 16 datasets; b on 7 of 20 on borrow and on nkbase on 4, 12 and
+  16 of 16 (true error 0, 1, 5%).
+- **Told 1% when it is 5%, the particle filter's responses are worse than the ensemble filter's** (borrow, normal: d 62%, e 43%, b 75%,
+  a 27%), although its parameters are closer (rmse 18 against 24%).  The intervals of all methods are far too narrow (coverage 0.27 to 0.50).
+
+## 5. Where the filters fail
+- **Ensemble filter:** no likelihood at the default start nor on the way back to the truth on 4 of 20 datasets (nkbase) and 2 of 8 (sw) in
+  the main case, 11 of 16 on nkbase when told almost none of a 5% error.
+- **Piecewise filter:** the regime search goes in circles on every borrow dataset (158 of 3,000 quarters at the estimates, 185 at the
+  truth), on 16 of 20 nkbase estimates (54 quarters) and 6 of 8 sw estimates (10 quarters).  Dynare then goes on with a state that fits no regime
+  (`pkf-cycle-two-states`), so the borrow results of b partly reflect that.  Its likelihood also has jumps, and a gradient search stalls; the
+  simplex search from three starts was needed.
+- **Particle filter:** no collapse in the main run with the corrected filter.  A first safeguard against collapses compared with the ensemble filter and
+  wrongly rejected correct likelihoods on two borrow datasets at order 1; the ensemble filter was 87 log points too high there.
+
+## 6. Cost and levels
+- **Processor time of one estimation (median):** borrow a 1 s, b 4 s, e 25 s, d 8 min; nkbase a 11 s, b 20 s, e 3 min, d 72 min; sw a 13 s,
+  b 40 s, e 14 min.
+- **Likelihood levels cannot be compared between filters.**  At the truth and order 2 the ensemble filter is 18 to 44 log points below the
+  particle filter on borrow (11 datasets) and 5 to 16 below on nkbase (5).
+
+## 7. Posterior sampling
+Running: borrow, datasets 1 to 3, 10,000 draws with b, e and d.
+
+## Read with care
+- The data come from the second-order solution, which d and e assume; a, b and c use a first-order one.  Part of their disadvantage on borrow
+  and nkbase is that, not the treatment of the bound.  sw is linear, and there the methods are close.
+- d starts from the estimate of e.  From independent starts (borrow, datasets 1 to 5) it comes within 0.8 log points and about one standard error.
+  On nkbase two checks from the truth differ by -2.3 and +1.3 log points, and single parameters by up to 5 standard errors.
+- No particle filter on sw (cost).
 
 ## Already measured (before the full run)
 - **What the data can pin down.**  All 7 parameters on borrow; 15 of 16 on nkbase; 23 of 24 on sw.  The sizes of the
@@ -88,7 +154,6 @@ disadvantage on borrow and nkbase is that, not the treatment of the bound.
 - **On borrow the ensemble likelihood is 37 to 44 points below the particle filter's** at the same parameters.
 
 ## Not established
-- The final ranking of the methods: the run is not finished (737 of 1,921 jobs, about 40% of the computing time).
 - How far results from these three models carry to others.
 
 Details, commands and faults found: `soak/recovery2/PLAN.md`.
