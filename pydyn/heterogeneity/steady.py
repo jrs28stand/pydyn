@@ -15,16 +15,29 @@ The step over all grid points is compiled (``_ckernels/hank.c``); :func:`sweep_n
 from __future__ import annotations
 
 import ctypes
+import os
 
 import numpy as np
 
 from .. import _ckernel, reflapack as _rl
+from .._parallel import cpu_count
 from ..matlab import Cell, MatlabError, Struct, _F, is_num, ret
 from . import kernels as K
 from ..dynare_bugs import dynare_bug
 from .load import load, refuse_nan
 
 _vp, _i, _d = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
+
+
+#: grid points per thread below which another thread is not worth starting
+_POINTS_PER_THREAD = 2000
+
+
+def threads(points):
+    """How many threads take one step of the time iteration: one per core for large grids (``PYDYN_PARALLEL=0``: one).  The results do not depend on it."""
+    if os.environ.get("PYDYN_PARALLEL", "1") == "0":
+        return 1
+    return max(1, min(cpu_count(), points // _POINTS_PER_THREAD))
 
 
 class _Tape(ctypes.Structure):
@@ -60,6 +73,7 @@ class Household:
         self.btype = np.where(fl & fu, 3, np.where(fl, 1, np.where(fu, 2, 0))).astype(np.int32)
         self._tapes()
         self.lib = K.lib()
+        self.threads = threads(A["Nsp"])
 
     def _tapes(self):
         H, e = self.H, self.H.equations
@@ -150,7 +164,7 @@ class Household:
             return sweep_numpy(self, old, stop)
         new, code, nfail = np.empty_like(old), ctypes.c_int(0), ctypes.c_int64(0)
         at = self.lib.pydyn_hk_sweep(ctypes.addressof(self.S), old.ctypes.data, new.ctypes.data, 1 if stop else 0, ctypes.addressof(code),
-                                     ctypes.addressof(nfail))
+                                     ctypes.addressof(nfail), self.threads, len(self.r))
         return new, at, code.value
 
 
