@@ -2580,7 +2580,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _store_occbin_regimes(self, smoothers, mcs):
         """pm3.m for ``_occbin_regime`` and ``_occbin_realtime_regime``: per period, the duration and the start of the binding
         regime over the draws.  With two constraints pm3.m's third column (duration2) is computed as a start (``j==1`` picks the
-        duration, any other column the start): as Dynare."""
+        duration, any other column the start): registered bug occbin-posterior-duration2."""
         R = _R()
         k = smoothers[0].occbin_model.k
         gend = smoothers[0].nobs
@@ -2596,11 +2596,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 for t in range(gend):
                     for j in range(len(names)):
                         reg, start = hist[t][j // 2]
-                        if j == 0:
-                            X[b, t, j] = start[-1] - 1
-                        else:
-                            on = [i for i, v in enumerate(reg) if v == 1]
-                            X[b, t, j] = start[on[0]] - 1 if on else 0
+                        on = [i for i, v in enumerate(reg) if v == 1]
+                        first = start[on[0]] - 1 if on else 0
+                        if names[j].startswith("start"):
+                            X[b, t, j] = first
+                            continue
+                        X[b, t, j] = start[-1] - 1
+                        if j == 2 and first != X[b, t, j] and dynare_bug(
+                                "occbin-posterior-duration2", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                            X[b, t, j] = first
             s = self._pm3_struct(f"Smoother.{field}", X, names, list(range(len(names))), mcs, None)
             s.pop("density", None)
             self.set_oo("Smoother", R.struct_set(self.oo_["Smoother"], field, s))

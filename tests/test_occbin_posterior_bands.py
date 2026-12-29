@@ -14,7 +14,7 @@ DATA = Path(__file__).resolve().parent / "data" / "occbin_posterior_bands"
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
-@pytest.mark.parametrize("case", ["p1", "p2"])
+@pytest.mark.parametrize("case", ["p1", "p2", "p3"])
 def test_matches_dynare(tmp_path, case):
     for f in ("simdata.mat", case + ".mod"):
         shutil.copy(DATA / f, tmp_path)

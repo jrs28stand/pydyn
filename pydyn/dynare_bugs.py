@@ -205,6 +205,12 @@ _LIST = [
     _b("posterior-smoother-auxiliary-loglinear",
        "posterior smoother statistics under loglinear add log(steady state) to the auxiliary variables of lagged and led exogenous "
        "variables, which stay in levels with steady state 0: their draws are -Inf"),
+    _b("occbin-k-step-variance-regimes",
+       "OccBin smoother with filter_covariance: the k-step-ahead covariances (k >= 2) of kalman_update_algo_3.m take the shock "
+       "impact matrix R of the next period's regime at every step"),
+    _b("occbin-posterior-duration2",
+       "pm3.m, posterior bands of the binding regimes with two constraints: duration2 is computed as the start of the second "
+       "regime, not its duration"),
     _b("backward-lagged-exogenous-history",
        "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
        "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),

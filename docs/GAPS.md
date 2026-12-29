@@ -97,7 +97,7 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
 - **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
-  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`.
+  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`.
 - **Estimation**: `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
@@ -149,8 +149,9 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
 
 - Until 25 December 2026 the OccBin likelihood and smoother ignored `heteroskedastic_filter` without saying so (constant shock
   variances). Fixed.
-- As Dynare, the k-step covariances beyond one step use the shock impact matrix and the shock covariance of the next period at
-  every step (`kalman_update_algo_3.m`). It looks wrong when the regime or the variances change. For the owner's ruling.
+- The k-step covariances beyond one step take each period's own shock impact matrix
+  ([`occbin-k-step-variance-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-k-step-variance-regimes)). The shock covariance is still that
+  of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used.
 - With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
   (which runs that one univariate) returns results.
 - When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
@@ -164,7 +165,6 @@ state of each draw is drawn at random, with Dynare's random numbers.
 
 Kept as Dynare, for the owner's ruling:
 
-- With two constraints the band called `duration2` holds the start of the second regime, not its duration (`pm3.m`).
 - A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
   (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
 
