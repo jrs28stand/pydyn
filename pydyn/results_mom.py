@@ -286,6 +286,8 @@ def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=Tru
         carry("gradient_method", "gradient_epsilon")
     carry("gstep", "trust_region_initial_step_bound_factor", "MaxNumberOfBytes", "marginal_data_density")
     o["occbin"] = Struct(likelihood=Struct(status=_FALSE), smoother=Struct(status=_FALSE))
+    if "mom_standard_errors_method" in options_:                                   # pydyn's own (_mom_se_method)
+        carry("mom_standard_errors_method")
     mm["compute_derivs"] = _FALSE
     mm["vector_output"] = _FALSE
     o["analytic_derivation_mode"] = F(0.0)
@@ -674,6 +676,7 @@ class MethodOfMomentsMixin:
             spec.update(matched_moments=moments, ar=int(lags.max() - lags.min()), prefilter=_true(o["prefilter"]),
                         **{k: float(mm[k]) for k in ("weighting_matrix_scaling_factor", "se_tolx", "bartlett_kernel_lag")},
                         **{k: float(o[k]) for k in ("lyapunov_complex_threshold", "lyapunov_doubling_tol", "schur_vec_tol")},
+                        standard_errors_method=self._mom_se_method(),
                         analytic_standard_errors=method == "GMM" and _true(mm["analytic_standard_errors"]),
                         analytic_jacobian=method == "GMM" and _true(mm["analytic_jacobian"]), analytic_derivation_mode=0,
                         filter=dict(hp_filter=float(o["hp_filter"]), one_sided_hp_filter=float(o["one_sided_hp_filter"]),
@@ -1325,6 +1328,15 @@ class MethodOfMomentsMixin:
                 except np.linalg.LinAlgError:
                     mode.hessian = np.full(cov.shape, np.inf)
         return cov
+
+    def _mom_se_method(self):
+        """``options_.mom_standard_errors_method`` (pydyn's own, for GMM and SMM in the default mode): ``''`` (default: Dynare's), ``'check'`` (Dynare's,
+        with a warning where ``se_tolx`` makes them unreliable) or ``'adaptive'`` (:func:`pydyn.mom.adaptive_standard_errors`)."""
+        v = self.options_.get("mom_standard_errors_method")
+        v = "" if v is None or np.size(v) == 0 else v
+        if v not in ("", "check", "adaptive"):
+            self._mom_stop("options_.mom_standard_errors_method must be 'check' or 'adaptive'")
+        return v
 
     def _mom_jtest(self, est, theta, last):
         from .mom import j_test

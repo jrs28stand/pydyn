@@ -239,9 +239,8 @@ def _pow(x, p):
     return x ** p
 
 
-def optimal_weighting_matrix(m_data, moments, q_lag):
-    """``W_opt = mom.optimal_weighting_matrix(m_data, moments, q_lag)``: the inverse of the Newey-West (Bartlett kernel) covariance of
-    the moment conditions."""
+def moments_covariance(m_data, moments, q_lag):
+    """The Newey-West (Bartlett kernel) covariance matrix of the moment conditions, ``S`` of ``mom.optimal_weighting_matrix``."""
     m_data = np.asarray(m_data, float)
     h = m_data - np.asarray(moments, float)[None, :]
     T, n = h.shape
@@ -262,7 +261,12 @@ def optimal_weighting_matrix(m_data, moments, q_lag):
     for i in range(1, q + 1):
         g = corr(i) if i < T else np.zeros((n, n))
         S = S + (1 - i / (q + 1)) * (g + g.T)
-    W = _mldivide_eye(S)
+    return S
+
+
+def optimal_weighting_matrix(m_data, moments, q_lag):
+    """``W_opt = mom.optimal_weighting_matrix(m_data, moments, q_lag)``: the inverse of :func:`moments_covariance`."""
+    W = _mldivide_eye(moments_covariance(m_data, moments, q_lag))
     return (W + W.T) / 2
 
 
@@ -811,6 +815,9 @@ def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=
     o = est.mom
     n = est.n
     nan = np.full(n, np.nan), np.full((n, n), np.nan)
+    how = "" if _rl.exact() else o.get("standard_errors_method", "")
+    if how == "adaptive":
+        return adaptive_standard_errors(est, theta, model_moments, log, warn)
     if o.get("analytic_standard_errors"):
         log("\nComputing standard errors using analytical derivatives of moments")
         D = model_moments_params_derivs
@@ -846,6 +853,8 @@ def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=
                     warn(f"{head} - no standard errors available\n {text}\nCheck your priors or use a different optimizer.")
                 return nan
             D[:, i] = (val[0] - val[1]) / (2 * eps)
+        if how == "check":
+            _check_step(est, theta, D, model_moments, eps, warn)
     est.moments_jacobian = D
     T = float(est.nobs)
     # run.m stores SMM's factor 1+1/tau in options_mom_.mom, standard_errors.m looks for it in options_mom_ (and would multiply T by it)
@@ -862,6 +871,118 @@ def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=
         for x in (Dt, WW, S, WW, D, A):
             cov = _mul(cov, x)
     return sqrt_diag(cov), cov
+
+
+# ---- standard errors with steps chosen from the numbers (pydyn's own, off by default: options_.mom_standard_errors_method)
+#: relative steps of :func:`adaptive_jacobian`, and the step's floor for a parameter near zero
+_STEPS, _FLOOR = (1e-3, 1e-4, 1e-5, 1e-6), 1e-3
+#: a standard error that moves by more than this (relative) with the error of the derivatives is reported as unreliable
+_UNRELIABLE = 0.05
+
+
+def _moments_at(est, x):
+    est.last = {}
+    return None if est.objective(x)[1] else np.array(est.last["model_moments"], float)
+
+
+def _sandwich(est, D, model_moments):
+    """The covariance matrix of ``standard_errors.m`` from a QR factorisation of the weighted Jacobian with columns of length one: ``D'WD`` is
+    not formed (its condition number is the square) and the covariance of the moments is used as it is, not as the inverse of its inverse."""
+    T = float(est.nobs)
+    if est.method == "SMM" and not dynare_bug("mom-smm-variance-factor", est.replicate):
+        T = T / est.mom["variance_correction_factor"]
+    M = est.Sw @ D
+    size = np.linalg.norm(M, axis=0)
+    size[size == 0] = 1.0
+    q, r = np.linalg.qr(M / size)
+    try:
+        G = np.linalg.solve(r, q.T) / size[:, None]
+    except np.linalg.LinAlgError:
+        return np.full((est.n, est.n), np.inf)
+    if est.Woptflag:
+        return G @ G.T / T
+    G = G @ est.Sw
+    return G @ moments_covariance(est.m_data, model_moments, est.mom["bartlett_kernel_lag"]) @ G.T / T
+
+
+def adaptive_jacobian(est, theta):
+    """``(D, E)``: the Jacobian of the model moments by central differences with four relative steps, a Richardson step between
+    neighbours and, for each parameter, the pair that agrees best; ``E`` is the difference between the two.  A column is NaN where fewer than three of
+    the steps have a solution on both sides."""
+    theta = np.asarray(theta, float)
+    D = E = None
+    for i in range(est.n):
+        d = []
+        for r in _STEPS:
+            h = r * max(abs(theta[i]), _FLOOR)
+            up, down = theta.copy(), theta.copy()
+            up[i] += h
+            down[i] -= h
+            a = _moments_at(est, up)
+            b = None if a is None else _moments_at(est, down)
+            d.append(None if b is None else (a - b) / (up[i] - down[i]))              # the step as it is in floating point
+        rich = [(100 * b - a) / 99 for a, b in zip(d, d[1:]) if a is not None and b is not None]
+        if D is None:
+            D = np.full((est.mom["mom_nbr"], est.n), np.nan)
+            E = D.copy()
+        if len(rich) < 2:
+            continue
+        gap = [np.linalg.norm(est.Sw @ (a - b)) for a, b in zip(rich, rich[1:])]
+        k = int(np.argmin(gap))
+        D[:, i], E[:, i] = rich[k], rich[k + 1] - rich[k]
+    return D, E
+
+
+def adaptive_standard_errors(est, theta, model_moments, log=print, warn=None):
+    """:func:`standard_errors` with :func:`adaptive_jacobian` and :func:`_sandwich`, whatever ``se_tolx`` and
+    ``analytic_standard_errors`` say; warns where the result still moves with the error of the derivatives."""
+    log("\nComputing standard errors using numerical derivatives of moments with adaptive steps")
+    D, E = adaptive_jacobian(est, theta)
+    est.moments_jacobian = D
+    names = est.dynare_names()
+    bad = np.flatnonzero(np.isnan(D).any(axis=0))
+    if bad.size:
+        warn("method_of_moments: no standard errors: the model cannot be solved on both sides of the estimate (or a bound is too close) for "
+             + ", ".join(names[i] for i in bad))
+        return np.full(est.n, np.nan), np.full((est.n, est.n), np.nan)
+    cov = _sandwich(est, D, model_moments)
+    se = sqrt_diag(cov)
+    with np.errstate(all="ignore"):
+        move = np.max([np.abs(sqrt_diag(_sandwich(est, D + s * E, model_moments)) / se - 1) for s in (1, -1)], axis=0)
+    _warn_unreliable(names, move, warn, "the parameters may not be identified by these moments")
+    return se, cov
+
+
+def _warn_unreliable(names, move, warn, why):
+    bad = [i for i in np.argsort(-np.nan_to_num(move, nan=np.inf)) if not move[i] <= _UNRELIABLE]
+    if bad:
+        warn("method_of_moments: the standard errors are not reliable: they move with the numerical error of the derivatives, by "
+             + ", ".join(f"{100 * move[i]:.0f}% ({names[i]})" if np.isfinite(move[i]) and move[i] < 10 else f"more than 1000% ({names[i]})"
+                         for i in bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "") + f"; {why}.")
+
+
+def _check_step(est, theta, D, model_moments, eps, warn, points=8, draws=40):
+    """Warns when ``se_tolx`` is too small for the rounding error of the moments.  That error is seen at ``points`` parameter vectors a few units in
+    the last place away; the standard errors are then recomputed (linear algebra only) with random combinations of those errors in the
+    columns of the Jacobian.  A step that is too large is not seen."""
+    rng = np.random.default_rng(1)
+    theta = np.asarray(theta, float)
+    V = []
+    for _ in range(points):
+        x = theta * (1 + np.finfo(float).eps * rng.integers(-3, 4, est.n))
+        v = _moments_at(est, x)
+        if v is not None:
+            V.append(v - D @ (x - theta))                                             # without what the parameters' change explains
+    if len(V) < 2:
+        return
+    V = np.array(V)
+    noise = (V - V.mean(0)).T / np.sqrt(len(V) - 1) / (np.sqrt(2) * eps)               # noise*N(0, I) has their covariance
+    wrong = np.array([((x + eps) - (x - eps)) / (2 * eps) - 1 for x in theta])             # the step that was not taken exactly
+    with np.errstate(all="ignore"):
+        S = np.array([sqrt_diag(_sandwich(est, D * (1 + wrong) + noise @ rng.standard_normal((len(V), est.n)), model_moments)) for _ in range(draws)])
+        move = np.median(np.abs(S / sqrt_diag(_sandwich(est, D, model_moments)) - 1), axis=0) / 0.6745
+    _warn_unreliable(est.dynare_names(), move, warn, f"se_tolx={eps:g} is too small for this model (Dynare's default is 1e-5; "
+                     "options_.mom_standard_errors_method='adaptive' chooses the steps)")
 
 
 def j_test(est, theta, Q, model_moments):
