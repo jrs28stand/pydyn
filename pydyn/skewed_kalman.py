@@ -454,7 +454,7 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
             cu[at[t]] += W @ to_eta.T
         ms = mp[t] + Sp[t] @ r[t]
         SN = Sp[t] @ N[t]
-        noted = noted or note(Sp[t])
+        noted = noted or note(Sp[t]) or note(ES @ to_eta.T - ES @ N[t] @ ES.T)
         alphahat[:, t] = expect(ms, np.diag(Sp[t]) - np.einsum("ij,ij->i", SN, Sp[t]), cov, scale_x)
         if t or Q is None:
             var = np.einsum("ij,ij->i", ES, to_eta) - np.einsum("ij,ij->i", ES @ N[t], ES)
