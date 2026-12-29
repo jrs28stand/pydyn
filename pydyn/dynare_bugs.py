@@ -642,6 +642,9 @@ _LIST = [
     _b("ppf-first-period-update",
        "OccBin particle filter with first_period_occbin_update above 1: 'StateVector' undefined; noted only, pydyn starts the "
        "particles in that period", noted=True),
+    _b("smc-smoother-overwritten",
+       "estimation with hssmc or dsmh and smoother: the smoother at one parameter vector runs after the posterior one and "
+       "overwrites the averages over the posterior in oo_"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

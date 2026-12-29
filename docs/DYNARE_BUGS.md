@@ -1774,3 +1774,13 @@ The engine starts its particles from the mean and variance it is given whenever 
 loop runs under Octave 8.4, and where the bound is never reached it gives the Kalman filter's value from every start (periods 1, 2, 5, 12).
 pydyn starts the particles in that period, in both modes; with the particle filter's other bugs reproduced it gives the values of that
 copy of Dynare to all ten digits printed (`tests/test_occbin_ppf.py`).
+
+<a id="dynare-bug-smc-smoother-overwritten"></a>
+## The smoother after `hssmc` and `dsmh` overwrites the posterior averages (`smc-smoother-overwritten`)
+
+`dynare_estimation_1.m` runs the classical smoother when `mh_replic` is 0, and the SMC samplers leave it at 0. With `smoother` the
+posterior smoother fills `oo_` with means and bands over the particles, and the smoother at the single vector then replaces
+`oo_.SmoothedShocks`, `SmoothedVariables`, `FilteredVariables` and the like with plain series (and computes a forecast at that
+vector). pydyn keeps the posterior results, as after Metropolis-Hastings: `oo_.SmoothedShocks.Mean.<name>` and the other bands, and
+`oo_.MeanForecast` with `forecast`. A script that reads `oo_.SmoothedShocks.<name>` as a series needs `.Mean` in front of the name, or
+`replicate_dynare_bugs=True`.

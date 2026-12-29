@@ -65,8 +65,47 @@ def test_posterior_function_after_smc(tmp_path):
                                  (") y pi;", ") y pi;\nposterior_function(function='myfun', sampling_draws=5);")])
 
 
-def test_without_the_dynare_bugs(tmp_path, monkeypatch):
-    """With the keys taken out of AS_DYNARE: the posterior smoother's results stay, and dsmh can be sub-sampled."""
-    monkeypatch.setattr(results_est, "AS_DYNARE", set())
-    res = run(tmp_path, "d", edit=[("smoother,", "smoother, sub_draws=30,")], replicate_dynare_bugs=False)
-    assert set(res.oo_["SmoothedVariables"]) >= {"Mean", "HPDinf", "HPDsup"}
+def particles_of(monkeypatch):
+    """Records the sampler's result and the Estimation object of the run."""
+    seen = {}
+    original = results_est.EstimationMixin._posterior_statistics
+
+    def record(self, est, mc, *a, **k):
+        seen.update(est=est, mc=mc)
+        return original(self, est, mc, *a, **k)
+    monkeypatch.setattr(results_est.EstimationMixin, "_posterior_statistics", record)
+    return seen
+
+
+def averaged(seen, thetas, name):
+    """The mean over ``thetas`` of the smoothed shock ``name``, computed with the smoother at each vector."""
+    from pydyn.smoother import smooth
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return np.mean([smooth(seen["est"].model, estimation=seen["est"], theta=t).SmoothedShocks[name] for t in thetas], axis=0)
+
+
+def test_smoother_keeps_the_posterior_averages(tmp_path, monkeypatch):
+    """smc-smoother-overwritten: by default the averages over the posterior stay in oo_.  With as many sub-draws as particles every
+    particle is taken once, so they are the plain averages of the smoother at the particles."""
+    seen = particles_of(monkeypatch)
+    edit = [("sub_draws=30,", "sub_draws=300,"), (" bayesian_irf, irf=6, moments_varendo,", "")]
+    res = run(tmp_path, "h", edit=edit, replicate_dynare_bugs=False, octave_exact=False)
+    assert seen["mc"].particles.shape[0] == 300
+    mean = np.ravel(res.oo_["SmoothedShocks"]["Mean"]["e_u"])
+    np.testing.assert_allclose(mean, averaged(seen, seen["mc"].particles, "e_u"), rtol=1e-9, atol=1e-12)
+    assert "forecast" not in res.oo_ and "MeanForecast" in res.oo_
+    old = run(tmp_path, "h", edit=edit, octave_exact=False)                  # reproduced: one series, the classical smoother's
+    assert np.ravel(old.oo_["SmoothedShocks"]["e_u"]).shape == mean.shape and "forecast" in old.oo_
+    assert np.max(np.abs(np.ravel(old.oo_["SmoothedShocks"]["e_u"]) - mean)) > 1e-8        # (a tight posterior)
+
+
+def test_smc_smoother_warns(tmp_path):
+    (tmp_path / "w").mkdir()
+    for f in ("simdata.mat", "d.mod"):
+        shutil.copy(DATA / "d" / f, tmp_path / "w")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(str(tmp_path / "w" / "d.mod"), quiet=True)
+    assert sum("#dynare-bug-smc-smoother-overwritten" in str(x.message) for x in w) == 1
+

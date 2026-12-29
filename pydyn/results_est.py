@@ -36,7 +36,6 @@ def _R():
 #: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
 #: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
 AS_DYNARE = {
-    "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
     "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
 }
 
@@ -1017,9 +1016,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        # an SMC sampler leaves mh_replic=0, so the classical smoother (and forecasts.run) follow the posterior one and overwrite
-        bayes_smoother = (mc is not None and self.opt_flag("smoother") and not dime
-                          and not (smc and _as_dynare("smc_smoother_overwritten", self.model)))
+        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
+        # overwrites its results
+        if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 self.model):
+            bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
