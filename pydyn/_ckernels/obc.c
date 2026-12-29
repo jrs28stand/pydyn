@@ -1248,10 +1248,8 @@ int pydyn_obc_first_order(lcp_t *l, int n, int m, int nx, const int *st, const d
  * the total (ns x N, by rows), at order 2 also those of the first-order component x1; the rows of the result (all blocks of all variables) only
  * when asked for.  Every matrix by rows. */
 typedef void (*syevd_t)(const char *, const char *, bint *, double *, bint *, double *, double *, bint *, bint *, bint *, bint *);
-typedef void (*gesdd_t)(const char *, bint *, bint *, double *, bint *, double *, double *, bint *, double *, bint *, double *, bint *, bint *, bint *);
 static syevd_t f_syevd;
-static gesdd_t f_gesdd;
-void pydyn_enkf_set(void *gemm, void *syevd, void *gesdd) { c_gemm = (gemm_t)gemm; f_syevd = (syevd_t)syevd; f_gesdd = (gesdd_t)gesdd; }
+void pydyn_enkf_set(void *gemm, void *syevd) { c_gemm = (gemm_t)gemm; f_syevd = (syevd_t)syevd; }
 
 /* eigenvalues w (ascending) and vectors of the symmetric A (n x n), vectors in the ROWS of A */
 static int eigh(int n, double *A, double *w)
@@ -1323,7 +1321,7 @@ static void chsolve(int r, const double *L, int m, double *x)
 /* enkf._basis and the projections of enkf._orthogonalise: z (k x N, centred rows) without the directions of A (m x N, centred rows, overwritten).
  * A direction of relative variance w (largest: w0) keeps the share (c^2 / (w^2 + c^2))^2 with c = 1e-7 w0.  Where every direction is either well
  * determined (w > 1e-5 w0) or an exact linear combination of the others, that is the projection on the complement plus c^4 (A'A)^-4 z, from the
- * normal equations applied twice; else by the singular value decomposition as in Python.  Returns the number of directions, -1: LAPACK failed */
+ * normal equations applied twice; else direction by direction.  Returns the number of directions, -1: LAPACK failed */
 int pydyn_enkf_project(int m, int k, int N, double *A, double *z)
 {
     double *sd = (double *)xmalloc(sizeof(double) * (size_t)(m + 1)), mx = 0.0;
@@ -1412,31 +1410,28 @@ int pydyn_enkf_project(int m, int k, int N, double *A, double *z)
         if (good && N > k + r + 1) memcpy(z, zz, sizeof(double) * (size_t)k * (size_t)N);
         out = r;
     }
-    free(pv); free(K);
-    if (good) return out;
-    /* numpy.linalg.svd of A */
-    bint M = N, n = m, lw = -1, info = 0;
-    double q;
-    double *s = (double *)xmalloc(sizeof(double) * (mm + (size_t)m + (size_t)m * (size_t)k * 2 + (size_t)m * (size_t)N)), *Vt = s + m, *c1 = Vt + mm, *Un = c1 + 2 * m * k;
-    bint *iw = (bint *)xmalloc(sizeof(bint) * 8 * (size_t)m);
-    f_gesdd("S", &M, &n, A, &M, s, Un, &M, Vt, &n, &q, &lw, iw, &info);
-    lw = (bint)q;
-    double *w = (double *)xmalloc(sizeof(double) * (size_t)lw);
-    f_gesdd("S", &M, &n, A, &M, s, Un, &M, Vt, &n, w, &lw, iw, &info);
-    out = 0;
-    for (int i = 0; i < m && !info; i++) {
-        const double a = s[i] * s[i], c = 1e-7 * s[0] * s[0], f = a * a / (a * a + c * c);
-        if (!(f > 1e-12)) continue;
-        if (out != i) memcpy(Un + (size_t)out * (size_t)N, Un + (size_t)i * (size_t)N, sizeof(double) * (size_t)N);
-        for (int j = 0; j < N; j++) Un[(size_t)out * (size_t)N + (size_t)j] *= sqrt(f);
-        out++;
+    free(pv);
+    if (!good) {
+        /* the directions one by one: eigenvectors of A A' (in Ki, lengths squared in v).  An error of rounding in w moves the share kept of a direction near
+         * the damping's middle, w = 1e-7 w0, by 1e-9 at most; the weaker ones are left alone, the stronger ones removed whatever their exact w */
+        memcpy(Ki, K, sizeof(double) * mm);
+        const int bad = eigh(m, Ki, v);
+        r = 0;
+        for (int i = 0; i < m && !bad; i++) {
+            const double w = v[i], c = 1e-7 * v[m - 1], f = w > 0.0 ? w * w / (w * w + c * c) : 0.0;
+            if (!(f > 1e-12)) continue;
+            for (int j = 0; j < m; j++) Tm[r * m + j] = Ki[i * m + j] * sqrt(f / w);
+            r++;
+        }
+        mul(0, 0, r, N, m, 1.0, Tm, m, A, N, 0.0, Ar, N);
+        if (!bad && N > k + r + 1) for (int it = 0; it < 2; it++) {
+            mul(0, 1, k, r, N, 1.0, z, N, Ar, N, 0.0, y, r);
+            mul(0, 0, k, N, r, -1.0, y, r, Ar, N, 1.0, z, N);
+        }
+        out = bad ? -1 : r;
     }
-    if (!info && N > k + out + 1) for (int it = 0; it < 2; it++) {
-        mul(0, 1, k, out, N, 1.0, z, N, Un, N, 0.0, c1, out);
-        mul(0, 0, k, N, out, -1.0, c1, out, Un, N, 1.0, z, N);
-    }
-    free(w); free(iw); free(s);
-    return info ? -1 : out;
+    free(K);
+    return out;
 }
 
 /* the period's shocks U = rootQ z, with z orthogonal to the state variables and to last period's shocks */

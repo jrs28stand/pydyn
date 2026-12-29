@@ -29,12 +29,12 @@ def library():
             L.pydyn_obc_set.argtypes = [_vp]
             L.pydyn_obc_set(ctypes.cast(_ck._numpy_blas().scipy_dgesv_64_, _vp))
             B = _ck._numpy_blas()
-            names = ("scipy_cblas_dgemm64_", "scipy_dsyevd_64_", "scipy_dgesdd_64_")
+            names = ("scipy_cblas_dgemm64_", "scipy_dsyevd_64_")
             if not all(hasattr(B, k) for k in names):
                 _ready[0] = False
                 return None
             L.pydyn_enkf_set.restype = None
-            L.pydyn_enkf_set.argtypes = [_vp] * 3
+            L.pydyn_enkf_set.argtypes = [_vp] * 2
             L.pydyn_enkf_set(*[ctypes.cast(getattr(B, k), _vp) for k in names])
             L.pydyn_obc_new.restype = _vp
             L.pydyn_obc_new.argtypes = [_i, _i, _vp, _d] + [_i] * 5 + [_vp] * 3 + [_i]
