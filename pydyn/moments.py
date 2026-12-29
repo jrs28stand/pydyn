@@ -1235,7 +1235,7 @@ def _pruned_order3(R, Sigma, ivar, o, out=None, system=False):
                 W = A @ W + B[:, j6] @ G
                 hk = hx @ hk
             from .pruned_moments import use_complete
-            if use_complete(omitted, Var_y, R.replicate):
+            if use_complete(omitted, Var_y, getattr(R, "replicate", False)):
                 Var_yi_l = [v + e for v, e in zip(Var_yi_l, omitted)]
         Corr_yi = [v / sy for v in Var_yi_l]
     E_z = np.concatenate([np.zeros(x), E_xs, vE_xfxf, np.zeros(x), np.zeros(x * x), np.zeros(x ** 3)])
