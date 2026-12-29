@@ -25,7 +25,7 @@ PLUMBING = {
     ("host.py", "create_sur_report(sur, Report(files=ModFiles(ws), replicate_dynare_bugs=replicates(ws)) if sur else None)"),
     # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
     # dseries: the model in the workspace carries the flag
-    ("dseries.py", 'return key in AS_DYNARE or bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),
+    ("dseries.py", 'return bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),
     ("online.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # periodic solutions (noted bug pkf-cycle-two-states, no corrected path): pydyn's warning and option are not under replicate
     ("occbin_estimation.py", 'if getattr(self.model, "_replicate_dynare_bugs", False):'),

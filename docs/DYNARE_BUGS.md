@@ -2222,3 +2222,28 @@ It is the smoothed value minus the contributions of the initial values, that is 
 ## File names of the initial-condition decomposition (`initval-decomposition-file-names`)
 
 The figure files are `..._initval_decomposition_...`, but the Excel file is `..._shock_decomposition...` and the `.tex` file `..._shock_decomp...`: they overwrite those of the shock decomposition. pydyn names the Excel file like the figures (it writes no `.tex` file for these figures). `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-backcast-first-variable"></a>
+## `backcast` of several variables (`dseries-backcast-first-variable`)
+
+`backcast_.m` writes `o.data(1)`, so every variable is backcast from the first value of the first variable. pydyn starts each variable from its own first value. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-horzcat-tags"></a>
+## Tags of `[a, b]` (`dseries-horzcat-tags`)
+
+For a tag that both series have, `horzcat.m` concatenates the values of `a` with those of `a`. pydyn gives the variables of `b` their own values. `replicate_dynare_bugs=True` does as Dynare does (the tag then has twice as many entries as `a` has variables).
+
+<a id="dynare-bug-dseries-merge-tags"></a>
+## Tags after `merge` (`dseries-merge-tags`)
+
+`merge.m` (also `ds.x = series`) picks the tag of each series by the position of the name in the sorted union of the names. So a tag gets another tag's values unless both series created their tags in the same, alphabetical order, and Dynare stops if the position does not exist. pydyn takes each tag by its name. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-dseries-insert-at-end-stops"></a>
+## `insert` after the last variable (`dseries-insert-at-end-stops`)
+
+Dynare stops when the variable put at the end has no operation history or an unset tag. pydyn inserts it. It keeps no operation history, so it warns for every such insert, and `replicate_dynare_bugs=True` stops for every such insert (Dynare runs on if the variable has a history and its tags are set).
+
+<a id="dynare-bug-dseries-onesided-hp-parameter-stops"></a>
+## `onesidedhptrend` with `'hpfilter'` (`dseries-onesided-hp-parameter-stops`)
+
+`onesidedhptrend(y, lambda, 'hpfilter')` passes the option to a function that does not take it and stops. A smoothing parameter alone works in Dynare. pydyn starts the filter from the two-sided HP trend, as `onesidedhpcycle` does, so that trend and cycle add up to the series. `replicate_dynare_bugs=True` stops as Dynare does.

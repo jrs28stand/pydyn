@@ -24,8 +24,8 @@ hptrend hpcycle onesidedhptrend onesidedhpcycle baxter_king_filter`` and the dif
 ``mean std nanmean nanstd exist pop remove rename tag``.  Everything else (``ops``, ``flip``, ``projection`` and so on) is
 refused with a message that says so.
 
-Where Dynare gives wrong tags (``[a, b]`` and ``merge`` with tags of the same name) pydyn refuses.  One wrong number of
-Dynare's is kept, in both modes, under a name of :data:`AS_DYNARE`.
+Dynare's bugs in ``backcast``, ``[a, b]``, ``merge``, ``insert`` and ``onesidedhptrend`` are corrected, and
+``replicate_dynare_bugs`` gives Dynare's results (``docs/DYNARE_BUGS.md``).
 
 Dates are :class:`pydyn.dates.Date` values; a date given as a string (``'2000Q1'``) is parsed.
 """
@@ -34,20 +34,17 @@ from __future__ import annotations
 import numpy as np
 
 from .dates import Date, DateError
+from .dynare_bugs import dynare_bug
 
 _F = np.float64
 
-#: behaviours of Dynare that are wrong and that pydyn keeps in both modes; removing a name gives the default mode the
-#: corrected behaviour.  ``backcast_first_value``: dseries/backcast_.m writes ``o.data(1)``, so every variable is backcast
-#: from the first value of the first variable.
-AS_DYNARE = {"backcast_first_value"}
-
-
-def _as_dynare(key):
-    return key in AS_DYNARE or bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))
+def _replicate():
+    return bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))
 
 
 def _take(tags, cols):
+    if any(j >= len(v) for v in tags.values() for j in cols):     # only with the tags of dynare-bug-dseries-horzcat-tags
+        _fail("index out of bound")
     return {k: [v[j] for j in cols] for k, v in tags.items()}
 
 
@@ -551,26 +548,34 @@ def _merge(o: DSeries, p: DSeries):
 
 
 def _merge_tags(o, p):
-    """merge.m's tags over the variables of ``o`` then ``p``.  It indexes each side's tag names with the position of the tag in
-    the sorted union, so a tag that both have gets another tag's values unless it has that position in both."""
-    out = {}
+    """merge.m's tags over the variables of ``o`` then ``p``, each tag by its name.  Dynare takes the tag that each side
+    holds at the tag's position in the sorted union of the names instead."""
+    out, wrong, stops = {}, {}, None
     for i, k in enumerate(sorted(set(o.tags) | set(p.tags))):
-        if k in o.tags and k in p.tags and not (list(o.tags).index(k) == i and list(p.tags).index(k) == i):
-            _unsupported("merging two series whose tags of the same name were not created in the same, alphabetical order "
-                         "(Dynare's merge mixes the values of different tags)")
-        out[k] = o.tags.get(k, [None] * o.vobs) + p.tags.get(k, [None] * p.vobs)
+        out[k] = wrong[k] = o.tags.get(k, [None] * o.vobs) + p.tags.get(k, [None] * p.vobs)
+        if k in o.tags and k in p.tags:
+            ko, kp = list(o.tags), list(p.tags)
+            if i < len(ko) and i < len(kp):
+                wrong[k] = o.tags[ko[i]] + p.tags[kp[i]]
+            elif stops is None:
+                stops = f"index ({i + 1}): out of bound (Dynare's merge.m, tags)"
+    if (stops or any(not _same_tags(out[k], wrong[k]) for k in out)) and \
+            dynare_bug("dseries-merge-tags", _replicate()):
+        if stops:
+            _fail(stops)
+        return wrong
     return out
 
 
 def _hcat_tags(b, c):
-    """horzcat.m's tags.  For a tag that both series have it repeats the values of the first one, which is right only if the
-    two hold the same values."""
-    out = {}
+    """horzcat.m's tags.  For a tag that both series have Dynare repeats the values of the first one."""
+    out, wrong = {}, {}
     for k in sorted(set(b.tags) | set(c.tags)):
-        if k in b.tags and k in c.tags and not _same_tags(b.tags[k], c.tags[k]):
-            _unsupported(f"[a, b] of series that both have the tag '{k}' with different values (Dynare gives the variables "
-                         "of b the values of a)")
-        out[k] = b.tags.get(k, [None] * b.vobs) + c.tags.get(k, [None] * c.vobs)
+        out[k] = wrong[k] = b.tags.get(k, [None] * b.vobs) + c.tags.get(k, [None] * c.vobs)
+        if k in b.tags and k in c.tags:
+            wrong[k] = b.tags[k] + b.tags[k]
+    if any(not _same_tags(out[k], wrong[k]) for k in out) and dynare_bug("dseries-horzcat-tags", _replicate()):
+        return wrong
     return out
 
 
@@ -834,7 +839,10 @@ def _backcast(ds, p, diff=False):
         _fail(f"The first period ({p.init}) in the second dseries object does not preceed the first period ({ds.init}) in "
               "the first object: cannot backcast the first dseries object.")
     k = ds.init - p.init
-    first = ds.data[0, 0] if _as_dynare("backcast_first_value") else ds.data[0]
+    first = ds.data[0]
+    if not np.array_equal(first, np.full(ds.vobs, first[0]), equal_nan=True) and \
+            dynare_bug("dseries-backcast-first-variable", _replicate()):
+        first = first[0]                                          # backcast_.m: o.data(1)
     a, b = p.data[1:k + 1], p.data[:k]
     with np.errstate(all="ignore"):
         if np.all(np.asarray(diff)):
@@ -869,9 +877,10 @@ def _insert(ds, p, position):
             _fail("dseries::insert: index out of bound")
         if at == len(cols):
             # insert_object_in_a_one_dimensional_cell_array.m fails when it appends an empty entry: the operation history of
-            # a variable that no operation made, or an unset tag
-            _unsupported("an insert that puts a variable after the last one (Dynare stops unless the variable has an "
-                         "operation history, which pydyn does not keep; use [a, b])")
+            # a variable that no operation made, or an unset tag.  pydyn keeps no history.
+            if dynare_bug("dseries-insert-at-end-stops", _replicate()):
+                _fail("dseries::insert: nonconformant arguments (Dynare stops when it puts after the last variable one "
+                      "that has no operation history or has an unset tag)")
         cols.insert(at, B[:, i if pos.size == 1 else j])
         k = i if pos.size == 1 else int(j)
         names.insert(at, p.names[k])
@@ -945,11 +954,17 @@ def _lambda(lam, what):
     return _number(lam, what)
 
 
-def _onesidedhptrend(ds, lam=None, *init):
-    if init:                        # onesidedhptrend.m passes the option to a function that does not take it
-        _fail("onesidedhptrend_: function called with too many inputs")
+def _onesidedhptrend(ds, lam=None, init=None):
     s = _lambda(lam, "onesidedhptrend")
-    return ds._with(_one_sided(ds.data, 1600.0 if s is None else s))
+    x0 = None
+    if init is not None:
+        if not (isinstance(init, str) and init == "hpfilter"):
+            _fail("dseries::onesidedhpcycle: Unknown option!")        # onesidedhptrend.m's own message
+        # onesidedhptrend.m passes the option to onesidedhptrend_.m, which does not take it
+        if dynare_bug("dseries-onesided-hp-parameter-stops", _replicate()):
+            _fail("onesidedhptrend_: function called with too many inputs")
+        x0 = _hptrend_data(ds, None if s is None else _F(s), "onesidedhptrend")[:2]
+    return ds._with(_one_sided(ds.data, 1600.0 if s is None else s, x0))
 
 
 def _onesidedhpcycle(ds, lam=None, init=None):

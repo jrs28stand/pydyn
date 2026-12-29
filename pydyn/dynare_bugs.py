@@ -786,6 +786,11 @@ _LIST = [
        "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
     _b("initval-decomposition-file-names",
        'the Excel and .tex files of initial_condition_decomposition have the names of those of the shock decomposition and overwrite them'),
+    _b("dseries-backcast-first-variable", "backcast starts every variable from the first variable's first value"),
+    _b("dseries-horzcat-tags", "[a, b] gives the variables of b the tag values of a"),
+    _b("dseries-merge-tags", "merge gives a tag the values of another tag"),
+    _b("dseries-insert-at-end-stops", "insert stops when it puts a variable after the last one"),
+    _b("dseries-onesided-hp-parameter-stops", "onesidedhptrend with the 'hpfilter' option stops"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

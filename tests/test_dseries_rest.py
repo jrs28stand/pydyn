@@ -1,7 +1,9 @@
 """dseries: chain, backcast, insert, baxter_king_filter, the one-sided HP filters, weekly and daily growth, tags and
 spreadsheets, against Dynare 7.2 (tests/data/dseries_rest/reference.m runs cases.m and the file cases under Octave)."""
 import shutil
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,6 +11,7 @@ from scipy.io import loadmat
 
 import pydyn
 from pydyn import dseries as D
+from pydyn import dynare_bugs
 from pydyn import matlab as M
 
 DATA = Path(__file__).resolve().parent / "data" / "dseries_rest"
@@ -35,8 +38,12 @@ def _same(name, want, got, rtol=0.0):
         assert want == got, name
 
 
-def test_cases_match_dynare():
-    w = M.run((DATA / "cases.m").read_text())
+def test_cases_match_dynare(monkeypatch):
+    # replicate_dynare_bugs: the reference holds Dynare's backcast of two variables
+    monkeypatch.setattr(D, "HOST", SimpleNamespace(model=SimpleNamespace(_replicate_dynare_bugs=True)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", dynare_bugs.DynareBugWarning)
+        w = M.run((DATA / "cases.m").read_text())
     r = loadmat(DATA / "cases.mat")
     names = [k for k in r if not k.startswith("__")]
     assert len(names) > 50
@@ -59,7 +66,6 @@ HEAD = "a = dseries([1 2;3 4;5 6;7 8], dates('2000Q1'), {'a';'b'}); b = dseries(
     ("r = baxter_king_filter(a, 1);", "greater than 2"),
     ("r = baxter_king_filter(a, 6, 32, 5);", "too short"),
     ("r = onesidedhpcycle(a, -1);", "Lambda"),
-    ("r = onesidedhptrend(a, 100, 'hpfilter');", "too many inputs"),
     ("r = qdiff(dseries(ones(10,1), dates('2019W1')));", "cannot compute"),
     ("r = dgrowth(a);", "cannot compute"),
 ])
@@ -68,22 +74,81 @@ def test_errors_as_dynare(stmt, msg):
         M.run(HEAD + stmt)
 
 
-@pytest.mark.parametrize("stmt, msg", [
-    ("r = insert(a, b, 3);", "after the last one"),
-    ("a.tag('u'); c = dseries([1;2], dates('2000Q1'), 'c'); c.tag('u'); c.tag('u','c',1); r = [a, c];", "both have the tag"),
-    ("a.tag('v'); a.tag('u'); c = dseries([1;2], dates('2000Q1'), 'c'); c.tag('v'); c.tag('u'); a.c = c;", "mixes the values"),
-])
-def test_refused(stmt, msg):
-    with pytest.raises(M.Unsupported, match=msg):
-        M.run(HEAD + stmt)
+@pytest.fixture
+def mode(monkeypatch):
+    """Run a script in the default or the replicate mode and say which of Dynare's bugs warned."""
+    def run(script, replicate):
+        monkeypatch.setattr(D, "HOST", SimpleNamespace(model=SimpleNamespace(_replicate_dynare_bugs=replicate)))
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            with dynare_bugs.run_scope():
+                out = M.run(HEAD + script)
+        return out, [str(x.message).rsplit("#dynare-bug-", 1)[1].rstrip(".") for x in w
+                     if issubclass(x.category, dynare_bugs.DynareBugWarning)]
+    return run
 
 
-def test_backcast_first_value_is_dynares_and_keyed(monkeypatch):
+def test_backcast_first_value(mode):
     script = ("a = dseries([1 10; 2 20], dates('2000Q3'), {'a';'b'});\n"
               "p = dseries([1 1; 2 4; 4 8], dates('2000Q1'), {'c';'d'}); r = backcast(a, p); d = r.data;")
-    assert np.array_equal(M.run(script)["d"], [[0.25, 0.125], [0.5, 0.5], [1, 10], [2, 20]])
-    monkeypatch.setattr(D, "AS_DYNARE", set())
-    assert np.array_equal(M.run(script)["d"], [[0.25, 1.25], [0.5, 5], [1, 10], [2, 20]])
+    for replicate, want in ((False, [[0.25, 1.25], [0.5, 5]]), (True, [[0.25, 0.125], [0.5, 0.5]])):
+        out, ids = mode(script, replicate)
+        assert np.array_equal(out["d"], want + [[1, 10], [2, 20]]) and ids == ["dseries-backcast-first-variable"]
+    assert mode(script.replace("[1 10; 2 20]", "[1 1; 2 20]"), False)[1] == []
+
+
+def _values(out, name):
+    cell = out[name]
+    return [None if np.size(v) == 0 else float(np.ravel(v)[0]) for v in getattr(cell, "items", cell)]
+
+
+def test_hcat_tags(mode):
+    script = ("a.tag('u'); a.tag('u','a',1); c = dseries([1;2], dates('2000Q1'), 'c'); c.tag('u'); c.tag('u','c',3);\n"
+              "r = [c, a]; g = r.tags.u;")
+    out, ids = mode(script, False)
+    assert _values(out, "g") == [3, 1, None] and ids == ["dseries-horzcat-tags"]
+    out, ids = mode(script, True)
+    assert _values(out, "g") == [3, 3] and ids == ["dseries-horzcat-tags"]           # c's values twice: as Octave
+    assert mode("c = dseries([1;2], dates('2000Q1'), 'c'); c.tag('u'); r = [a, c]; g = r.tags.u;",
+                False)[1] == []
+
+
+def test_merge_tags(mode):
+    script = ("a.tag('v'); a.tag('u'); a.tag('v','a',1); a.tag('u','a',2);\n"
+              "c = dseries([1;2], dates('2000Q1'), 'c'); c.tag('v'); c.tag('u'); c.tag('v','c',3); c.tag('u','c',4);\n"
+              "a.c = c; g = a.tags.v; h = a.tags.u;")
+    out, ids = mode(script, False)
+    assert _values(out, "g") == [1, None, 3] and _values(out, "h") == [2, None, 4] and ids == ["dseries-merge-tags"]
+    out, ids = mode(script, True)
+    assert _values(out, "g") == [2, None, 4] and _values(out, "h") == [1, None, 3] and ids == ["dseries-merge-tags"]
+    stops = ("x = dseries([1;2], dates('2000Q1'), 'x'); x.tag('z'); y = dseries([1;2], dates('2000Q1'), 'y');\n"
+             "y.tag('a'); y.tag('z'); y.tag('z','y',2); x.y = y; g = x.tags.z;")
+    assert _values(mode(stops, False)[0], "g") == [None, 2]
+    with pytest.raises(M.MatlabError, match="out of bound"):                          # Octave: otagnames(2)
+        mode(stops, True)
+
+
+def test_insert_after_the_last_variable(mode):
+    out, ids = mode("r = insert(a, b, 3); d = r.data; n = r.name;", False)
+    assert list(out["n"].items) == ["a", "b", "c"] and ids == ["dseries-insert-at-end-stops"]
+    assert np.array_equal(out["d"][:4], [[1, 2, np.nan], [3, 4, np.nan], [5, 6, np.nan], [7, 8, np.nan]],
+                          equal_nan=True)
+    with pytest.raises(M.MatlabError, match="nonconformant"):
+        mode("r = insert(a, b, 3);", True)
+
+
+def test_onesided_hp_trend_with_the_hpfilter_option(mode):
+    script = ("t = onesidedhptrend(a, 100, 'hpfilter'); c = onesidedhpcycle(a, 100, 'hpfilter'); d = t.data + c.data;\n"
+              "x = a.data;")
+    out, ids = mode(script, False)
+    np.testing.assert_allclose(out["d"], out["x"], rtol=1e-12)
+    assert ids == ["dseries-onesided-hp-parameter-stops"]
+    with pytest.raises(M.MatlabError, match="too many inputs"):
+        mode(script, True)
+    assert mode("t = onesidedhptrend(a, 100);", True)[1] == []                        # the parameter alone is fine
+    for replicate in (False, True):
+        with pytest.raises(M.MatlabError, match="Unknown option"):
+            mode("t = onesidedhptrend(a, 100, 'x');", replicate)
 
 
 MOD = """var y; varexo e; parameters r; r = 0.5;

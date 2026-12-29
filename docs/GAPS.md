@@ -124,13 +124,9 @@ Reproduced by default, without a switch, because they are intended or the owner 
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
 - `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
   `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
-- Kept as Dynare in both modes (`pydyn.dseries.AS_DYNARE`, `backcast_first_value`): `backcast` starts every variable from the
-  first value of the first variable.
-- Refused: `[a, b]` of two series that both have a tag with different values, because Dynare gives `b` the values of `a`.
-- Refused: a `merge` (`ds.x = series`) where a tag of the same name sits at a different place in the two series, because
-  Dynare mixes the values of different tags.
-- Refused: `insert` that puts a variable after the last one. Dynare stops unless the variable has an operation history,
-  which pydyn does not keep. `onesidedhptrend(..., 'hpfilter')` stops as in Dynare.
+- Corrected, `replicate_dynare_bugs=True` as Dynare ([list](DYNARE_BUGS.md#dynare-bug-dseries-backcast-first-variable)):
+  `backcast` of several variables, the tags of `[a, b]` and of `merge`, `insert` after the last variable and
+  `onesidedhptrend(y, lambda, 'hpfilter')`.
 - pydyn accepts `./`, `.*` and `.^` between two series. Dynare's class has no such method, so Dynare stops there.
 - A `.mat` file in Octave's text format (what `ts.save` writes under Octave by default) is refused; save it with `-v7`.
 - Sums and differences of series with different numbers of variables name the result differently from Dynare (`a - t` gives
