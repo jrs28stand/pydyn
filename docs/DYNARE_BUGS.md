@@ -86,6 +86,61 @@ dr.ys` with no `loglinear` branch, while lines 216-220 (and `update_parameters_f
 under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn uses `log(values) - log(dr.ys)`;
 `replicate_dynare_bugs=True` uses Dynare's level deviation. Found in the port of the option (16 Dec; JDyn, same id).
 
+<a id="dynare-bug-init-state-draw-no-proposal-density"></a>
+## Drawing the initial states from the smoother (`init-state-draw-no-proposal-density`)
+
+With `estimate_initial_states_endogenous_prior`, `draw_init_state_from_smoother.m` (the default way) proposes initial states from the smoother's normal
+distribution `N(m, V)`, independently of the current ones, and accepts them with the ratio of the posteriors alone. The ratio of the proposal densities is missing, and
+the function stops after five acceptances instead of a fixed number of proposals. In a linear model `N(m, V)` already is the right distribution; Dynare's draws
+have about 0.76 of its standard deviation. The manual promises "exactly the same" results as the usual approach there.
+
+**pydyn's draw** (`InitStates._draw_exact`) leaves the posterior of the initial states given the other parameters invariant. It makes a fixed number of
+Metropolis-Hastings steps: six where Dynare asks for five acceptances (`slice_sampler.m`, after each iteration), two where it asks for one (after a slice step
+that `set_init_state` had to project, also in `rotated_slice_sampler.m`). They alternate between a random walk and an independence proposal from `N(m, V)`,
+and the last one is independent. Branch by branch:
+
+- *Independence steps* are accepted with `p(x') q(x) / (p(x) q(x'))`. In a linear model this is 1: every one is accepted and the draw is an independent draw from the exact
+  distribution.
+- *Switch to a random walk.* Dynare switches once it has found a state better than the smoother's mean, so the kind of proposal depends on the chain's own past. Here the random-walk
+  steps have fixed places; their covariance is the smoother's or the prior's, each at three sizes, drawn at random. They are symmetric, so the posterior ratio is right.
+- *Shrinking the variance* after 20 rejections depends on those rejections and cannot be corrected cheaply: removed. The small random-walk steps do its work.
+- *Bounds.* An independence proposal is redrawn up to 10 times until it is inside the bounds. That multiplies its density by a number that does not depend on
+  the current states, so the ratio stands. A random-walk proposal outside counts as rejected. Nothing is moved to the bounds.
+- *States tied by exact relations* (singular covariance): proposals and densities are in the coordinates of the unconditional covariance's
+  eigenvectors above `set_init_state`'s tolerances. Every proposal then satisfies the relations and `set_init_state` has nothing to project.
+  A combination that the data nearly reveal keeps a small positive proposal variance.
+- *`loglinear`*: everything is in log deviations, the variable of the prior and the smoother. `draw-init-state-loglinear-rw-center` no longer arises.
+- *OccBin*: the smoother's distribution is an approximation, and the draw is exact all the same, since the proposal does not depend on the current states. Dynare
+  chooses between the OccBin and the linear smoother by comparing with the posterior at the current states; pydyn uses the
+  OccBin smoother whenever the likelihood without the estimated initial states exists and the smoother works.
+- *`fast_likelihood_evaluation_for_rejection`*: the threshold includes the density ratio. This is the one inexact branch: the filter's bound of the
+  likelihood is not a strict one while a constraint binds. Dynare's margin of 10 log points makes a wrong rejection very unlikely.
+- The first point of a chain (`init = true`) is a single draw without acceptance, as in Dynare. `+occbin/+ppf/mcmc_draws.m` does not use this function.
+
+**Checks** (`tests/test_init_state_draw.py`): linear, singular and `loglinear` models against the exact distribution; a
+lower-bound model against a grid (standard deviations within 1%; the rotated slice within 2%; Dynare 0.78 to 0.80). Outside the tests, 6000 draws of all parameters
+of the three models agreed with the usual estimation followed by draws from the smoother.
+Likelihood evaluations per draw: 6 (OccBin 7); Dynare 8.5 (9.8) in the same examples. `replicate_dynare_bugs=True` gives Dynare's draws. Ruling of 29 December.
+
+<a id="dynare-bug-smoother-redux-zero-variances"></a>
+## Variances with `smoother_redux` (`smoother-redux-zero-variances`)
+
+With `smoother_redux`, `DsgeSmoother.m` smooths the states and the observed variables only and rebuilds the others from them, but leaves some of
+their variances and covariances at zero: with OccBin all of them (`oo_.Smoother.Variance`, the variances several steps ahead, `State_uncertainty`, `Init_State_uncertainty`),
+without OccBin those of variables that depend on lagged states the current ones do not determine. The smoothed, updated and filtered values are right. pydyn gives the variances of the smoother over all variables, cross-covariances
+included. They equal Dynare's without `smoother_redux` to rounding (Octave 8.4: one and two constraints, missing data, measurement errors), and the one-step variances equal those computed from the
+states with the rules of each period's regime (`tests/test_smoother_redux_variances.py`). `replicate_dynare_bugs=True` keeps the zeros. Ruling of 29 December.
+
+<a id="dynare-bug-redux-heteroskedastic"></a>
+## `smoother_redux` with `heteroskedastic_filter` (`redux-heteroskedastic`)
+
+Without OccBin, the rebuilt variables take the shock variances of the first period in every period: their updated values (multivariate smoother) and their
+smoothed uncertainty, also that of the initial state. Their variances several steps ahead stay at zero. pydyn gives the results of the smoother over all variables,
+which uses the variances of period t+1 for every step ahead from period t (as Dynare; not a bug, ruling of 29 December). `Init_State` of the rebuilt
+variables is their steady state, as Dynare's with `smoother_redux` in general. `replicate_dynare_bugs=True` gives Dynare's numbers (Octave 8.4, `tests/data/redux_heteroskedastic`), and stops
+where Dynare does (correlated measurement errors in the univariate smoother); after a diffuse phase they are not ported and pydyn says so. When the first period's variances are not the usual ones, the smoothed values
+and the one-step variances of period 1 also differ: the smoother over all variables starts from the unconditional covariance with the usual variances.
+
 <a id="dynare-bug-mode-hessian-init-states"></a>
 ## Hessian at the mode with estimated initial states (`mode-hessian-init-states`)
 

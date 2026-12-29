@@ -1,5 +1,6 @@
-"""smoother-redux-zero-variances: with ``smoother_redux`` every variance equals that of the smoother over all variables, and those
-of one period to the next follow from the states with the rules of the expected regimes."""
+"""smoother-redux-zero-variances and redux-heteroskedastic: with ``smoother_redux`` every variance equals that of the smoother over all variables, and those
+of one period to the next follow from the states with the rules of the expected regimes.  tests/data/redux_heteroskedastic: Dynare 7.2
+under Octave 8.4 with ``smoother_redux`` and ``heteroskedastic_filter`` (the first 25 periods)."""
 import shutil
 import warnings
 from pathlib import Path
@@ -8,12 +9,14 @@ import numpy as np
 import pytest
 
 import pydyn
-from pydyn import results
+from pydyn.results import ResultsError
 from test_occbin_kstep_variance import _rules
 
 DATA = Path(__file__).resolve().parent / "data"
 FSA, LIN, TWO = DATA / "occbin_smoother_fsa", DATA / "smoother_redux2", DATA / "review" / "deterministic" / "smo_b2"
 BUG = "smoother-redux-zero-variances"
+BUG_HET = "redux-heteroskedastic"
+HET_DATA = DATA / "redux_heteroskedastic"
 OPT = "filter_step_ahead=[1 2 8], filter_covariance, smoothed_state_uncertainty"
 HET = "heteroskedastic_shocks;\nvar e_u; periods 10:20; scales 3;\nend;\nvarobs"
 FIELDS = ("Smoother.Variance", "Smoother.State_uncertainty", "Smoother.Init_State_uncertainty", "FilteredVariablesKStepAheadVariances")
@@ -89,8 +92,11 @@ def test_equal_to_the_smoother_over_all_variables(tmp_path, case):
             assert np.abs(b).max() > 0
             compared += 1
     assert compared == 4
-    if case.startswith("lin-het"):
-        with pytest.raises(results.ResultsError, match="heteroskedastic_filter and replicate_dynare_bugs"):
+    for field in ("SmoothedVariables", "UpdatedVariables", "FilteredVariables"):
+        for v in full[field].keys():
+            np.testing.assert_allclose(np.ravel(new[field][v]), np.ravel(full[field][v]), rtol=0, atol=1e-14, err_msg=field + v)
+    if case == "lin-het-uni":                              # correlated measurement errors in the univariate smoother: Dynare stops
+        with pytest.raises(ResultsError, match="nonconformant arguments"):
             _run(tmp_path, case, replicate=True)
         return
     old, warned = _run(tmp_path, case, replicate=True)
@@ -120,6 +126,43 @@ def test_one_step_ahead_from_the_states(tmp_path):
         np.testing.assert_allclose(V[:, :, t], T @ S @ T.T + R @ Q @ R.T, rtol=1e-8, atol=1e-14)
         bound += path[1]
     assert bound > 10
+
+
+def _oct(tmp_path, case, replicate):
+    shutil.copy(HET_DATA / f"{case}.mod", tmp_path)
+    shutil.copy(FSA / "simdata.mat", tmp_path / "sd.mat")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        res = pydyn.dynare(str(tmp_path / f"{case}.mod"), quiet=True, replicate_dynare_bugs=replicate)
+    return res.oo_, [str(w.message) for w in seen]
+
+
+@pytest.mark.parametrize("case", ["hme", "hone", "hone2", "hocc1"])
+def test_heteroskedastic_replicates_dynare(tmp_path, case):
+    """hme: correlated measurement errors; hone: the first period's shocks are not the baseline's; hone2: the univariate smoother;
+    hocc1: OccBin (its linear smoother)."""
+    old, seen = _oct(tmp_path, case, True)
+    new, seen_new = _oct(tmp_path, case, False)
+    for s in (seen, seen_new):
+        assert sum(BUG_HET in m for m in s) == (0 if case == "hocc1" else 1)
+    ref, differ = np.load(HET_DATA / "octave.npz"), 0
+    for key in (k for k in ref.files if k.startswith(case + "/")):
+        a, b = old, new
+        path = key.split("/")[1].split(".")
+        if path[0] == "lin":
+            a, b, path = a["occbin"]["linear_smoother"], b["occbin"]["linear_smoother"], path[1:]
+        for part in path:
+            a, b = a[part], b[part]
+        cut = (slice(None),) * (ref[key].ndim - 1) + (slice(0, 25),)
+        a, b = (np.squeeze(np.asarray(v, float)) for v in (a, b))
+        if ref[key].ndim and a.shape != ref[key].shape:
+            a, b = a[cut], b[cut]
+        np.testing.assert_allclose(a, ref[key], rtol=0, atol=1e-12, err_msg=key)
+        differ += not np.allclose(b, ref[key], rtol=0, atol=1e-9)
+    assert differ >= 1
+    if case != "hocc1":                                   # the variances several steps ahead: zero outside the reduced state
+        k = np.asarray(old["FilteredVariablesKStepAheadVariances"])[1, :, :, 40].diagonal()
+        assert np.any(k == 0) and np.all(np.asarray(new["FilteredVariablesKStepAheadVariances"])[1, :, :, 40].diagonal() > 0)
 
 
 def test_silent_without_variances(tmp_path):

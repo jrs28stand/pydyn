@@ -43,10 +43,10 @@ the `occbin_setup` particle-filter sub-settings.
 - **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
 
 - **`smoother_redux` after a diffuse phase and with correlated measurement errors** works and matches Octave
-  (`tests/test_smoother_redux2.py`). Still refused: with `heteroskedastic_filter`, where Dynare 7.2 is wrong in three
-  places (the updated static variables and their smoothed uncertainty use the first period's shock covariance, their
-  k-step variances are zero; shown against its own smoother without `smoother_redux`), so it is not worth reproducing;
-  with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
+  (`tests/test_smoother_redux2.py`). With `heteroskedastic_filter` it
+  runs too ([`redux-heteroskedastic`](DYNARE_BUGS.md#dynare-bug-redux-heteroskedastic)); only Dynare's own numbers after a diffuse
+  phase (`replicate_dynare_bugs`) are refused. Still refused: with `filter_decomposition`; and a diffuse phase together with
+  correlated measurement errors.
 
 - **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
   (`tests/test_occbin_smoother_opts.py`). `filter_step_ahead`, `filter_covariance` and

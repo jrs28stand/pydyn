@@ -14,7 +14,7 @@ DATA = Path(__file__).resolve().parent / "data" / "smoother_redux2"
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
-def run(tmp_path, name, edit=()):
+def run(tmp_path, name, edit=(), replicate=True):
     for f in ("simdata.mat", name + ".mod"):
         shutil.copy(DATA / f, tmp_path)
     mod = tmp_path / f"{name}.mod"
@@ -25,7 +25,7 @@ def run(tmp_path, name, edit=()):
     mod.write_text(text)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return pydyn.dynare(str(mod), quiet=True, octave_exact=True, replicate_dynare_bugs=True)
+        return pydyn.dynare(str(mod), quiet=True, octave_exact=replicate, replicate_dynare_bugs=replicate)
 
 
 @pytest.mark.parametrize("name", ["ldif", "lme"])
@@ -39,7 +39,17 @@ def test_matches_dynare(tmp_path, name):
         np.testing.assert_allclose(np.squeeze(np.asarray(value)), ref[key], rtol=1e-7, atol=1e-10, err_msg=key)
 
 
-def test_heteroskedastic_stays_refused(tmp_path):
-    with pytest.raises(results.ResultsError, match="heteroskedastic_filter"):
-        run(tmp_path, "lme", edit=[("smoother_redux,", "smoother_redux, heteroskedastic_filter,"),
-                                   ("varobs y pi;", "heteroskedastic_shocks;\nvar e_u; periods 10:20; scales 3;\nend;\nvarobs y pi;")])
+def test_heteroskedastic_after_a_diffuse_phase(tmp_path):
+    """Dynare's values are not ported there; without ``replicate_dynare_bugs`` they are the full smoother's."""
+    edit = [("smoother_redux,", "smoother_redux, heteroskedastic_filter,"),
+            ("varobs y pi;", "heteroskedastic_shocks;\nvar e_u; periods 10:20; scales 3;\nend;\nvarobs y pi;")]
+    with pytest.raises(results.ResultsError, match="heteroskedastic_filter, a diffuse phase and replicate_dynare_bugs"):
+        run(tmp_path, "ldif", edit=edit)
+    out = []
+    for e in (edit, [("smoother_redux,", "heteroskedastic_filter,"), edit[1]]):
+        out.append(run(tmp_path, "ldif", edit=e, replicate=False).oo_)
+    for key in ("Variance", "State_uncertainty", "Init_State_uncertainty"):
+        if key in out[1]["Smoother"]:
+            np.testing.assert_allclose(out[0]["Smoother"][key], out[1]["Smoother"][key], rtol=1e-14, atol=0)
+    for v in out[1]["UpdatedVariables"].keys():
+        np.testing.assert_allclose(out[0]["UpdatedVariables"][v], out[1]["UpdatedVariables"][v], rtol=1e-14, atol=0)

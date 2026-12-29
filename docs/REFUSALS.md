@@ -549,7 +549,7 @@ Run with `tools/accept_pydyn.py --out /home/claude/sweep_obc --jobs 1 --force --
 - `estimation/fs2000`: stopped at `prior_posterior_statistics('prior', dataset_, ...)` in this pass (see Pass rf7a, where it is done).
 - OccBin smoother options not ported (refused with a message): `filtered_vars`/`filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, the diffuse filter.
 - `occbin/filter/NKM` and `occbin/ppf/swpkfppf`: Dynare itself timed out in the reference run.
-- `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error.
+- `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error. (Since 29 December only `filter_decomposition`, and a diffuse phase together with correlated measurement errors: `OPTIONS_REFUSED.md`.)
 
 Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, or leave); (2) `deltaM` is stored as a row here and as a column in Dynare (pre-existing); (3) `load_results_after_load_mh` recomputes and restores; (4) the v7.3 reader's limits.
 

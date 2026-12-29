@@ -1841,7 +1841,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first, options_first_obs=first_option,
     )
     if opts["smoother_redux"]:
-        _apply_redux(model, res, sol, mf, opts, out)
+        _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
+                     dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero))
     return res
 
 
@@ -2093,7 +2094,7 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     return out
 
 
-def _apply_redux(model, res, sol, mf, opts, out):
+def _apply_redux(model, res, sol, mf, opts, out, het=None):
     """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
     restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
     ("static") variables from it.  The restricted block is the same as in the smoother over all variables (the static variables
@@ -2112,9 +2113,11 @@ def _apply_redux(model, res, sol, mf, opts, out):
     * the covariances of the static variables are rebuilt from the restricted block, ``C P C' + D Q D' + ...``, also in the
       periods where the smoother over all variables holds something else.
 
-    ``filter_decomposition`` and a diffuse phase with correlated measurement errors raise an error, and so does ``heteroskedastic_filter``
-    with ``replicate_dynare_bugs`` (Dynare's k-step variances are zero there, and two more fields take the shock covariance of the first period);
-    by default its results are those of the smoother over all variables."""
+    With ``heteroskedastic_filter`` (``het``: the shock covariances and what the filter started from) the results are those of the
+    smoother over all variables; ``replicate_dynare_bugs`` gives Dynare's (:func:`_redux_first_period_shocks`, Dynare bug
+    redux-heteroskedastic).
+
+    ``filter_decomposition`` and a diffuse phase with correlated measurement errors raise an error."""
     ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
@@ -2123,13 +2126,21 @@ def _apply_redux(model, res, sol, mf, opts, out):
     replicate = bool(opts.get("replicate_dynare_bugs", False))
     if opts.get("filter_decomposition"):
         why = "filter_decomposition"
-    elif opts.get("heteroskedastic_filter") and dynare_bug("smoother-redux-zero-variances", replicate, model):
-        why = "heteroskedastic_filter and replicate_dynare_bugs"
     elif res.diffuse_periods and correlated:
         why = "a diffuse phase and correlated measurement errors"
     if why:
         raise SmootherError(f"smoother_redux with {why} and static variables outside the restricted state space is not supported "
                             "(Dynare's reconstruction of that case is not ported)")
+    multivariate = res.kalman_algo in (1, 3)
+    het_bug = het is not None and (
+        multivariate or res.State_uncertainty is not None or res.FilteredVariablesKStepAheadVariances is not None
+        or not np.array_equal(het["Q"][:, :, 0], res.Sigma_e)) and dynare_bug("redux-heteroskedastic", replicate, model)
+    if het_bug and res.diffuse_periods:
+        raise SmootherError("smoother_redux with heteroskedastic_filter, a diffuse phase and replicate_dynare_bugs is not supported "
+                            "(Dynare's results there are not ported); without replicate_dynare_bugs it runs")
+    if het_bug and not multivariate and correlated:
+        raise SmootherError("=: nonconformant arguments: Dynare 7.2 stops with smoother_redux, correlated measurement errors and the "
+                            "univariate smoother (DsgeSmoother.m, reconstruction of the updated variables)")
     Gd, Hd = res.G[np.ix_(ov, ov)], res.H[ov]
     T, Tstar = Gd[np.ix_(iv, iv)], Gd[np.ix_(static, iv)]
     C = Tstar @ _octave_pinv(T)
@@ -2165,7 +2176,9 @@ def _apply_redux(model, res, sol, mf, opts, out):
             kv[:, lag, :, :] = 0.0
             kv[:, :, lag, :] = 0.0
             res.FilteredVariablesKStepAheadVariances = kv
-    if res.diffuse_periods:
+    if het_bug:
+        _redux_first_period_shocks(res, ov[iv], ov[static[~ilagged]], lag, C[~ilagged], Tstar[ilagged], het, mf, multivariate)
+    if res.diffuse_periods and het is None:
         _redux_after_diffuse(res, ov[iv], nonlag=ov[static[~ilagged]], lag=lag, C=C[~ilagged], R=Hd[iv], Rstar=Hd[static[~ilagged]])
 
 
@@ -2199,6 +2212,108 @@ def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
         for j, k in enumerate(res.filter_step_ahead):
             for t in range(k, T + k):
                 rebuild(kv[j, :, :, t])
+        res.FilteredVariablesKStepAheadVariances = kv
+
+
+def _redux_first_period_shocks(res, rest, nonlag, lag, C, Tlag, het, mf, multivariate):
+    """DsgeSmoother.m's reconstruction of the static variables with ``smoother_redux`` and ``heteroskedastic_filter``, for
+    ``replicate_dynare_bugs`` (Dynare bug redux-heteroskedastic).  ``y = C a + D e`` (``nonlag``) or ``Tlag a(-1) + R e`` (``lag``) with
+
+    * the updated shocks from the shock covariance of the first period (missing_DiffuseKalmanSmootherH1_Z.m; not the univariate one);
+    * the joint uncertainty of states and shocks from that covariance in every period, the initial one included;
+    * the covariances several steps ahead left at zero;
+    * smoothed values and one-step covariances from each period's own covariance, period 1 included (the smoother over all variables
+      takes the unconditional covariance there)."""
+    Qv, T, Rall = het["Q"], res.G[np.ix_(rest, rest)], res.H
+    R, D, Rlag, Q1 = Rall[rest], Rall[nonlag] - C @ Rall[rest], Rall[lag], Qv[:, :, 0]
+    names, smpl, m, nx = res.endo_names, res.smoothed.shape[0], len(rest), Rall.shape[1]
+    ktol = float(res.options["kalman_tol"])
+    Z = (np.asarray(mf, int)[:, None] == rest[None, :]).astype(float)
+    P0 = het["P0"][np.ix_(rest, rest)]
+    P = het["P1"][np.ix_(rest, rest)]
+    a = np.zeros(m) if het["a_pred"] is None else np.asarray(het["a_pred"], float)[rest]
+    want_V = res.State_uncertainty is not None
+    gs, Ls, Ps, Zs = [], [], [], []                       # Z'F^-1 v, L, P(t), Z'F^-1 Z
+    ee, aa = np.zeros((smpl, nx)), np.zeros((smpl + 1, m))         # eehat(t), aahat(t - 1): E(a(t-1) | Y(t))
+    a_old = None
+    for t in range(smpl):
+        di = np.asarray(het["di_list"][t], int)
+        ZZ, H = Z[di], res.me_cov[np.ix_(di, di)]
+        P = (P + P.T) / 2
+        g, W, J = np.zeros(m), np.zeros((m, m)), np.eye(m)             # J: P(t|t) = J P(t)
+        if di.size and multivariate:
+            iF = np.linalg.inv(ZZ @ P @ ZZ.T + H)
+            g, W = ZZ.T @ iF @ (het["Y"][di, t] - ZZ @ a), ZZ.T @ iF @ ZZ
+            J = np.eye(m) - P @ W
+        elif di.size:
+            Pi, ai = P, a
+            steps = []
+            for i, z in enumerate(ZZ):
+                F = z @ Pi @ z + H[i, i]
+                if F > ktol:
+                    K = Pi @ z
+                    v = het["Y"][di[i], t] - z @ ai
+                    steps.append((z, F, K, v))
+                    ai, Pi = ai + K * v / F, Pi - np.outer(K, K) / F
+            for z, F, K, v in reversed(steps):
+                Li = np.eye(m) - np.outer(K, z) / F
+                g, W = z / F * v + Li.T @ g, np.outer(z, z) / F + Li.T @ W @ Li
+                J = J @ Li
+        ee[t] = (Q1 if multivariate else Qv[:, :, t]) @ R.T @ g
+        if t:
+            aa[t] = a_old + Ps[-1] @ (gs[-1] + Ls[-1].T @ g)
+        else:
+            aa[0] = P @ (T.T @ g)
+        a_old = a
+        gs.append(g)
+        Ls.append(T @ J)
+        Ps.append(P)
+        Zs.append(W)
+        a = T @ (a + P @ g)
+        P = T @ J @ P @ T.T + R @ Qv[:, :, t + 1] @ R.T
+    old_s, old_u = res.smoothed, res.updated
+    new_s, new_u = old_s.copy(), old_u.copy()
+    start = np.vstack([np.asarray(res.init_state, float)[rest], old_s[:-1][:, rest]])
+    new_s[:, nonlag] = old_s[:, rest] @ C.T + res.shocks @ D.T
+    new_u[:, nonlag] = old_u[:, rest] @ C.T + ee @ D.T
+    new_s[:, lag] = start @ Tlag.T + res.shocks @ Rlag.T
+    new_u[:, lag] = aa[:smpl] @ Tlag.T + ee @ Rlag.T
+    for i in np.concatenate([nonlag, lag]):
+        res.SmoothedVariables[names[i]] = res.SmoothedVariables[names[i]] + (new_s[:, i] - old_s[:, i])
+        res.UpdatedVariables[names[i]] = res.UpdatedVariables[names[i]] + (new_u[:, i] - old_u[:, i])
+    res.smoothed, res.updated = new_s, new_u
+    rr, nr, nn = np.ix_(rest, rest), np.ix_(nonlag, rest), np.ix_(nonlag, nonlag)
+    if res.Variance is not None:
+        V = res.Variance.copy()
+        for t in range(V.shape[2]):
+            Pt, Q = V[:, :, t][rr], Qv[:, :, t]
+            CRQD = C @ R @ Q @ D.T
+            V[:, :, t][nn] = C @ Pt @ C.T + D @ Q @ D.T + CRQD + CRQD.T
+            V[:, :, t][nr] = C @ Pt + D @ Q @ R.T
+            V[:, :, t][np.ix_(rest, nonlag)] = V[:, :, t][nr].T
+        res.Variance = V
+    if want_V:
+        M = np.hstack([C, D])
+        RQ = R @ Q1
+
+        def static(target, Pt, Nt):
+            """``[C D] V [C D]'`` with ``V = p - p*n*p``, ``p = [P R*Q; (R*Q)' Q]``, ``n = [N 0; 0 0]``."""
+            left = np.vstack([Pt, RQ.T])
+            joint = np.block([[Pt, RQ], [RQ.T, Q1]]) - left @ Nt @ left.T
+            target[nn] = M @ joint @ M.T
+            target[nr] = (M @ joint)[:, :m]
+            target[np.ix_(rest, nonlag)] = target[nr].T
+        SU, N = res.State_uncertainty.copy(), np.zeros((m, m))
+        for t in range(smpl - 1, -1, -1):
+            N = Zs[t] + Ls[t].T @ N @ Ls[t]
+            static(SU[:, :, t], Ps[t], N)
+        S0 = res.Init_State_uncertainty.copy()
+        static(S0, P0, T.T @ N @ T)
+        res.State_uncertainty, res.Init_State_uncertainty = SU, S0
+    if res.FilteredVariablesKStepAheadVariances is not None:
+        kv = np.zeros_like(res.FilteredVariablesKStepAheadVariances)
+        ix = np.ix_(range(kv.shape[0]), rest, rest, range(kv.shape[3]))
+        kv[ix] = res.FilteredVariablesKStepAheadVariances[ix]
         res.FilteredVariablesKStepAheadVariances = kv
 
 

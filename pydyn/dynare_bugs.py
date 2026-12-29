@@ -257,7 +257,10 @@ _LIST = [
     _b("smoother-redux-zero-variances",
        "smoother_redux leaves at zero variances and covariances of variables that are neither states nor observed (DsgeSmoother.m): with "
        "OccBin all of them (one and several steps ahead, smoothed state uncertainty, also of the initial state), without it those of "
-       "variables that depend on lagged states only, and with heteroskedastic_filter the variances several steps ahead"),
+       "variables that depend on lagged states"),
+    _b("redux-heteroskedastic",
+       "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
+       "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
