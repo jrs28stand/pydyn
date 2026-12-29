@@ -152,6 +152,10 @@ as it was, and halves the error in differences where the bound binds often. The 
 **Which to use.** To estimate a model with one constraint and measurement error: pydyn's own. To reproduce Dynare, or without measurement
 error: ppf. One model was studied; sizes will differ in others.
 
+**The start.** With the default `pkf_init=true` Dynare's filter does not start blind: with 12 observed series and the bound out of the way it equals the
+Kalman filter, also if 8 of the series begin 20 periods late. With `pkf_init=false`, the only setting that runs with two constraints, it does: in the same model the first
+period is too low by 37, 26 and 15 log points with 127, 511 and 2,047 particles.
+
 ## Behaviour of Dynare that looks wrong
 
 pydyn does as Dynare in both modes until the owner rules. The names are in `AS_DYNARE` in `pydyn/occbin_ppf.py`; without a name the default mode
