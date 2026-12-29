@@ -2456,9 +2456,8 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     def usable(y):
         return _finite(*fun(y)) if jacobian_flag else _finite(residuals(y))
     randomize = randomize and _randomize_on(run)
-    if not (_finite(fvec, fjac) if jacobian_flag else _finite(fvec)):
-        if not randomize:
-            return x, True, False
+    if randomize and not (_finite(fvec, fjac) if jacobian_flag else _finite(fvec)):
+        # (with options_.solve_randomize_initial_guess = false dynare_solve.m goes on into the solver from this guess)
         start = next(_random_draws(usable, x, stream, replicate_dynare_bugs, run), None)
         if start is None:
             return x, True, False
