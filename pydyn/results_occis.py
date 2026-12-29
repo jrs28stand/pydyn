@@ -264,7 +264,9 @@ class OccbinImportanceMixin:
         self.gfx.write_mat(str(folder / "Output" / f"{self.name}_mhocc_mode"), dict(
             fval=lpk[im], hh=hh, parameter_names=names, xparam1=params0[im].reshape(-1, 1)))
         level = float(self.opt("mh_conf_sig", 0.9))
-        stats = [posterior_moments_series(x, level, density=True) for x in (new, params0)]
+        stats = [posterior_moments_series(x, level, density=True,
+                                          replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+                 for x in (new, params0)]
         trees = [self._importance_tree(est, s) for s in stats]
         first = {f: self.oo_.get(f) for f in FIELDS}
         for f in FIELDS:                                    # oo1: the earlier results with those of the new sample

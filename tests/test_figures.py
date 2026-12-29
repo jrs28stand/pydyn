@@ -14,6 +14,8 @@ import figcompare  # noqa: E402
 
 import pydyn  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("dynare_density_grid")            # references with densities (tests/conftest.py)
+
 REF = Path(__file__).resolve().parent.parent / "reference" / "fig"
 OO = Path(__file__).resolve().parent.parent / "reference" / "oo"
 needs_pp = pytest.mark.skipif(not os.environ.get("DYNARE_PREPROCESSOR"), reason="DYNARE_PREPROCESSOR not set")

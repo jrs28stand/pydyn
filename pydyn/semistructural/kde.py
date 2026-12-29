@@ -74,8 +74,9 @@ def linspace(lo, hi, n):
     return out
 
 
-def kernel_density_estimate(data, bandwidth, ng=512):
-    """(abscissa, density) of a column of draws, or None without FFTW."""
+def kernel_density_estimate(data, bandwidth, ng=512, steps=None):
+    """(abscissa, density) of a column of draws, or None without FFTW.  ``steps``: posterior._grid_steps (``ng - 1``; ``ng`` is
+    Dynare's)."""
     lib = fftw()
     if lib is None:
         return None
@@ -84,7 +85,7 @@ def kernel_density_estimate(data, bandwidth, ng=512):
     lo, hi = float(d.min() - (d.max() - d.min()) / 3), float(d.max() + (d.max() - d.min()) / 3)
     abscissa = linspace(lo, hi, ng)
     inc = abscissa[1] - abscissa[0]
-    xa = ((d - lo) / (hi - lo) * ng).tolist()
+    xa = ((d - lo) / (hi - lo) * (ng - 1 if steps is None else steps)).tolist()
     xi = [0.0] * ng
     for v in xa:
         k = math.floor(v)

@@ -30,6 +30,8 @@ from scipy.io import loadmat
 
 import pydyn
 
+pytestmark = pytest.mark.usefixtures("dynare_density_grid")            # references with densities (tests/conftest.py)
+
 ROOT = Path(__file__).parent / "data" / "review"
 CASES = sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/*/*.mod") if p.stem == p.parent.name)
 

@@ -175,3 +175,53 @@ def test_bug_slice_prior_draws_rejection_theta_both_settings():
 def test_noted_bug_korder_thread_pool_never_warns():
     from pydyn import dynare_bugs
     assert dynare_bugs.BUGS["korder-thread-pool-pointer-order"].noted
+
+
+@pytest.mark.parametrize("replicate", [True, False])
+def test_skewed_filter_with_estimated_initial_states(tmp_path, replicate):
+    """kalman_algo=5: the estimated initial states enter the likelihood (they were ignored).  Dynare 7.2 puts them at the positions of the
+    restricted state vector (bug skew-filter-initial-state): its log posterior at this point is -1188131.0047; corrected, it is that of
+    kalman_algo=1, which Dynare prints as -2279.3288.  The smoother is Dynare's in both."""
+    src = (DATA / "p_ka5.mod").read_text()
+    shutil.copy(DATA / "ka5_mode.mat", tmp_path)
+    res, _ = run(tmp_path, "p_ka5", src, replicate=replicate)
+    o = sio.loadmat(str(DATA / "octave_ka5.mat"))
+    for v in ("y", "m", "P"):
+        got = np.ravel(res.oo_.SmoothedVariables[v])
+        if replicate:
+            assert np.array_equal(got, o[v].ravel()), v
+        else:
+            assert np.allclose(got, o[v].ravel(), rtol=0, atol=1e-10), v
+    from pydyn import estimation
+    model = res.model
+    model._replicate_dynare_bugs = replicate
+    kw = dict(data=str(tmp_path / "fsdat_simul.m"), nobs=192, estimate_initial_states_endogenous_prior=True,
+              posterior_sampling_method="slice")
+    mode = sio.loadmat(str(DATA / "ka5_mode.mat"))["xparam1"].ravel()
+    e5, e1 = (estimation.Estimation(model, kalman_algo=a, **kw) for a in (5, 1))
+    assert abs(e1.log_posterior(mode) + 2279.3288) < 5e-5
+    assert abs(e5.log_posterior(mode) - (-1188131.0047 if replicate else -2279.3288)) < 5e-5
+    moved = mode.copy()
+    moved[[k for k, n in enumerate(e5.names) if n.startswith("init ")]] += 0.01
+    assert abs(e5.log_posterior(moved) - e5.log_posterior(mode)) > 1.0
+    with pytest.raises(Exception, match="Dynare 7.2 cannot draw estimated initial states"):
+        e5.sample(method="slice", replic=2, nblocks=1)
+
+
+def test_conditional_likelihood_says_that_the_initial_states_do_not_enter(tmp_path):
+    """No chain (mh_replic=0): Dynare 7.2 evaluates this likelihood without the estimated initial states, which keep their flat prior."""
+    shutil.copy(DATA / "ka5_mode.mat", tmp_path)
+    shutil.copy(FS2000, tmp_path)
+    src = (DATA / "p_ka5.mod").read_text()
+    (tmp_path / "p_ka5.mod").write_text(src[:src.index("estimation(")] +
+        "estimation(order=1,datafile=fsdat_simul,first_obs=5,nobs=180,mh_replic=0,mode_compute=0,mode_file=ka5_mode,"
+        "posterior_sampling_method='slice',estimate_initial_states_endogenous_prior,conditional_likelihood);\n")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        res = pydyn.dynare(tmp_path / "p_ka5.mod")
+        from pydyn import estimation
+        e = estimation.Estimation(res.model, data=str(tmp_path / "fsdat_simul.m"), first_obs=5, nobs=180, posterior_sampling_method="slice",
+                                  estimate_initial_states_endogenous_prior=True, conditional_likelihood=True)
+        lp = e.log_posterior(sio.loadmat(str(DATA / "ka5_mode.mat"))["xparam1"].ravel())
+    assert abs(lp - 927.6839) < 5e-5                       # Dynare's "Initial value of the log posterior"
+    assert any("do not enter this likelihood" in str(x.message) for x in w)

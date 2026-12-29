@@ -286,9 +286,18 @@ def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian", correction=
     return float((correction * mu02 / (n * ihat2 * mu21 ** 2)) ** (1 / 5))
 
 
-def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kernel_function="gaussian"):
+def _grid_steps(ng, replicate, run=None) -> int:
+    """The number of steps from the first grid point to the last, by which the draws are placed on the grid: ``ng - 1``, as the grid
+    is labelled; Dynare uses ``ng`` (bug ``kernel-density-grid-shift``)."""
+    return ng if dynare_bug("kernel-density-grid-shift", replicate, run) else ng - 1
+
+
+def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kernel_function="gaussian", replicate_dynare_bugs=False,
+                            run=None):
     """Kernel density estimate on a regular grid by fast Fourier transform (``kernel_density_estimate.m``).
-    Returns ``(abscissa, density)``; the grid extends a third of the data range beyond both extremes."""
+    Returns ``(abscissa, density)``; the grid extends a third of the data range beyond both extremes.  Dynare places the draws on
+    the grid as if it had one step more than it has, which moves the curve up by up to one step; ``replicate_dynare_bugs=True``
+    does the same."""
     d = np.asarray(data, float).ravel()
     ng = int(number_of_grid_points)
     if ng < 2 or ng & (ng - 1):
@@ -298,7 +307,7 @@ def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kerne
     lo, hi = d.min() - (d.max() - d.min()) / 3, d.max() + (d.max() - d.min()) / 3
     abscissa = np.linspace(lo, hi, ng)
     inc = abscissa[1] - abscissa[0]
-    xa = (d - lo) / (hi - lo) * ng
+    xa = (d - lo) / (hi - lo) * _grid_steps(ng, replicate_dynare_bugs, run)
     indx = np.floor(xa).astype(int)
     temp = xa - indx
     xi = np.zeros(ng)
@@ -326,7 +335,13 @@ def _octave_var(x, axis=0):
     return np.where(np.isfinite(np.take(x, 0, axis=axis)), 0.0, np.nan).reshape(shape)
 
 
-def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> dict:
+def _replicate(replicate_dynare_bugs, repeats) -> bool:
+    """The ``replicate_dynare_bugs`` argument of a call, by default that of its ``repeats`` (:class:`RepeatedDraws`), else False."""
+    default = {None: getattr(repeats, "replicate", False)}
+    return bool(default.get(replicate_dynare_bugs, replicate_dynare_bugs))
+
+
+def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None, replicate_dynare_bugs=None) -> dict:
     """Moments of one series of draws as computed by Dynare (``posterior_moments.m``).
 
     Returns ``mean``, ``median``, ``variance`` (N - 1; 0 for one draw, as Octave's var), ``hpd`` (lower, upper: the shortest interval
@@ -334,7 +349,8 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     ``density`` (grid points x 2: abscissa, kernel density estimate; NaN if the variance is below
     1e-12). ``kernel_options``: dict with ``gridpoints`` (512), ``bandwidth`` (0) and
     ``kernel_function`` ('gaussian'). ``repeats``: the :class:`RepeatedDraws` of the parameter draws behind the values
-    (one per value, in the order of ``draws``), whose repeats correct the bandwidth; without it Dynare's rule on the values."""
+    (one per value, in the order of ``draws``), whose repeats correct the bandwidth; without it Dynare's rule on the values.
+    ``replicate_dynare_bugs``: for the density's grid (:func:`kernel_density_estimate`); by default that of ``repeats``, else False."""
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
     if _rl.exact() and n > 1:
@@ -366,7 +382,8 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
             h = optimal_bandwidth(xx, ko["bandwidth"], ko["kernel_function"],
                                   correction=None if repeats is None else repeats.correction_for(xx))
             out["bandwidth"] = h
-            out["density"] = np.column_stack(kernel_density_estimate(xx, h, ko["gridpoints"], ko["kernel_function"]))
+            out["density"] = np.column_stack(kernel_density_estimate(
+                xx, h, ko["gridpoints"], ko["kernel_function"], _replicate(replicate_dynare_bugs, repeats), getattr(repeats, "run", None)))
         else:
             out["density"] = np.full((int(ko["gridpoints"]), 2), np.nan)
     return out
@@ -417,7 +434,7 @@ def _repeated_draws_corrections(xs):
     return out
 
 
-def _densities(xs, h, ng, kernel):
+def _densities(xs, h, ng, kernel, steps):
     """``kernel_density_estimate`` of every row (sorted, finite) of ``xs`` with the bandwidths ``h``: (rows, ng, 2).  The operations are
     those of the function for one series, along contiguous rows."""
     m, n = xs.shape
@@ -427,7 +444,7 @@ def _densities(xs, h, ng, kernel):
     absc = np.arange(0.0, ng) * ((hi - lo) / (ng - 1)) + lo
     absc[:, -1:] = hi
     inc = absc[:, 1:2] - absc[:, :1]
-    xa = (xs - lo) / (hi - lo) * ng
+    xa = (xs - lo) / (hi - lo) * steps                # _grid_steps
     indx = np.floor(xa).astype(int)
     temp = xa - indx
     indx += np.arange(m)[:, None] * (2 * ng)
@@ -440,7 +457,8 @@ def _densities(xs, h, ng, kernel):
     return np.stack([absc, np.real(f[:, :ng])], axis=2)
 
 
-def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> list:
+def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None,
+                             replicate_dynare_bugs=None) -> list:
     """``[posterior_moments(draws[:, j], ...) for j in ...]`` with the density of many series computed at once, bit for bit the same."""
     x = np.asarray(draws, float)
     n, m = x.shape
@@ -450,7 +468,7 @@ def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_optio
     kern, ng = str(ko["kernel_function"]).lower(), int(ko["gridpoints"])
     if m < 4 or n < 2 or not density or ko["bandwidth"] != 0 or kern not in _KERNELS or ng < 2 or ng & (ng - 1) or not np.isfinite(x).all() \
             or (repeats is not None and repeats.n != n):
-        return [posterior_moments(x[:, j], mh_conf_sig, density, kernel_options, repeats) for j in range(m)]
+        return [posterior_moments(x[:, j], mh_conf_sig, density, kernel_options, repeats, replicate_dynare_bugs) for j in range(m)]
     out = []
     mu02, mu21 = _KERNEL_CONSTANTS[kern]
     size = max(4, min(64, 200_000 // max(n, 2 * ng)))
@@ -472,7 +490,8 @@ def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_optio
             corr = [repeats.correction_for(v, c) for v, c in zip(xs, corr)]
         sigma = np.std(xs, axis=1, ddof=1)
         h = np.array([float(2 * s * (np.sqrt(np.pi) * mu02 / (12 * mu21 ** 2 * n)) ** (1 / 5) * c ** (1 / 5)) for s, c in zip(sigma, corr)])
-        dens = _densities(xs, h, ng, _KERNELS[kern])
+        dens = _densities(xs, h, ng, _KERNELS[kern], _grid_steps(ng, _replicate(replicate_dynare_bugs, repeats),
+                                                                 getattr(repeats, "run", None)))
         for i, j in enumerate(some):
             moms[j]["bandwidth"] = float(h[i])
             moms[j]["density"] = dens[i].copy()
@@ -534,18 +553,20 @@ def mh_mode(mc, log_posterior=None):
 
 
 def posterior_statistics(mc, est=None, mh_conf_sig=None, drop=None, density=True, names=None,
-                         log_posterior=None) -> PosteriorStatistics:
+                         log_posterior=None, replicate_dynare_bugs=None) -> PosteriorStatistics:
     """Posterior mean, median, standard deviation, HPD interval, deciles and kernel density of every
     parameter from the kept draws of all chains (``GetPosteriorParametersStatistics.m``).
 
     ``est`` (an ``Estimation``) supplies the prior columns of the table and the default
-    ``mh_conf_sig`` (the ``.mod`` option, else 0.9)."""
+    ``mh_conf_sig`` (the ``.mod`` option, else 0.9).  ``replicate_dynare_bugs``: by default that of ``est``, else False."""
     d, lp, _ = _unpack(mc, log_posterior)
     if mh_conf_sig is None:
         mh_conf_sig = float(est.options.get("mh_conf_sig", 0.9)) if est is not None else 0.9
     x = pooled_draws(mc, drop)
     n = x.shape[1]
     rd = repeated_draws(x, est) if density else None
+    if density:
+        rd.replicate = _replicate(replicate_dynare_bugs, rd)
     res = posterior_moments_series(x, mh_conf_sig, density=density, repeats=rd)
     names = list(names or getattr(mc, "names", None) or (est.names if est is not None else [f"p{j}" for j in range(n)]))
     mode, mlp = mh_mode(mc, lp) if lp is not None else (np.full(n, np.nan), np.nan)

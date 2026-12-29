@@ -243,6 +243,10 @@ _LIST = [
     _b("occbin-inversion-smoother-ml",
        "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
        "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("pkf-cycle-two-states",
+       "OccBin's piecewise Kalman filter and smoother after a regime search that cycles: the filtered state is that of the solver run made "
+       "before the last update, the covariance and likelihood those of the last update; noted only (Dynare's behaviour in both modes, "
+       "with a warning; filter.periodic_solution_state = 'last_update' is pydyn's alternative)", noted=True),
     _b("k-order-zero-exogenous",
        "Dynare's k-order solver (order >= 3, or k_order_solver) takes the derivatives of the model at zero exogenous variables, not at "
        "their steady state: the decision rules are wrong where a derivative depends on an exogenous variable with a non-zero steady state"),
@@ -356,6 +360,9 @@ _LIST = [
     _b("dynare-solve-block-columns",
        "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
        "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
+    _b("kernel-density-grid-shift",
+       "kernel_density_estimate.m places the draws on its grid of 512 points as if it had 512 steps, not 511: the posterior densities are "
+       "shifted up by up to one grid step", "pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)"),
     _b("kernel-density-repeated-draws-tolerance",
        "mh_optimal_bandwidth.m counts as repeated draws the sorted values within 2*eps of one another, an ABSOLUTE tolerance: the "
        "bandwidth of a posterior density then depends on the scale of the variable and on last-bit platform noise",
@@ -411,7 +418,8 @@ _LIST = [
        "NaN; pydyn differs from Dynare here on purpose: its filter and smoother take account of skewness and missing data together"),
     _b("skew-filter-initial-state",
        "filter_initial_state in an estimation with kalman_algo=5 puts the initial state at the positions of the restricted state vector, "
-       "while this filter uses the full one: other variables get the values"),
+       "while this filter uses the full one: other variables get the values (estimated initial states too, whose endogenous prior "
+       "then takes the covariance of those other variables)"),
     _b("skew-lik-init-double-prediction",
        "with kalman_algo=5 and lik_init=2, 4 or, with unit roots, 5 the initial covariance matrix, which belongs to the first prediction, "
        "is predicted once more: without any skewness the likelihood is not that of kalman_algo=1"),
@@ -557,6 +565,9 @@ _LIST = [
        'surgibbs computes M_.Sigma_e and does not store it'),
     _b("dyn-ols-update-params",
        "dyn_ols changes the model's parameters even with update_params = false"),
+    _b("ols-parameter-named-i",
+       "parse_ols_style_equation.m tests names with str2double: in dyn_ols, sur, the Gibbs samplers and the pooled estimators a parameter "
+       "called i, j or Inf is read as a number, giving complex or infinite estimates without an error, or a stop"),
     _b("gibbs-density-unsorted",
        'olsgibbs and surgibbs compute the bandwidth of the posterior densities, with its correction for repeated draws, on unsorted draws'),
     _b("evaluate-lags-cut",

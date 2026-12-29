@@ -306,6 +306,8 @@ numerical integration, against the likelihood of complete data integrated over t
 
 The likelihood puts the initial values at the positions of the restricted state vector, but this filter uses the full one, so other variables get them. With normal shocks
 the two filters must agree: ordinary filter 479.13, skewed filter -189.4, corrected 479.13. `replicate_dynare_bugs=True` reproduces Dynare.
+Estimated initial states (`estimate_initial_states_endogenous_prior`) go the same way, and their endogenous prior then takes the covariance of those other
+variables: log posterior -1188131.0 in a small fs2000 case where `kalman_algo=1` and the corrected filter give -2279.3.
 
 <a id="dynare-bug-skew-lik-init-double-prediction"></a>
 ## `lik_init` 2, 4 and 5 with the skewed filter (`skew-lik-init-double-prediction`)
@@ -1426,6 +1428,15 @@ residual has no place in `Sigma_e`: the matrix is then left as it is in both mod
 
 The parameters of the model change all the same. pydyn leaves them (the estimates are in `oo_.ols`); `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-ols-parameter-named-i"></a>
+## A parameter called `i`, `j` or `Inf` (`ols-parameter-named-i`)
+
+`parse_ols_style_equation.m` tells numbers from names with `str2double`, which also reads `i`, `j` and, in any capitals, `Inf`, `Infi` and `Infj`. (The preprocessor refuses a parameter called `Inf` itself.) A parameter of one of
+these names that multiplies a regressor is taken as that number. In `dyn_ols`, `sur`, `olsgibbs`, `surgibbs`, `pooled_ols` and `pooled_fgls`. With `y = i*x + b2*z + e1`,
+Dynare returns complex estimates (`b2 = 0.3168 - 0.0316i` in a small case where 0.29485 is right) without an error; with `y = i*x + e1` it stops (`operator *:
+nonconformant arguments`). pydyn treats the name as a parameter like any other. `replicate_dynare_bugs=True` does not reproduce Dynare here (its series would have to be
+complex or infinite): the run stops and says so.
+
 <a id="dynare-bug-gibbs-density-unsorted"></a>
 ## Bandwidth of the posterior densities of the Gibbs samplers (`gibbs-density-unsorted`)
 
@@ -1472,3 +1483,58 @@ It announces OLS and stops in its call of `dyn_ols`. pydyn estimates equation by
 
 Dynare means to say that leads are not allowed, and the message itself stops with `'lineno' undefined`. pydyn stops with the intended message in both modes; with
 `replicate_dynare_bugs=True` it adds what Dynare shows.
+
+<a id="dynare-bug-kernel-density-grid-shift"></a>
+## Posterior densities shifted on their grid (`kernel-density-grid-shift`)
+
+`kernel_density_estimate.m` labels its `n` grid points (512) with `abscissa = linspace(lower_bound,upper_bound,n)`, so neighbouring points are
+`(upper_bound-lower_bound)/(n-1)` apart, but bins the draws with `xa = (data-lower_bound)/(upper_bound-lower_bound)*number_of_grid_points`,
+as if the step were `(upper_bound-lower_bound)/n`. A draw at `x` is put at `x + (x-lower_bound)/(n-1)`: the density is shifted upwards (and
+stretched by `n/(n-1)`) by nothing at the lower end of the grid, about half a grid step in the middle and one step at the upper end. The grid
+is 5/3 of the range of the draws, so with 512 points a step is 0.33% of that range: the mean of the estimated density is above the mean
+of the draws by about 0.16% of their range.
+
+pydyn bins the draws with `n-1` steps. This changes the `density` values (`oo_.posterior_density`, the `density` fields of the smoothed,
+filtered, forecast and moment posteriors, the posterior plots, the densities of `olsgibbs` and `surgibbs`, and `kernel_density_estimate` called
+from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, deciles and bandwidths do not change.
+`replicate_dynare_bugs=True` (or `pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)`) reproduces Dynare.
+
+<a id="dynare-bug-pkf-cycle-two-states"></a>
+## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
+
+**What Dynare does** (`+occbin/kalman_update_algo_1.m`; `kalman_update_algo_3.m`, lines 258-271, for the smoother). In each period the filter searches
+for a regime that agrees with the data and the state. Where the search returns to a regime it has left (a periodic solution) and
+`filter.periodic_solution = true` (the default), it takes the regime of the cycle with the best likelihood, runs the solver once more with the shocks and
+the state of the update *before* (lines 291-293), repeats the update (line 305: new shocks, a new state), and keeps as filtered state that of the solver
+run (line 330). The next period predicts from this old state (line 374) and smooths from the new one (line 448).
+
+**Why it is wrong.** The filtered state belongs to one round of the search, its covariance and likelihood to the next. Without data nothing brings the two
+together: they change places every period, the expected spell at the bound jumps (for example 6, 7, 3, 5, 1, 3, 0, 1 instead of falling by one), and later
+periods can lose many log points.
+
+**Why the other choice is not the default.** pydyn does as Dynare in both modes. `filter.periodic_solution_state = 'last_update'` (pydyn's option;
+default `'dynare'`) takes state, covariance and likelihood from the last update. No theory covers a search that cycles, and no regime there agrees with the
+data, so this is not a proven correction. Measured against a particle filter on data simulated from Dynare's NKM test model, it is clearly nearer only when
+just the policy rate is observed for many periods (nearer in 32 of 38 samples); with complete data it is nearer in 9 of 20; errors of up to 44 log points
+remain. The evidence is narrow: one model, simulated data.
+
+**What to do.** Best is to have no periodic solution: look at the parameters, the data in the named periods and the sample. `filter.periodic_solution =
+false` rejects such parameter vectors, which is the way of the paper behind the filter (Giovannini, Pfeiffer and Ratto 2021). Compare with
+`obc_filter='particle'`.
+
+**What pydyn says** (default mode, not with `replicate_dynare_bugs=True`; `pydyn.PeriodicSolutionWarning`):
+
+- once per run and model, when the likelihood, filter or smoother first accepts a period whose search cycled, naming the periods;
+- after the mode search and after the chains (`OccbinEstimation.mode`, `.sample`, and `pydyn.dynare()`), how many of the evaluated parameter vectors had a
+  cycle, and whether the mode has one and where (also in `est.periodic_report`);
+- with Dynare's OccBin particle filter, a warning of its own, naming the periods in which its piecewise Kalman filter pass or any particle's update
+  cycled;
+- where the parameter vector is the given one (`calib_smoother`, `smooth()`, and `pydyn.dynare()` with `mode_compute=0` and no chains), that this result
+  has such periods, instead of "the first case";
+- `PKFResult.periodic_periods` and `OccbinSmootherResult.periodic_periods` hold the periods (from 1). `oo_` is as Dynare's.
+
+**The option.** From Python `OccbinEstimation(model, occbin={"filter.periodic_solution_state": "last_update"})`; in a `.mod` file
+`options_.occbin.filter.periodic_solution_state = 'last_update';` (`occbin_setup` has no such option). It is refused with `replicate_dynare_bugs=True`. It acts on
+the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter. There it gains little: on
+44 such samples (1,000 particles, against pydyn's particle filter) it is nearer in 25, further in 5 and within 0.5 in 14, but the median error is 11
+log points without it and 12 with it (the piecewise Kalman filter: 18 and 2.5). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.

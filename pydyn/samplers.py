@@ -1297,6 +1297,12 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         from .init_states import InitStates
         if method != SLICE:
             raise SamplerError("Init state estimation with endogenous prior is only compatible with slice sampler")
+        if o.get("kalman_algo") == 5 and replic > 0:
+            # posterior_sampler_initialization.m draws the first initial states with draw_init_state_from_smoother.m, which runs
+            # DsgeSmoother with kalman_algo=5 and smoother_redux: Dynare 7.2 stops there with this message (Octave probe of 26 Dec)
+            raise SamplerError("eehat(_,1): out of bound 0 (dimensions are 0x0): Dynare 7.2 cannot draw estimated initial states "
+                               "with kalman_algo=5, so no chain can be run. The likelihood, the mode (mode_compute, mh_replic=0) and "
+                               "the smoother work; to sample use kalman_algo=1 (normal shocks only)")
         # several chains, slice_initialize_with_mode and mh_initialize_from_previous_mcmc start as Dynare's
         # (posterior_sampler_initialization.m: the initial states of each starting point are drawn from the smoother); load_mh_file /
         # mh_recover continue the stored chains; x0 (pydyn's own starting points, no Dynare counterpart) is taken as given

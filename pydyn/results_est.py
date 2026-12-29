@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+import contextlib
 import math
 import warnings
 from pathlib import Path
@@ -352,6 +353,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 over[k] = v
         stm = list(getattr(self, "_occ_stmts", []))
         o = _of.occbin_options(m, over, what=what, statements=stm)
+        from . import occbin_ppf as _ppf
+        if what == "calib_smoother" and _ppf.requested(o):
+            from .dynare_bugs import warn_outer
+            warn_outer("calib_smoother: options_.occbin.filter.particle.status and .init_periods_using_particles act on the likelihood "
+                       "of the piecewise Kalman filter only; the smoother does not use them (as in Dynare 7.2)", UserWarning)
         self._delete_surprise_shocks()
         if o.get("smoother.inversion_filter"):
             # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
@@ -802,6 +808,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
+                if getattr(m, "occbin_constraints", None) and not particle and str(est.options["mode_compute"]) == "0" \
+                        and not ((mh_replic > 0 or smc or dime or self.opt_flag("load_mh_file")) and est.prior.is_bayesian):
+                    # no optimiser and no chain: the evaluation at the given vector is the result (a periodic solution says so)
+                    est.periodic_final = np.array(est.load_mode(est.options["mode_file"], partial=True)[0]
+                                                  if est.options["mode_file"] else est.x0, float)
                 self._initial_estimation_checks(est)
                 if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)
@@ -1206,8 +1217,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               .get("use_mh_covariance_matrix", 0))
             if self.opt_flag("mh_tune_jscale.status"):
                 self._tune_jscale(est, mode, kw)
-            mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
-                                      bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            report = getattr(est, "periodic_reporting", None)          # OccBin: periodic solutions met by the chains
+            with report("chains", mode if mode is not None else est.x0) if report else contextlib.nullcontext():
+                mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
+                                          bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
             self.print_sampler_summary(mh_files.MHStore(self).load_last_record(),
                                        int(math.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (est.n + 2) / 8)))
             mh_files.cut_sample(self, est, float(est.options["mh_drop"]))

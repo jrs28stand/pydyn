@@ -25,7 +25,7 @@ from scipy.linalg import lapack
 
 from .. import replay
 from ..matlab import Cell, MatlabError
-from ..posterior import kernel_density_estimate
+from ..posterior import _grid_steps, kernel_density_estimate
 from . import kde
 from . import numerics as num
 from . import ols as _ols
@@ -78,8 +78,11 @@ def density(ctx, xx):
     if given != h and dynare_bug("gibbs-density-unsorted", ctx.replicate_bugs, ctx.model):
         h = given
     with np.errstate(all="ignore"):
-        found = kde.kernel_density_estimate(xx, h) if num._rl.exact() else None
-        x, f = found if found is not None else kernel_density_estimate(xx, h, 512, "gaussian")
+        found = (kde.kernel_density_estimate(xx, h, steps=_grid_steps(512, ctx.replicate_bugs, ctx.model))
+                 if num._rl.exact() else None)
+        if found is None:
+            found = kernel_density_estimate(xx, h, 512, "gaussian", ctx.replicate_bugs, ctx.model)
+        x, f = found
     return np.column_stack([x, f])
 
 
@@ -274,6 +277,9 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
     ctx = Context(ws)
     if not isinstance(ds, DSeries):
         error("The 1st argument must be a dseries")
+    shape = None                                       # oo_.surgibbs.<model>.pnames = param_names: the caller's shape, a list is a row
+    if isinstance(param_names, Cell):
+        shape, param_names = param_names.shape, param_names.items
     if not param_names or isinstance(param_names, str) or not all(isinstance(p, str) for p in param_names):
         error("The 2nd argument must be a cellstr")
     param_names = list(param_names)
@@ -347,7 +353,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
             positions[i] = j + 1
             ctx.set_params([j], [mean_beta[i, 0]])
     ctx.set_oo(o + "param_idxs", positions.reshape(-1, 1))
-    ctx.set_oo(o + "pnames", Cell(param_names, (1, len(param_names))))
+    ctx.set_oo(o + "pnames", Cell(param_names, shape or (1, len(param_names))))
     ctx.set_oo(o + "neqs", m)
     s2 = num.dot(resid, None) / nobs
     ctx.set_oo(o + "s2", s2)

@@ -149,7 +149,8 @@ def test_tune_jscale_matches_dynare(load, mod):
 def test_posterior_statistics_match_dynare(mod):
     draws, lp, c = chains(mod)
     r = ref(f"{mod}_stats.mat")
-    st = posterior.posterior_statistics(draws, mh_conf_sig=float(c["mh_conf_sig"]), drop=float(c["mh_drop"]), log_posterior=lp)
+    st = posterior.posterior_statistics(draws, mh_conf_sig=float(c["mh_conf_sig"]), drop=float(c["mh_drop"]), log_posterior=lp,
+                                        replicate_dynare_bugs=True)
     for mine, name in [(st.mean, "posterior_mean"), (st.median, "posterior_median"), (st.std, "posterior_std"),
                        (st.variance, "posterior_variance"), (st.hpd_inf, "posterior_hpdinf"), (st.hpd_sup, "posterior_hpdsup"),
                        (st.deciles, "posterior_deciles")]:
@@ -471,6 +472,7 @@ def test_plot_data_and_figures(load, tmp_path):
     np.testing.assert_allclose(data["stderr ea (Interval)"][0], r["bg"][:, 0], rtol=1e-10)
     np.testing.assert_allclose(data["stderr ea (m3)"][1], r["bg"][:, 5], rtol=1e-10)
     np.testing.assert_allclose(data["m2"][0], r["bg"][:, -4], rtol=1e-10)
+    est.model._replicate_dynare_bugs = True                                 # r: Dynare's densities (kernel-density-grid-shift)
     dens = pp.posterior_density_data(est, mc, mode=c["xparam1"])
     np.testing.assert_allclose(dens["beta"]["posterior"][1][::4], r["density_f"][5], rtol=1e-8, atol=1e-9 * r["density_f"][5].max())
     assert dens["beta"]["mode"] == c["xparam1"][5] and dens["beta"]["prior"][0].shape == (200,)
