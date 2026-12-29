@@ -151,7 +151,6 @@ Running: borrow, datasets 1 to 3, 10,000 draws with b, e and d.
   filter; after it, none of 80 seeds collapsed.
 - **One particle filter is too noisy to maximise** on nkbase: the estimate fitted the random draws (23.7 log points above
   the truth on those draws, about 10 when scored again with four filters).
-- **On borrow the ensemble likelihood is 37 to 44 points below the particle filter's** at the same parameters.
 
 ## Not established
 - How far results from these three models carry to others.
