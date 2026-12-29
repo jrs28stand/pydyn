@@ -142,6 +142,50 @@ variables is their steady state, as Dynare's with `smoother_redux` in general. `
 where Dynare does (correlated measurement errors in the univariate smoother); after a diffuse phase they are not ported and pydyn says so. When the first period's variances are not the usual ones, the smoothed values
 and the one-step variances of period 1 also differ: the smoother over all variables starts from the unconditional covariance with the usual variances.
 
+<a id="dynare-bug-redux-updated-after-missing-period"></a>
+## Updated values after a period without data, `smoother_redux` (`redux-updated-after-missing-period`)
+
+With `smoother_redux`, the updated value of a variable that depends on lagged states only needs the state of period t-1 given the data up to t. For a
+period t-1 without any observation, `missing_DiffuseKalmanSmootherH1_Z.m` takes `L(:,:,t)` in that step where its own comment (and the branch below it) ask for the matrix of
+period t-1, `L(:,:,st)`. The updated values of these variables in period t are wrong; Dynare's smoother without `smoother_redux` gives the right ones. The univariate and the OccBin
+smoothers are not affected. pydyn gives the right values; `replicate_dynare_bugs=True` gives Dynare's (Octave 8.4, `tests/test_smoother_redux_variances.py`). Ruling of 29 December.
+
+<a id="dynare-bug-slice-initial-states-fixed-values"></a>
+## Slice samplers with initial states tied by exact relations (`slice-initial-states-fixed-values`)
+
+With `estimate_initial_states_endogenous_prior`, `slice_sampler.m` and `rotated_slice_sampler.m` hold the *values* of the initial states fixed while a parameter moves.
+That is right when the states can vary freely. When some are exact functions of others (`s = y - x + k`, `w = c*y`; the states' unconditional covariance is singular), the relation can move with the
+parameter. `set_init_state.m` is meant to restore it, but it measures the states against the steady state of the old parameters: if only the constant `k` moves,
+it sees nothing, and points are evaluated whose states contradict the model. Where it does act, it moves some states as a function of the parameter without the
+Jacobian of that change of variables. In `s = y - x + k` the posterior mean of `k` was 0.972 (standard deviation 0.134), where the usual estimation gives 0.943 (0.144; simulation
+error 0.002). The rotated slice can also look for ever for an acceptable point.
+
+**pydyn's step.** The initial states in deviations from the steady state (in logs under `loglinear`) are written `a = P^(1/2) c`, with `P` their unconditional covariance at the
+parameters and `c` standard normal a priori. `c` is held fixed while the parameter moves.
+
+- *No Jacobian.* `(parameters, c)` is a parametrisation in which the prior of `c` does not depend on the parameters. The target of the step is the likelihood times the prior of
+  the parameters, that is, the log posterior minus the log prior density of the states.
+- *The relations hold at every trial point*, also when the space of possible states, or its dimension, moves with the parameters. If only the steady state moves, this
+  is the same as holding the deviations fixed.
+- The components of `c` that do not enter `a` are drawn from their normal distribution at the start of each step.
+- *Bounds.* A trial point with an initial state outside its bounds has density zero.
+- The draw of the states after a projected step is no longer needed; the one at the end of the iteration stays.
+
+**Models without such relations keep their draws.** Holding values fixed is then a shift of the deviations (of their logs under `loglinear`), with Jacobian one, so
+Dynare's step is exact. If the covariance becomes singular only in part of the parameter space, the new step is used from the first time the chain is there at the start of a step.
+
+**Checks** (`tests/test_slice_tied_states.py`): both samplers against the exact posterior on a grid, for a relation with an estimated constant, one with an estimated coefficient, and the latter
+under `loglinear`. Outside the tests, all parameters together against the usual estimation. `replicate_dynare_bugs=True` gives Dynare's steps. Ruling of 29 December.
+
+<a id="dynare-bug-hssmc-final-resampling-log-posterior"></a>
+## Last resampling of `hssmc` (`hssmc-final-resampling-log-posterior`)
+
+If the last stage of `hssmc.m` did not resample, the particles are resampled once more at the end (lines 108 to 111), but their log posteriors and log likelihoods are not, unlike in the
+resampling within the stages (lines 83 to 86). They then belong to other particles. Affected: the posterior mode after the sampler and in `hssmc_mode.mat`
+(`compute_posterior_covariance_matrix.m` takes the particle at the position of the highest value) and the log posteriors of subdraws (`get_posterior_subsample.m`). Not affected: the particles, their mean and
+covariance, and the marginal data density. The last file also holds the weights from before the resampling, next to particles already resampled with them; nothing in Dynare reads them. pydyn resamples all
+three and sets the weights to 1/N. `replicate_dynare_bugs=True` leaves them as Dynare does. `tests/test_hssmc_final_resampling.py`. Ruling of 29 December.
+
 <a id="dynare-bug-mode-hessian-init-states"></a>
 ## Hessian at the mode with estimated initial states (`mode-hessian-init-states`)
 

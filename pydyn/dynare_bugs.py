@@ -624,6 +624,9 @@ _LIST = [
        "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
        "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
        "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("hssmc-final-resampling-log-posterior",
+       "hssmc.m resamples the particles after the last stage when that stage did not, but not their log posteriors and likelihoods, which "
+       "then belong to other particles: the posterior mode and the log posteriors of subdraws are wrong"),
     _b("smc-estimated-params-bounds",
        "hssmc, dsmh and dime truncate the posterior at the estimated_params bounds, although the manual says these bounds only act "
        "during mode-finding: dynare_estimation_1.m resets them to the prior support only if the sampler is not one of these"),

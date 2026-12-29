@@ -165,6 +165,33 @@ def test_heteroskedastic_replicates_dynare(tmp_path, case):
         assert np.any(k == 0) and np.all(np.asarray(new["FilteredVariablesKStepAheadVariances"])[1, :, :, 40].diagonal() > 0)
 
 
+@pytest.mark.parametrize("case", ["m1", "m3", "m4"])
+def test_updated_values_after_a_period_without_data(tmp_path, case):
+    """redux-updated-after-missing-period (periods 1, 6, 7 and 91 have no observation; m3: after a diffuse phase, where the
+    univariate smoother runs, which is right; m4: with
+    heteroskedastic_filter) against Dynare 7.2 under Octave 8.4, and against the smoother over all variables."""
+    bug = "redux-updated-after-missing-period"
+    text, out = (HET_DATA / f"{case}.mod").read_text(), {}
+    shutil.copy(HET_DATA / "sm.mat", tmp_path)
+    for tag, rep in (("old", True), ("new", False), ("full", False)):
+        (tmp_path / f"{tag}.mod").write_text(text.replace("smoother_redux,", "") if tag == "full" else text)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            out[tag] = pydyn.dynare(str(tmp_path / f"{tag}.mod"), quiet=True, replicate_dynare_bugs=rep).oo_
+        assert sum(bug in str(w.message) for w in seen) == (tag != "full" and case != "m3")
+    ref = np.load(HET_DATA / "missing.npz")
+    for key in (k for k in ref.files if k.startswith(case + "/")):
+        f, v = key.split("/")[1].split(".")
+        np.testing.assert_allclose(np.ravel(out["old"][f][v]), ref[key], rtol=0, atol=1e-12, err_msg=key)
+    x, y, z = (np.ravel(out[k]["UpdatedVariables"]["x"]) for k in ("old", "new", "full"))
+    np.testing.assert_allclose(y[20:], z[20:], rtol=0, atol=1e-13)
+    changed = np.flatnonzero(np.abs(x - y) > 1e-9) + 1
+    if case == "m3":
+        assert changed.size == 0
+        return
+    assert 92 in changed and set(changed) <= ({2, 8, 92} if case != "m4" else set(range(151)))
+
+
 def test_silent_without_variances(tmp_path):
     f = tmp_path / "s.mod"
     shutil.copy(FSA / "simdata.mat", tmp_path / "sd.mat")

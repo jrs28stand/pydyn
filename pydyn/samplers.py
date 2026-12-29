@@ -573,7 +573,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
 
     ``init_states``: a :class:`pydyn.init_states.InitStates` when the initial states are estimated
     (``estimate_initial_states_endogenous_prior``; ``draw_init_state_from_smoother``): the box is closed on the 'init' parameters
-    (they are not moved by the slice steps), every trial point goes through ``set_init_state`` and the states are drawn from the
+    (they are not moved by the slice steps; states tied by exact relations: :meth:`InitStates.standardised`), every trial point goes through ``set_init_state`` and the states are drawn from the
     smoother (``draw_init_state_from_smoother.m``) as in ``slice_sampler.m``; with ``draw_init_state_with_rotated_slice``
     (``init_states.rotated_draws``) at the end along the eigenvectors of the states' prior.
 
@@ -1972,8 +1972,12 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
         acpt_hist[i] = acpt
         log(f"{i + 1:3d}  {phi[i]:5.4f}  {ess[i]:9.5E}  {acpt:5.4f}  {scale:4.3f}  {'yes' if resampled else 'no'}")
         if i == steps - 1 and not resampled:
+            # Dynare leaves the log posteriors, the likelihoods and the weights of the particles before this resampling in place
             k = kitagawa(weights, r.rand())
             P = P[k]
+            if not np.array_equal(k, np.arange(N)) and not dynare_bug("hssmc-final-resampling-log-posterior",
+                                                                      getattr(est.model, "_replicate_dynare_bugs", False), est.model):
+                ll, tlp, weights = ll[k], tlp[k], np.ones(N) / N
         stage = dict(particles=P.copy(), log_posterior=tlp.copy(), log_likelihood=ll.copy())
         if not resampled:
             stage["weights"] = weights.copy()
