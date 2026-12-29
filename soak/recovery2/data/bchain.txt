@@ -1,0 +1,16 @@
+1 tune acceptance 0.059 best lp -977.8
+1 tune acceptance 0.252 best lp -977.8
+1 tune acceptance 0.289 best lp -978.3
+1 run acceptance 0.300 best lp -976.1
+1 ess min 589 median 779 median |mean/truth-1| 12.0% cover 0.57 {'GAMMAC': np.float64(0.17), 'RHO': np.float64(0.05), 'RHOM': np.float64(0.12), 'M': np.float64(-0.06), 'su': np.float64(0.13), 'sv': np.float64(-0.02), 'sm': np.float64(-0.13)}
+2 tune acceptance 0.092 best lp -980.1
+2 tune acceptance 0.154 best lp -979.2
+2 tune acceptance 0.147 best lp -982.6
+2 run acceptance 0.137 best lp -981.0
+2 ess min 163 median 205 median |mean/truth-1| 4.7% cover 0.71 {'GAMMAC': np.float64(0.16), 'RHO': np.float64(0.06), 'RHOM': np.float64(-0.05), 'M': np.float64(-0.02), 'su': np.float64(0.01), 'sv': np.float64(0.31), 'sm': np.float64(-0.04)}
+3 tune acceptance 0.012 best lp -943.0
+3 tune acceptance 0.208 best lp -939.6
+3 tune acceptance 0.264 best lp -939.8
+3 run acceptance 0.283 best lp -940.3
+3 ess min 419 median 868 median |mean/truth-1| 7.6% cover 0.43 {'GAMMAC': np.float64(0.23), 'RHO': np.float64(0.04), 'RHOM': np.float64(-0.98), 'M': np.float64(-0.01), 'su': np.float64(0.01), 'sv': np.float64(-0.08), 'sm': np.float64(0.52)}
+done

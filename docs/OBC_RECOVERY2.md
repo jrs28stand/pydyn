@@ -1,6 +1,6 @@
 # Do the likelihood filters recover known parameters?  Three models with an occasionally binding bound
 
-**Finished 29 December 2026, except the posterior sampling (section 7), which is running.**
+**Finished 29 December 2026.**
 
 ## In short
 1. **The two second-order filters (ensemble and particle) recover impulse responses best** on the nonlinear New Keynesian model, and agree
@@ -131,8 +131,21 @@ error of 5% of each series' variance, the filter is told 1%.  For e, "none" mean
 - **Likelihood levels cannot be compared between filters.**  At the truth and order 2 the ensemble filter is 18 to 44 log points below the
   particle filter on borrow (11 datasets) and 5 to 16 below on nkbase (5).
 
-## 7. Posterior sampling
-Running: borrow, datasets 1 to 3, 10,000 draws with b, e and d.
+## 7. Posterior sampling (borrow, datasets 1 to 3, flat priors)
+| | b, piecewise | e, ensemble | d, particle |
+|---|---|---|---|
+| Draws after tuning | 40,000 | 10,000, first fifth dropped | 10,000, first fifth dropped, new random numbers at each draw |
+| Acceptance, by dataset | 0.30, 0.14, 0.28 | 0.23, 0.25, 0.23 | 0.21, 0.20, 0.19 |
+| Effective draws, smallest over parameters | 589, 163, 419 | 230, 306, 195 | 145, 238, 228 |
+| 95% intervals that hold the truth, of 7 | 4, 5, 3 | 6, 7, 5 | 6, 7, 7 |
+
+- **The piecewise filter is too sure of itself:** 12 of 21 intervals hold the truth (e: 18, d: 20).  On dataset 3 its posterior sits in another
+  mode, with the persistence of the limit shock near zero (true value 0.7) and that shock's standard deviation 52% too large.
+- **The ensemble filter's intervals are about twice as wide as the particle filter's for two parameters** (GAMMAC and RHO), and similar for most
+  others: honest, but it learns less from the same data there.
+- **Tune the proposal on the filter that is used.**  With the curvature of the ensemble fit, b accepted only 2 to 7% of draws and its chains
+  were not usable; tuned on its own draws (`bchain.py`) it samples well.
+- Three datasets of one model: a check of section 1, not evidence of its own.
 
 ## Read with care
 - The data come from the second-order solution, which d and e assume; a, b and c use a first-order one.  Part of their disadvantage on borrow
