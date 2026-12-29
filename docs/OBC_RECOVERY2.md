@@ -1,6 +1,6 @@
 # Do the likelihood filters recover known parameters?  Three models with an occasionally binding bound
 
-**Finished 29 December 2026.**  Re-checked with pydyn main 4b9a701 (PR #108): 492 stored likelihoods agree to 3e-6 or better (all but nkbase b to 2e-9), 2,352 impulse responses are identical, and the same estimates have no solution.
+**Finished 29 December 2026.**  Re-checked with pydyn main 4b9a701 (PR #108): 438 stored likelihoods agree to 3e-6 or better (all but nkbase b to 2e-9), 2,352 impulse responses are identical, and the same estimates have no solution.
 
 ## In short
 1. **The two second-order filters (ensemble and particle) recover impulse responses best** on the nonlinear New Keynesian model, and agree
