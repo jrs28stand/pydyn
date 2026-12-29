@@ -91,7 +91,8 @@ def test_against_the_usual_estimation(tmp_path, name, rotated):
 
 
 def test_dynares_rule_and_the_warning(tmp_path):
-    """After Dynare's step in k the states contradict s = y - x + k; the corrected step keeps it."""
+    """After Dynare's step in k the states contradict s = y - x + k; the corrected step keeps it.  (Dynare's next rotated step can then
+    look for an acceptable point for ever, so each step starts from a new draw.)"""
     from pydyn.dynare_bugs import run_scope
     _, est = _estimations(tmp_path, "constant")
     b, n = est.prior.bounds(1e-10), est.names
@@ -106,8 +107,8 @@ def test_dynares_rule_and_the_warning(tmp_path):
             warnings.simplefilter("always")
             with run_scope(est.model):
                 r = Source(4)
-                z = st.draw(True, np.array(est.x0, float), np.nan, r)[0]
                 for _ in range(5):
+                    z = st.draw(True, np.array(est.x0, float), np.nan, r)[0]
                     z, _, _ = rotated_slice_iteration(lambda t: est.log_posterior(t, bounds=b), z, b[0], b[1], v, np.array([0.6]), r,
                                                       init_states=st)
                     gap.append(abs(z[js] - (z[iy] - z[ix] + z[k])))

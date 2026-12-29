@@ -261,6 +261,9 @@ _LIST = [
     _b("redux-heteroskedastic",
        "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
        "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("redux-updated-after-missing-period",
+       "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
+       "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),
     _b("slice-initial-states-fixed-values",
        "slice_sampler.m and rotated_slice_sampler.m keep the values of the estimated initial states while a parameter moves: when the states "
        "obey exact relations, points are evaluated where the states contradict them, or after a projection whose change of variables is not "
