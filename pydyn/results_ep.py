@@ -20,6 +20,7 @@ from .dates import Date as _Date
 from . import extended_path as _ep
 from . import extended_path_stoch as _sep
 from . import matlab as _ml
+from .dynare_bugs import dynare_bug
 from .matlab import MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -34,18 +35,6 @@ def _pfmod():
 
 def _empty(v):
     return isinstance(v, np.ndarray) and v.size == 0
-
-
-#: places where Dynare 7.2 looks wrong and no ruling has been given: pydyn does as Dynare in both modes (a key taken out of this set
-#: gives the default mode the corrected behaviour)
-AS_DYNARE = {
-    "mc_initial_first_column",        # extended_path_mc.m: replication i starts from initialconditions(:,1), not (:,i)
-}
-
-
-def _as_dynare(key, model):
-    """True where Dynare's behaviour is used: the key is in AS_DYNARE, or the run replicates Dynare."""
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
 class ExtendedPathMixin:
@@ -374,10 +363,7 @@ class ExtendedPathMixin:
         elif init.shape[1] != R:
             raise MatlabError("extended_path_mc: Wrong size. Number of columns in first argument should match the value of the third argument!")
         # extended_path_mc.m starts every replication from the first column (initialconditions(:,1)), whatever the others hold
-        if _as_dynare("mc_initial_first_column", m):
-            if np.any(init != init[:, :1]):
-                self.warnings.append("extended_path_mc: every replication starts from the first column of the initial conditions, "
-                                     "as in Dynare 7.2")
+        if np.any(init != init[:, :1]) and dynare_bug("extended-path-mc-initial-column", getattr(m, "_replicate_dynare_bugs", False), m):
             init = np.tile(init[:, :1], (1, R))
         if _empty(exogenous):
             exo3 = None

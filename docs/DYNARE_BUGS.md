@@ -1586,3 +1586,43 @@ and bounds (0.45, 0.65) and (0.019, 0.022) in `estimated_params`. Log marginal d
 **What pydyn does.** The posterior of these samplers is truncated at the priors' support only (`prior_trunc` applies), so bounds
 given in `estimated_params` change nothing. `replicate_dynare_bugs=True` truncates as Dynare does. The warning fires when a
 parameter vector falls between the two bounds (`dime`: when the two differ). The online filter is not affected.
+
+<a id="dynare-bug-occbin-mean-retry-without-steady-state"></a>
+## OccBin draws: the retry from the smoothed mean (`occbin-mean-retry-without-steady-state`)
+
+**What Dynare does** (`estimation/prior_posterior_statistics_core.m`, OccBin smoother with `smoothed_state_uncertainty`). Each
+posterior or prior draw takes the initial states from their smoothed distribution and passes `draw + SteadyState` to the smoother. When
+the first such smoother fails, it tries the smoothed mean, to see whether that works. That call passes `alphahat1` alone: the steady
+state is not added.
+
+**Example.** A state `w` with steady state 4 and a smoothed deviation of 0.0034: the draws start near `w = 4.00`, the retry from the
+mean starts at `w = 0.0034`.
+
+**What pydyn does.** The retry gets the mean plus the steady state. This can change whether it succeeds, and so whether Dynare draws
+again or falls back on the plain smoother. `replicate_dynare_bugs=True` leaves the steady state out. The warning fires only when a
+draw fails and a state has a steady state other than 0.
+
+<a id="dynare-bug-occbin-smoother-binding-indicator"></a>
+## OccBin smoother and `init_binding_indicator` (`occbin-smoother-binding-indicator`)
+
+**What Dynare does** (`+occbin/missing_DiffuseKalmanSmootherH3_Z.m`, lines 204 to 208). Without
+`options_.occbin.smoother.init_regime_history`, the line `opts_regime.binding_indicator=zeros(smpl+2,...)` replaces whatever the user
+gave in `options_.occbin.smoother.init_binding_indicator`. The likelihood (`missing_observations_kalman_filter.m`) uses it.
+
+**Example.** An indicator that binds in periods 2 to 8 with `first_period_occbin_update = 5`: Dynare's smoother reports the
+real-time regimes of a run without any indicator.
+
+**What pydyn does.** The smoother starts from the indicator, as the likelihood does. It is the same start as the matching
+`init_regime_history`. `replicate_dynare_bugs=True` drops it. The warning fires only when the indicator has a binding period. In
+Dynare's test model the smoothed values are the same either way, and only `realtime_regime_history` moves.
+
+<a id="dynare-bug-extended-path-mc-initial-column"></a>
+## `extended_path_mc`: one column of initial conditions per replication (`extended-path-mc-initial-column`)
+
+**What Dynare does** (`+ep/extended_path_mc.m`). The first argument may have one column per replication. Every replication `i` starts
+from `initialconditions(:,1)`.
+
+**Example.** `init = [0 1 2; 0 0.5 1]` with 3 replications: all three paths start at the first column, `y = 0`, `x = 0`.
+
+**What pydyn does.** Replication `i` starts from column `i`. `replicate_dynare_bugs=True` starts all from the first. The warning
+fires only when the columns differ. The steady state and the settings of the run are still taken from the first column.

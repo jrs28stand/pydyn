@@ -591,6 +591,13 @@ _LIST = [
     _b("smc-estimated-params-bounds",
        "hssmc, dsmh and dime truncate the posterior at the estimated_params bounds, although the manual says these bounds only act "
        "during mode-finding: dynare_estimation_1.m resets them to the prior support only if the sampler is not one of these"),
+    _b("occbin-mean-retry-without-steady-state",
+       "prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the "
+       "initial state does not add the steady state to the states"),
+    _b("occbin-smoother-binding-indicator",
+       "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
+    _b("extended-path-mc-initial-column",
+       "extended_path_mc.m starts every replication from the first column of the initial conditions, not from its own"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

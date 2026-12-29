@@ -38,9 +38,6 @@ def _R():
 AS_DYNARE = {
     "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
     "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
-    # prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the
-    # initial state gives the deviations of the states as their levels (the draws add the steady state, the mean does not)
-    "mean_retry_without_steady_state",
 }
 
 
@@ -2561,7 +2558,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 flag = r2.occbin.error_flag
                 if flag:
                     if keep.size and niter == 1:      # "first check if smoother mean works": if it does, draw again (the else below)
-                        r2 = from_state(mean, _as_dynare("mean_retry_without_steady_state", self.model))
+                        # (the draws add the steady state of the states, Dynare's retry from the mean does not)
+                        without = bool(np.any(ys[state] != 0)) and dynare_bug("occbin-mean-retry-without-steady-state", getattr(self.model, "_replicate_dynare_bugs", False), self.model)
+                        r2 = from_state(mean, without)
                         flag = r2.occbin.error_flag
                     if flag and niter in (1, 10):
                         r2 = run()

@@ -21,8 +21,6 @@ COND = {"if", "and", "or", "not", "else"}
 PLUMBING = {
     ("results_est.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),   # unruled bugs
     ("forecast.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
-    ("occbin_filter.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
-    ("results_ep.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # Markov-switching VARs and heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE, docs/MS_SBVAR.md and
     # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
