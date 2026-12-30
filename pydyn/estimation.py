@@ -1736,6 +1736,14 @@ def steady_state_introduced_nan(model, p_in, p_out) -> bool:
     return bool(np.any(np.isnan(p[keep] - p1[keep])))
 
 
+def note_unused_lik_init(options, where, instead):
+    """Say that ``lik_init``/``diffuse_filter`` do nothing with a likelihood that does not start from the Kalman filter's initial covariance
+    matrix (Dynare 7.2 says nothing)."""
+    if int(options["lik_init"]) != 1 and not options["estimate_initial_states_endogenous_prior"]:
+        given = "diffuse_filter" if options.get("diffuse_filter") else f"lik_init = {int(options['lik_init'])}"
+        warn_outer(f"{given} has no effect on the likelihood with {where}, as in Dynare: {instead}.", UserWarning)
+
+
 class Estimation:
     """Estimation problem for a first-order approximated model.
 
@@ -1914,6 +1922,8 @@ class Estimation:
             if opts["lik_init"] == 2:
                 raise EstimationError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
             opts["lik_init"] = 3
+        if opts["conditional_likelihood"]:
+            note_unused_lik_init(opts, "conditional_likelihood", "it is conditional on the state before the sample")
         if opts["estimate_initial_states_endogenous_prior"]:
             # (initial_estimation_checks.m's evaluation of the likelihood, lik_init = 2) dsge_likelihood.m checks endogenous_prior before the
             # initial states
@@ -2846,6 +2856,7 @@ class Estimation:
         if o["kalman_algo"] == 5 and not o["conditional_likelihood"]:
             return self._skewed_minus_loglik(theta, G, Hs, Q, Hm, Y, ys, params, return_lik)
         if o["conditional_likelihood"]:
+            Y = self._after_initial_state(ys, params, T, z, Y)
             return self._conditional_minus_loglik(T, R, Q, Hm, z, Y, pre=int(o["presample"]), return_lik=return_lik)
         exact = _rl.exact()
         QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T      # kalman_filter.m: R*Q*transpose(R)
@@ -3224,6 +3235,25 @@ class Estimation:
         log_dS = np.log(det)
         vv = UP.T @ a
         return float(-(log_dS + vv @ np.linalg.solve(S, vv) + ns * np.log(2 * np.pi)) / 2)
+
+    def _after_initial_state(self, ys, params, T, z, Y):
+        """conditional_likelihood with a ``filter_initial_state`` block: the observations less the path ``Z T^t a_0`` of the state of period 0,
+        which is the likelihood conditional on that state.  dsge_conditional_likelihood_1.m starts at the steady state and ignores the block
+        without a message: so with ``replicate_dynare_bugs``, with a warning."""
+        if self.model.declared.initial_state is None:
+            return Y
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        warn_outer("filter_initial_state with conditional_likelihood: Dynare 7.2 ignores this block without a message and starts at the steady "
+                   "state. " + ("It is ignored here too (replicate_dynare_bugs)." if rep else
+                                "Here the likelihood is conditional on the state of the block."), UserWarning)
+        if rep:
+            return Y
+        a = self._filter_initial_state(ys, params)[self._restrict]
+        path = np.empty_like(Y)
+        for t in range(Y.shape[1]):
+            a = T @ a
+            path[:, t] = a[z]
+        return Y - path
 
     def _conditional_minus_loglik(self, T, R, Q, Hm, z, Y, pre, return_lik=False):
         """``dsge_conditional_likelihood_1.m``: the likelihood of the data conditional on a zero initial state, with the shocks

@@ -1736,7 +1736,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
-        after the chains.  With observation_trends, heteroskedastic_filter or endogenous_prior (pydyn's extensions) that is said
+        after the chains.  With observation_trends, heteroskedastic_filter, endogenous_prior or filter_initial_state (pydyn's extensions) that is said
         before the run starts."""
         ext = est.extensions
         if not ext:

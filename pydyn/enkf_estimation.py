@@ -223,7 +223,11 @@ def smooth_problem(est, theta):
     if not all(np.all(np.isfinite(a)) for a in [ghx, ghu] + arrays):
         raise _Rejected("the decision rule contains NaN or Inf", 6)
     trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=est.enkf_options["start_periods"])
-    Y = est._data_without_trend(est._solution_at(theta)[2]) - ys[est._obs_decl][:, None]
+    params = est._solution_at(theta)[2]
+    if est.extensions.initial_state:
+        from .nonlinear_options import initial_state
+        trans.start = initial_state(est, ys, params, sv)
+    Y = est._data_without_trend(params) - ys[est._obs_decl][:, None]
     return trans, Y, H, Q, ys
 
 

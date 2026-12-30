@@ -259,5 +259,12 @@ def check_model(est):
         raise ValueError("Estimation::DsgeVarLikelihood: heteroskedastic_filter cannot be used with dsge_var: the DSGE-VAR takes the model's "
                          "unconditional moments, which are those of constant shock variances. Leave out heteroskedastic_filter, or "
                          "estimate without dsge_var")
+    if m.declared.initial_state is not None:
+        if not getattr(m, "_replicate_dynare_bugs", False):
+            raise ValueError("Estimation::DsgeVarLikelihood: filter_initial_state cannot be used with dsge_var: the DSGE-VAR takes the model's "
+                             "unconditional moments and has no initial state. Leave out the block, or estimate without dsge_var (Dynare 7.2 "
+                             "ignores the block without a message)")
+        from .dynare_bugs import warn_outer
+        warn_outer("filter_initial_state has no effect with dsge_var, as in Dynare 7.2 (replicate_dynare_bugs)", UserWarning)
     if int(o["lik_init"]) != 1:
         raise NotImplementedError("DSGE-VAR needs a stationary model (lik_init=1)")

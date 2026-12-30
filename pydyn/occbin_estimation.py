@@ -27,7 +27,7 @@ from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
 from .dynare_bugs import dynare_bug
-from .estimation import Estimation, EstimationError, _Rejected
+from .estimation import Estimation, EstimationError, _Rejected, note_unused_lik_init
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
 from .steady import SteadyStateError
@@ -231,6 +231,7 @@ class OccbinEstimation(Estimation):
                            UserWarning)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
+            note_unused_lik_init(o, "OccBin's inversion filter", "it starts from a given state")
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
             mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
             if np.any(self._H0 != 0) or self._groups["vn"]:

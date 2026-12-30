@@ -4,10 +4,11 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""``observation_trends``, ``heteroskedastic_filter`` and ``endogenous_prior`` with the nonlinear filters: extensions of pydyn.
+"""``observation_trends``, ``heteroskedastic_filter``, ``endogenous_prior`` and ``filter_initial_state`` with the nonlinear filters: extensions of pydyn.
 
 Dynare 7.2 has them for the Kalman filter only.  At order > 1 it stops with the first two (initial_estimation_checks.m) and ignores
-the third (non_linear_dsge_likelihood.m never calls endogenous_prior.m); the online sampler ignores all three at order 1.  Here
+the others (non_linear_dsge_likelihood.m never calls endogenous_prior.m nor set_Kalman_starting_values.m); the online sampler ignores all
+four at order 1.  Here
 
 * the linear trend is removed from the data before the filter, at every parameter vector;
 * the innovations of period ``t`` have the covariance matrix ``Q_t`` of ``get_Qvec_heteroskedastic_filter.m`` (:func:`shock_path`).
@@ -15,7 +16,9 @@ the third (non_linear_dsge_likelihood.m never calls endogenous_prior.m); the onl
   ``permanent``, the rules of period ``t`` are solved with ``Q_t``, as if the agents expected these variances for ever;
 * the endogenous prior compares the sample variances with the model's.  Setting ``endogenous_prior_variances``: ``solution`` (default),
   the variances of the pruned state space at the order of the solution; ``first_order``, those of the linear solution
-  (:func:`model_variances` is the only place that knows).  Its other settings: :mod:`pydyn.endogenous_prior`.
+  (:func:`model_variances` is the only place that knows).  Its other settings: :mod:`pydyn.endogenous_prior`;
+* the ``filter_initial_state`` block gives the mean of the states before the sample, as for the Kalman filter with ``lik_init = 1`` or ``2``;
+  their covariance matrix stays that of ``nonlinear_filter_initialization`` (:func:`initial_state`).
 
 The settings are keywords of :class:`~pydyn.nonlinear_estimation.NonlinearEstimation` or ``options_.particle.<name>`` in a .mod file.
 See docs/NONLINEAR_FILTERS.md."""
@@ -38,11 +41,12 @@ _OPTION_OF = {"heteroskedastic_expectations": "heteroskedastic_filter", "endogen
 _DYNARE_STOPS = {
     "observation_trends": "initial_estimation_checks:: particle filtering does not support trends",
     "heteroskedastic_filter": "initial_estimation_checks:: heteroskedastic shocks are only supported with the Kalman filter/smoother",
-    "endogenous_prior": None}
+    "endogenous_prior": None, "filter_initial_state": None}
 _WHAT_PYDYN_DOES = {
     "observation_trends": "pydyn removes the trends from the data before the filter",
     "heteroskedastic_filter": "pydyn uses the shock variances of each period",
-    "endogenous_prior": "pydyn adds the endogenous prior to the posterior"}
+    "endogenous_prior": "pydyn adds the endogenous prior to the posterior",
+    "filter_initial_state": "pydyn takes the block for the mean of the states before the sample"}
 
 
 class NonlinearExtensionWarning(UserWarning):
@@ -72,7 +76,7 @@ def check_settings_used(given, options):
 
 
 class Extensions:
-    """The options in force for ``est`` (an Estimation whose data are read).  ``trends``, ``endogenous_prior``: flags; ``shocks``:
+    """The options in force for ``est`` (an Estimation whose data are read).  ``trends``, ``endogenous_prior``, ``initial_state``: flags; ``shocks``:
     ``(Qvalue, Qscale)`` of the sample's periods, or None.  ``online``: for the online sampler, which Dynare lets run at order 1."""
 
     def __init__(self, est, order, chosen=None, online=False):
@@ -80,7 +84,7 @@ class Extensions:
         self.permanent = chosen["heteroskedastic_expectations"] == "permanent"
         self.variances = chosen["endogenous_prior_variances"]
         on = {"observation_trends": est._trend_expr is not None, "heteroskedastic_filter": bool(est.options["heteroskedastic_filter"]),
-              "endogenous_prior": bool(est.options["endogenous_prior"])}
+              "endogenous_prior": bool(est.options["endogenous_prior"]), "filter_initial_state": est.model.declared.initial_state is not None}
         replicate = bool(getattr(est.model, "_replicate_dynare_bugs", False))
         where = f"the online sampler at order {order}" if online else f"estimation at order {order}"
         for name in [k for k in on if on[k]]:
@@ -88,14 +92,15 @@ class Extensions:
             if replicate and stop:
                 raise NotImplementedError(f"{stop} (Dynare 7.2 stops here; leave replicate_dynare_bugs out: "
                                           f"{_WHAT_PYDYN_DOES[name]})")
-            does = f"stops with this option (\"{stop}\")" if stop else "ignores this option without a message"
+            what = "block" if name == "filter_initial_state" else "option"
+            does = f"stops with this option (\"{stop}\")" if stop else f"ignores this {what} without a message"
             warn_outer(f"{name} with {where}: Dynare 7.2 {does}. " + (
                 "It is ignored here too (replicate_dynare_bugs)." if replicate else
                 f"Here {_WHAT_PYDYN_DOES[name]}: an extension, see docs/NONLINEAR_FILTERS.md."),
                 NonlinearExtensionWarning, stacklevel=4)
             on[name] = not replicate
         self.names = [k for k in on if on[k]]
-        self.trends, self.endogenous_prior = on["observation_trends"], on["endogenous_prior"]
+        self.trends, self.endogenous_prior, self.initial_state = (on[k] for k in ("observation_trends", "endogenous_prior", "filter_initial_state"))
         self.shocks = _shock_arrays(est) if on["heteroskedastic_filter"] else None
         if self.endogenous_prior and self.variances == "solution" and order > 3:
             raise NotImplementedError(f"endogenous_prior at order {order}: the pruned state space, which gives the variances of the model, "
@@ -112,6 +117,16 @@ def _shock_arrays(est):
     except ValueError as exc:
         raise EstimationError(str(exc)) from None
     return values[:, :est.nobs], scales[:, :est.nobs]          # (the last column is for the forecast after the sample)
+
+
+# ----------------------------------------------------------------------------------------------- the states before the sample
+def initial_state(est, ys, params, states):
+    """``(deviation, named)`` for the variables ``states`` (declaration order): the values of the ``filter_initial_state`` block less the steady
+    state, and which states the block names (the others keep the mean they have without it)."""
+    from .smoother import _initial_state_entries
+    dev = est._filter_initial_state(np.asarray(ys, float).ravel(), params)
+    named = {i for i, _ in _initial_state_entries(est.model, list(est.model.endo_names), states)}
+    return dev[states], np.array([int(i) in named for i in states], bool)
 
 
 # ------------------------------------------------------------------------------------------------ shock variances by period

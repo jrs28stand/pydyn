@@ -278,6 +278,9 @@ class SecondOrderTransition:
 
     # what ``obc_pf._guided_start`` needs, as in EngineTransition
     order, blocks, nburn_obc, initial_scale = 2, 3, 0, 1.0
+    #: filter_initial_state: (deviations of the states, which states the block names); the unconditional distribution moves to this mean, all of
+    #: it in the first-order part
+    start = None
 
     def start_model(self):
         gu = self.ghu[self.ist]
@@ -290,6 +293,9 @@ class SecondOrderTransition:
     def start_mean(self):
         m = np.zeros(self.n)
         m[self.ov] = self.mean2()[1]
+        if self.start is not None:
+            sv = self.ov[self.ist]
+            m[sv] = self.start[0] + np.where(self.start[1], 0.0, m[sv])
         return m
 
     def _step(self, x1, x2, U):
@@ -334,6 +340,9 @@ class SecondOrderTransition:
         for t in range(last, max(self.nburn, 1)):
             y1, y2 = self._step(x1, x2, root @ draws.burnin(t, self.n_exo))
             x1, x2 = y1[self.ist], y2[self.ist]
+        if self.start is not None:
+            y1[self.ist] += self.start[0][:, None]
+            y2[self.ist] -= np.where(self.start[1], self.mean2()[0], 0.0)[:, None]
         return y1, y2
 
     def _stack(self, y1, y2):

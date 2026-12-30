@@ -62,7 +62,7 @@ from . import kalman
 from . import obc_options as _op
 from . import nonlinear_filters as nlf
 from . import nonlinear_options as nlo
-from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
+from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, note_unused_lik_init, steady_state_introduced_nan
 from .korder import KOrderError, k_order
 from .nonlinear_filters_corrected import semidefinite_root
 from .perturbation import SolverOptionError, dr_ordering
@@ -379,6 +379,8 @@ class NonlinearEstimation(Estimation):
                 model.options["estimation"] = saved
         self.options["order"] = order
         self.order = order
+        note_unused_lik_init(self.options, f"estimation at order {order}",
+                             "the option nonlinear_filter_initialization sets the initial covariance matrix of the nonlinear filters")
         self.particle = po
         self.rng, self.particle_seed = rng, particle_seed
         #: observation_trends, heteroskedastic_filter and endogenous_prior as this estimation honours them
@@ -446,6 +448,10 @@ class NonlinearEstimation(Estimation):
             path = nlo.reduced_forms(rf, shocks, solve)
             rf.path = path if any(r.Q is not path[0].Q for r in path) or not np.array_equal(path[0].Q, Q) else None
         rf.StateVectorMean = rf.constant[mf0].copy()
+        if self.extensions.initial_state:         # filter_initial_state: the mean of the named states, all of it of first order
+            a0, named = nlo.initial_state(self, ys, params, self._order_var[k2][mf0])
+            rf.first_order_mean = rf.state_variables_steady_state + a0
+            rf.StateVectorMean = np.where(named, rf.first_order_mean, rf.StateVectorMean)
         if po.initialization == 1:
             # kalman_transition_matrix(dr, restrict_var_list, restrict_columns); lyapunov_symm
             A = np.zeros((len(k2), len(k2)))

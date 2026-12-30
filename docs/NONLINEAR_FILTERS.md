@@ -193,20 +193,36 @@ In models without that mechanism the loss was small (0.89 to 1.13 of the true va
 empty periods, not in periods where only an uninformative series is observed.
 
 <a id="options-of-the-linear-case"></a>
-## Trends, changing shock variances and the endogenous prior (extensions of pydyn)
+## Trends, changing shock variances, the endogenous prior and the initial state (extensions of pydyn)
 
-Dynare has these three options for the Kalman filter only. At order 2 and above Dynare 7.2 stops with `observation_trends` ("particle filtering does not
+Dynare has these three options and the `filter_initial_state` block for the Kalman filter only. At order 2 and above Dynare 7.2 stops with `observation_trends` ("particle filtering does not
 support trends") and with `heteroskedastic_filter` ("heteroskedastic shocks are only supported with the Kalman filter/smoother"). It ignores
-`endogenous_prior` without a message. (All three were run under Octave.) pydyn honours all three with `sis`, `apf`, `cpf`, `gf`, `gmf`, `nlkf`, the ensemble filter `enkf`
-and the online sampler. The online sampler honours them at order 1 too, where Dynare ignores all three.
+`endogenous_prior` and `filter_initial_state` without a message. (All four were run under Octave.) pydyn honours them with `sis`, `apf`, `cpf`, `gf`, `gmf`, `nlkf`, the ensemble filter `enkf`
+and the online sampler. The online sampler honours them at order 1 too, where Dynare ignores all four.
 
 A run says so once, with a `NonlinearExtensionWarning`. With `replicate_dynare_bugs=True` pydyn does as Dynare: it stops with Dynare's message for the
-first two, and it ignores the third, with a warning. Code: `pydyn/nonlinear_options.py`. Tests: `tests/test_nonlinear_options.py`.
+first two, and it ignores the others, with a warning. Code: `pydyn/nonlinear_options.py`. Tests: `tests/test_nonlinear_options.py`,
+`tests/test_nonlinear_initial_state.py`.
 
 ### `observation_trends`
 
 The linear trend is taken out of the data before the filter runs. This is what the Kalman filter does. When a slope depends on an estimated parameter, it is done again
 for every parameter vector. Periods count from `first_obs`, as in the linear case. The `prefilter` option stays refused: Dynare stops with it.
+
+### `filter_initial_state`
+
+The block gives the mean of the states before the sample, `E_0(x_0)` in the manual's words. It is not a known state: as with the Kalman filter
+(`lik_init = 1` or `2`), the covariance matrix around the mean stays what it is without the block, here that of `nonlinear_filter_initialization`.
+
+- States that the block does not name keep the mean they have without it. The value of the block is the mean of the whole state, so no constant of second order
+  is added to it. With pruning it belongs to the first-order part; the second-order part of a named state starts around 0.
+- The online sampler takes the value at the initial parameters for all particles, as it does with the steady state and the variance.
+- On a linear model `nlkf` and `gf` give the Kalman filter's likelihood to 1e-11. For every filter, a run on data moved by the path of the initial state equals
+  the run without the block.
+- `smoother`, `filtered_vars`, `filter_step_ahead` and `forecast` are refused together with the block, as with the three options (the nonlinear filters have none of them).
+
+`lik_init` and `diffuse_filter` have no effect on the likelihood at order 2 and above, in Dynare and in pydyn; pydyn says so. Use `nonlinear_filter_initialization`.
+`conditional_likelihood` starts from the state of the block (Dynare: from the steady state, without a message). `dsge_var` has no initial state and refuses the block.
 
 ### `heteroskedastic_filter`
 

@@ -1369,15 +1369,11 @@ def _trend_coefficients(model, varobs, params):
     return coeff, table is not None
 
 
-def _initial_state(model, names, state_var, ys, params, loglinear):
-    """Deviation of the period-0 state set by a ``filter_initial_state`` block (zero elsewhere);
-    ``None`` without a block. Only state variables are used, as in Dynare."""
-    entries = model.declared.initial_state
-    if entries is None:
-        return None
-    a = np.zeros(len(names))
-    states = set(int(k) for k in state_var)
-    for d in entries:
+def _initial_state_entries(model, names, state_var):
+    """``[(position, entry)]`` of the state variables that the ``filter_initial_state`` block names (``position``: declaration order; a lagged
+    variable is its auxiliary variable); the others are left out, as in Dynare."""
+    states, out = set(int(k) for k in state_var), []
+    for d in model.declared.initial_state or ():
         lag = int(d.get("lag", 0))
         if lag != 0:
             # the preprocessor stores a lagged variable under its auxiliary variable (M_.filter_initial_state{aux, ...}): the
@@ -1390,8 +1386,18 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
             i = int(aux[0]["endo_index"]) - 1
         else:
             i = names.index(d["var"])
-        if i not in states:
-            continue
+        if i in states:
+            out.append((i, d))
+    return out
+
+
+def _initial_state(model, names, state_var, ys, params, loglinear):
+    """Deviation of the period-0 state set by a ``filter_initial_state`` block (zero elsewhere);
+    ``None`` without a block. Only state variables are used, as in Dynare."""
+    if model.declared.initial_state is None:
+        return None
+    a = np.zeros(len(names))
+    for i, d in _initial_state_entries(model, names, state_var):
         from . import reflapack as _rl
         if _rl.exact() and not (loglinear and not ys[i] > 0):      # Octave: eval of the expression, log of the C library (scalars)
             val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}, libm=True))
