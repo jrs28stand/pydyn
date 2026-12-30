@@ -705,6 +705,9 @@ typedef struct {
     int maxit, check_ahead, has_max, max_check, curb, periodic, threshold, strict, reset_ahead, reset_regime, truncation, pad;
 } opt_t;
 
+/* curb: 1 the corrected rule, 2 Dynare's (occbin-curb-retrench-rounding); set to 1 where the two release different periods */
+int pydyn_occ_curb_hit = 0;
+
 /* the state of a run over shock periods */
 typedef struct {
     uint8_t *bi, *hist, *bind, *rel, *nw; int L, cap, maxit, *hL, n0;
@@ -838,7 +841,8 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
                     if (y) ba = i;
                     if (x && y) rb = i;
                 }
-                if (rb >= 0 && ra >= ba) r->nw[rb] |= (uint8_t)(1 << j);
+                if (rb >= 0 && ra < ba) pydyn_occ_curb_hit = 1;
+                if (rb >= 0 && (ra >= ba || op->curb != 2)) r->nw[rb] |= (uint8_t)(1 << j);
             }
             for (int i = 0; i < L; i++) r->bi[i] = (uint8_t)((r->bi[i] | r->bind[i]) & ~r->nw[i]);
         } else for (int i = 0; i < L; i++) r->bi[i] = (uint8_t)((r->bi[i] | r->bind[i]) & ~(r->bi[i] & r->rel[i]));

@@ -897,6 +897,17 @@ _LIST = [
        "is dropped"),
     _b("particle-zero-variance-shock",
        "every nonlinear filter stops when a shock has the standard deviation 0 (chol of the shock covariance matrix); pydyn runs", noted=True),
+    _b("resampling-systematic-ignored",
+       "the preprocessor writes nothing for estimation(resampling=systematic), and resampling=none and =generic do not switch each other "
+       "off: after an earlier estimation the option of the later one is ignored, or both are on"),
+    _b("order-1-after-order-2",
+       "an estimation at order 1 after one at a higher order stops: options_.particle.status stays on", noted=True),
+    _b("probability2-one-variable",
+       "probability2.m sums over the particles instead of the dimensions when the variable has one dimension: with one observed variable "
+       "(gf, gmf, nlkf) or one state variable (gf) all particles or sigma points get the same density"),
+    _b("occbin-curb-retrench-rounding",
+       "OccBin's curb_retrench releases the last period in which the constraint is relaxed only if the relax condition also holds in or after "
+       "the last period assumed to bind; at the steady state of the bound rounding decides that, and the search can stop without a solution"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

@@ -701,6 +701,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fo = self.opt("first_obs", None)
         first_obs_nan = fo is None or (np.ndim(fo) == 0 and fo != fo)
         params0 = np.array(self.model.params, float)
+        self._resampling_of_statement(st)
         try:
             out = self._st_estimation_run(st)
             self._keep_declared_parameters(params0)
@@ -714,6 +715,49 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 # dynare_estimation_1.m resets an unset first_obs at its end only, not at the return after the smoother
                 self.set_options("first_obs", _F(1.0) if first_obs_nan and left.get("early") else
                                  _F(np.nan) if first_obs_nan else self.opt_raw("first_obs"))
+
+    def _resampling_of_statement(self, st):
+        """``estimation(resampling=...)``.  The preprocessor writes nothing for ``systematic``, and for ``none`` or ``generic`` it switches
+        systematic resampling off and its own flag on, but not the other one's (resampling-systematic-ignored).  The option of the
+        statement is the one that counts, unless Dynare's bugs are reproduced; without it options_ stays as it is."""
+        status = "particle.resampling.status."
+        given = st.get("options") or {}
+        asked = next((k for k in ("generic", "none") if given.get(status + k)), None) or self._resampling_systematic(st)
+        if asked is None:
+            return
+
+        def effective(flags):                # what the filters do with the flags
+            return "systematic" if flags["systematic"] else tuple(k for k in ("generic", "none") if flags[k])
+        now = {k: bool(np.all(farr(self.opt(status + k, k == "systematic")))) for k in ("systematic", "generic", "none")}
+        want = {k: k == asked for k in now}
+        if effective(now) != effective(want):
+            from .dynare_bugs import dynare_bug
+            if dynare_bug("resampling-systematic-ignored", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                return
+            self.write_options({status + k: v for k, v in want.items()})
+            self._pull_options()
+
+    def _resampling_systematic(self, st):
+        """'systematic' if the statement asks for it: the JSON file does not say so, the text of the .mod file does."""
+        from .epilogue import macro_expanded_text
+        from .preprocessor import _blank_comments_and_strings
+        ask = r"\bresampling\s*=\s*systematic\b"
+        try:
+            text = macro_expanded_text(self.mod_file)
+        except (OSError, RuntimeError):
+            return None
+        if not re.search(ask, text):
+            return None
+        text = _blank_comments_and_strings(text)
+        found = re.findall(r"(?:^|;)\s*estimation\b\s*(\([^;]*?\))?[^;()]*;", text, re.M)
+        sts = [s for s in self.model.statements if s.get("statementName") == "estimation"]
+        mine = next((i for i, s in enumerate(sts) if s is st), None)
+        if mine is None or len(found) != len(sts):
+            from .dynare_bugs import warn_outer
+            warn_outer("estimation: the .mod file has resampling=systematic, but pydyn cannot tell which estimation command it belongs to; "
+                       "write options_.particle.resampling.status.systematic = true; before that command", UserWarning)
+            return None
+        return "systematic" if re.search(ask, found[mine]) else None
 
     def _keep_declared_parameters(self, params0):
         """dynare_estimation_1.m leaves M_ = set_all_parameters(xparam1, estim_params_, M_): only the estimated parameters change.  Those
@@ -786,6 +830,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if ord_ > 2:
                 left["k_order_solver"] = np.bool_(True)
             left.update(self._particle_options_left())
+        if self.opt_flag("particle.status") and not particle:
+            from .options import written_matlab_options
+            if "particle.status" not in written_matlab_options(m):
+                # left there by an earlier estimation at order > 1; Dynare then stops in the nonlinear likelihood (noted bug
+                # order-1-after-order-2)
+                from .dynare_bugs import warn_outer
+                self.set_options("particle.status", np.bool_(False))
+                warn_outer("estimation: this estimation is at order 1 after one at a higher order, and uses the Kalman filter. In Dynare 7.2 "
+                           "options_.particle.status stays on after the first and the second stops (docs/DYNARE_BUGS.md, "
+                           "#dynare-bug-order-1-after-order-2)", UserWarning)
         if self.opt_flag("particle.status") and not particle:
             raise R.ResultsError("estimation: options_.particle.status with order=1 selects Dynare's nonlinear likelihood "
                                  "at a first-order approximation, which pydyn does not implement")

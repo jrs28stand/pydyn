@@ -2672,3 +2672,53 @@ At order > 1, with a shock whose standard deviation is 0 in the `shocks` block, 
 positive definite` (`sis`, `apf`, `nlkf`, `cpf`), or a size mismatch (`gf`, `gmf`). pydyn runs: the shock stays at zero, and
 the likelihood is the limit for a small standard deviation. `sis` runs with `replicate_dynare_bugs=True` too; the other filters then stop as in Dynare.
 Found by JDyn, which treats it the same way.
+
+<a id="dynare-bug-resampling-systematic-ignored"></a>
+## `estimation(resampling=...)` after another estimation (`resampling-systematic-ignored`)
+
+`options_.particle.resampling.status` has three flags: `systematic` (on by default), `none` and `generic`. For `resampling=none` and
+`resampling=generic` the preprocessor (`DynareBison.yy`, `o_resampling`) writes `systematic = false` and its own flag, and not the other one;
+for `resampling=systematic` it writes nothing at all. So in a file with several `estimation` commands of order > 1
+
+- `resampling=systematic` after `none` or `generic` is ignored;
+- `generic` after `none`, or `none` after `generic`, leaves both on: the filters then resample below the threshold, and `sis` moves the
+  particles in the other periods.
+
+By default the `resampling` option of a command sets its own flag and switches the others off; without the option the last setting stays, as in
+Dynare, and `options_` lines act as written. `replicate_dynare_bugs=True` keeps the flags as Dynare has them. The JSON output of the
+preprocessor does not show `resampling=systematic`, so pydyn reads it from the text of the `.mod` file. Ruled by Jacob on 30 December 2026;
+`tests/test_review_bounds.py`, with Dynare's likelihoods under Octave.
+
+<a id="dynare-bug-order-1-after-order-2"></a>
+## An estimation at order 1 after one at a higher order (`order-1-after-order-2`, noted only)
+
+For `estimation(order=2, ...)` the preprocessor writes `options_.particle.status = true;`, and nothing switches it off again. A later
+`estimation(order=1, ...)` then goes to the nonlinear likelihood and stops. pydyn uses the Kalman filter for it and says so once. A line
+`options_.particle.status = true;` of the user before an estimation at order 1 is still refused. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-probability2-one-variable"></a>
+## Nonlinear filters with one observed variable or one state (`probability2-one-variable`)
+
+`probability2.m` computes the densities of the columns of `X` with `sum(foo.*foo)`, without a dimension. For a variable of one dimension `foo`
+is a row, and Octave and MATLAB then add up over the particles: the squares of all particles go into one number, and every particle has the
+same density. This concerns the density of the observations in `gf`, `gmf` and `nlkf` with one observed variable, and the densities of the
+states in `gf` with one state variable. (`gmf` takes the densities of the states from `probability.m`, which names the dimension.) With
+`distribution_approximation=montecarlo`, one state and one observed variable, `gaussian_filter.m` stops with a size mismatch.
+
+By default pydyn has the density of each particle. `replicate_dynare_bugs=True` reproduces Dynare. Examples (10 observations, minus the log
+posterior kernel at the initial values, Dynare and pydyn's default): `gf` 6.573 and 3.239, `gmf` 11.217 and 3.239, `nlkf` 88.466 and 3.157; the
+particle filters give about 3.2. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`, with Dynare's numbers under Octave.
+
+<a id="dynare-bug-occbin-curb-retrench-rounding"></a>
+## OccBin's `curb_retrench` (`occbin-curb-retrench-rounding`)
+
+With `simul_curb_retrench`, `likelihood_curb_retrench` or `smoother_curb_retrench` the search gives up only one binding period at a time, the
+last one in which the relax condition holds. `+occbin/solve_one_constraint.m` (lines 224 to 233) and `solve_two_constraints.m` do so only `if
+find(relax,1,'last')>=find(binding,1,'last')`: the relax condition must also hold in, or after, the last period that is assumed to bind. Far
+after the binding spell the model is back in the reference regime, and there many relax conditions are an equality with rounding errors (for
+instance `relax r-rn<0`, where `r=rn` in the reference regime). So rounding decides whether a period is given up. If it is not, the guess
+does not change, and the solver stops: `Simulation terminated with periodic solution (no convergence)`.
+
+pydyn always gives up the last binding period in which the relax condition holds. In 300 random simulations with `relax rn-r>1e-14` Dynare's rule
+finds no solution in 6, pydyn's in none; where both have one it is the same, and it is that of the search without `curb_retrench`.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`.

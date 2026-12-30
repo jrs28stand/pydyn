@@ -178,12 +178,20 @@ def particle_options(raw: dict, replicate: bool = False) -> tuple[nlf.ParticleOp
         else:
             rest[k] = v
     keyword_set = {k for k in raw if k in _PARTICLE_KEYS}
-    for group, attr in (("resampling.status", "resampling"), ("resampling.method", "resampling_method"),
+    if "resampling" not in keyword_set and any(k.startswith("particle.resampling.status.") for k in raw):
+        # the three flags as the filters read them (sequential_importance_particle_filter.m, lines 112-131): systematic, then generic with
+        # the threshold; none moves the particles in a period without resampling
+        on = {k: bool(np.all(raw.get("particle.resampling.status." + k, k == "systematic"))) for k in ("systematic", "generic", "none")}
+        po.resampling = "systematic" if on["systematic"] else "generic" if on["generic"] or not on["none"] else "none"
+        po.move_without_resampling = on["none"]
+        if not any(on.values()):                       # no resampling, and nobody moves the particles of sis
+            po.resampling_threshold = 0.0
+    for group, attr in (("resampling.method", "resampling_method"),
                         ("proposal_approximation", "proposal_approximation"),
                         ("distribution_approximation", "distribution_approximation"),
                         ("cpf_weights_method", "cpf_weights")):
         val = _flag_group(raw, group)
-        kw = {"resampling": "resampling", "resampling_method": "resampling_method", "cpf_weights": "cpf_weights",
+        kw = {"resampling_method": "resampling_method", "cpf_weights": "cpf_weights",
               "proposal_approximation": "proposal_approximation",
               "distribution_approximation": "distribution_approximation"}[attr]
         if val is not None and kw not in keyword_set:

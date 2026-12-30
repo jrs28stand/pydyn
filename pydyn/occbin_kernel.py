@@ -342,6 +342,7 @@ class Core:
             if st >= 0:
                 break
             self.need(st)
+        curb_note(self, opt.curb)
         return st, fail.value, dict(hist=ints[0].tolist(), rule=ints[1].tolist(), iters=ints[2].tolist(), selected=ints[3].tolist(), periodic=per,
                                     err=err, nviol=nviol, viol=viol, piecewise=z)
 
@@ -403,13 +404,28 @@ def why_not(ob) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- the filters
-def _options(sim):
+def curb_option(ob, on):
+    """``curb`` of the kernel's options: 0 off, 1 the corrected rule, 2 Dynare's (occbin-curb-retrench-rounding)."""
+    return 0 if not on else 2 if getattr(ob.model, "_replicate_dynare_bugs", False) else 1
+
+
+def curb_note(core, curb):
+    """After a compiled run: warn if the two rules have released different periods in it."""
+    if curb:
+        hit = _i.in_dll(core.L, "pydyn_occ_curb_hit")
+        if hit.value:
+            hit.value = 0
+            from .dynare_bugs import dynare_bug
+            dynare_bug("occbin-curb-retrench-rounding", curb == 2, core.ob.model)
+
+
+def _options(sim, ob):
     """``occbin_filter._sim_kwargs`` as the kernel's options."""
     mx = sim["max_check_ahead_periods"]
     has_max = bool(np.isfinite(mx))
     if sim["maxit"] < 2 or has_max and mx < 1 or sim["reset_regime_in_new_period"]:
         raise GiveUp("simul.reset_regime_in_new_period is on" if sim["reset_regime_in_new_period"] else "maxit or max_check_ahead_periods is very small")   # (options under which the regime one period later is not the shifted one)
-    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), int(has_max), int(mx) if has_max else 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
+    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), int(has_max), int(mx) if has_max else 0, curb_option(ob, sim["curb_retrench"]), int(sim["periodic_solution"]),
                 int(sim["periodic_solution_threshold"]), int(sim["periodic_solution_strict"]), 0, 0, 1, 0)
 
 
@@ -479,7 +495,7 @@ class Pkf:
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
-                      int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim),
+                      int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim, ctx.ob),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
                       None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol),
                       int(bool(o["filter.guess_regime"])), int(bool(o["filter.use_relaxation"])), int(o["filter.use_relaxation_tol_period"]), int(predicted))
@@ -495,6 +511,7 @@ class Pkf:
             t = self.next = at.value
             self.core.need(st)
         self.next, self.code = st, code.value
+        curb_note(self.core, self.c.sim.curb)
         return self.stop()
 
     def stop(self):
@@ -557,6 +574,7 @@ class Particles:
             except GiveUp:
                 info[at.value:] = -1
                 break
+        curb_note(core, self.pkf.c.sim.curb)
         ok = info == 0
         out.lik[ok], out.ok[ok], out.y11[:, ok], out.eta[:, ok] = lik[ok], True, y11[ok].T, eta[ok].T
         nodes, inv = np.unique(reg[ok], return_inverse=True)
@@ -618,7 +636,7 @@ class Ivf:
         data = _ck._contiguous(data)
         self.reg = np.zeros(T, np.int32)
         self.keep = (ints, data, out)
-        self.c = _Ivf(T, nobs, int(sim["periods"]), int(itmax), _options(sim), data.ctypes.data, *[x.ctypes.data for x in ints], float(tolf),
+        self.c = _Ivf(T, nobs, int(sim["periods"]), int(itmax), _options(sim, ob), data.ctypes.data, *[x.ctypes.data for x in ints], float(tolf),
                       *[x.ctypes.data for x in (*out, self.reg)])
         self.news = None
         if news is not None:
@@ -681,6 +699,7 @@ class Ivf:
             except GiveUp:
                 st, self.stopped = t, True
                 break
+        curb_note(self.core, self.c.sim.curb)
         err = code.value
         n = st if not err else at.value + (err != 304)
         regimes += [self.core.regime(i) for i in self.reg[start:n].tolist()] if self.news is None else [self._regime(t) for t in range(start, n)]

@@ -897,7 +897,10 @@ class Occbin:
                         for j in range(k):
                             rb = np.nonzero(relax[:E, j] & bi[:E, j])[0]
                             r_all, b_all = np.nonzero(relax[:E, j])[0], np.nonzero(bi[:E, j])[0]
-                            if len(rb) and r_all[-1] >= b_all[-1]:
+                            # Dynare releases it only if the relax condition also holds at or after the last period in which the
+                            # constraint is assumed to bind, which rounding can decide
+                            if len(rb) and (r_all[-1] >= b_all[-1] or not dynare_bug(
+                                    "occbin-curb-retrench-rounding", getattr(self.model, "_replicate_dynare_bugs", False), self.model)):
                                 retrench[rb[-1], j] = True
                         bi = (bi | bind_new) & ~retrench
                     else:
@@ -998,7 +1001,7 @@ class Occbin:
         bi = np.zeros((0, self.k), bool) if init_binding_indicator is None else np.asarray(init_binding_indicator, bool).reshape(-1, self.k)
         maxit = int(o["maxit"])
         try:
-            opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, int(bool(o["curb"])),
+            opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, _ok.curb_option(self, o["curb"]),
                            int(bool(o["periodic"])), int(o["threshold"]), int(bool(o["strict"])), int(bool(o["reset_ahead"])),
                            int(bool(o["reset_regime"])), int(o["truncation"]), 0)
             flag, period, r = core.simulate(shocks, y0, n_periods, opt, init_regime, bi)

@@ -279,3 +279,88 @@ def test_what_a_nonlinear_filter_leaves_out_is_said_and_what_it_does_is_not_deni
     assert not any("options_.debug" in t for t in said)                    # it stores oo_.likelihood_at_initial_parameters
     collapse = [t for t in said if t.startswith("gaussian_mixture_filter: in some periods")]
     assert collapse and "montecarlo" not in collapse[0]                    # the preprocessor refuses it with gmf
+
+
+# ------------------------------------------------------------------------------------------ ruled on 30 December 2026
+TWICE = "estimation(datafile=bdat, nograph, order=2, mode_compute=0, mh_replic=0, cova_compute=0, filter_algorithm=sis, number_of_particles=300%s);\n"
+WIDE = "shocks; var y; stderr .03; var p; stderr .01; end;\n"
+
+
+def sis(tmp_path, first, second=None, before="", **kw):
+    """the likelihood of the last of one or two commands"""
+    return filtered(tmp_path, "filter_algorithm=sis, number_of_particles=300" + first, WIDE, before,
+                    "" if second is None else TWICE % second, **kw)
+
+
+def test_the_resampling_option_of_a_command_is_the_one_that_counts(tmp_path):
+    none, generic, systematic = (sis(tmp_path, f", resampling={k}, resampling_threshold=0.2")[0] for k in ("none", "generic", "systematic"))
+    assert len({none, generic, systematic}) == 3
+    for first, second, want in (("none", "systematic", systematic), ("generic", "systematic", systematic), ("none", "generic", generic),
+                                ("generic", "none", none), ("systematic", "none", none)):
+        value, said = sis(tmp_path, f", resampling={first}, resampling_threshold=0.2", f", resampling={second}")
+        assert value == want, (first, second)
+        assert any("resampling-systematic-ignored" in t for t in said) == (first != "systematic"), (first, second)
+    # without the option the last setting stays
+    value, said = sis(tmp_path, ", resampling=none", "")
+    assert value == none and not any("resampling-systematic-ignored" in t for t in said)
+
+
+def test_resampling_flags_written_in_matlab_lines_act_as_written(tmp_path):
+    status = "options_.particle.resampling.status."
+    systematic = sis(tmp_path, "")[0]
+    assert sis(tmp_path, "", before=status + "none = true;\n")[0] == systematic                       # systematic is still on, as in Dynare
+    assert sis(tmp_path, "", before=status + "none = true; " + status + "systematic = false;\n")[0] == sis(tmp_path, ", resampling=none")[0]
+
+
+ONE = """var x y z; varexo e; parameters r; r=0.8; model; x=r*x(-1)+e+0.1*x(-1)^2; y=x+0.2*x^2+0.1*z(+1); z=x-0.1*x^2; end;
+steady_state_model; x=0; y=0; z=0; end; shocks; var e; stderr 0.3; var y; stderr 0.3; end;
+varobs y; estimated_params; r, 0.8, , , normal_pdf, 0.8, 0.05; end; options_.debug = true;
+estimation(datafile=gdat, order=2, mode_compute=0, mh_replic=0, cova_compute=0, nograph, number_of_particles=20000, %s);
+"""
+
+
+@pytest.mark.parametrize("opts", ["filter_algorithm=gf", "filter_algorithm=gf, distribution_approximation=montecarlo", "filter_algorithm=gmf",
+                                  "filter_algorithm=nlkf"])
+def test_filters_with_one_observed_variable_and_one_state(tmp_path, opts):
+    (tmp_path / "gdat.m").write_text((DATA / "fi12a1gf" / "gdat.m").read_text())
+    values = [run(tmp_path, "", head=ONE % o, shocks="") for o in (opts, "filter_algorithm=sis")]
+    a, b = (float(out.oo_["likelihood_at_initial_parameters"]) for out, _ in values)
+    assert a == pytest.approx(b, abs=0.12)                                              # Dynare: 6.57 (gf), 11.2 (gmf), 88.5 (nlkf); 3.2
+    assert any("probability2-one-variable" in t for t in values[0][1])
+
+
+def test_an_estimation_at_order_1_after_one_at_order_2_uses_the_kalman_filter(tmp_path):
+    alone = "varobs y p;\n" + NOISE + KA + "options_.debug = true;\n%sestimation(datafile=bdat, nograph, mode_compute=0, mh_replic=0, cova_compute=0, smoother) y;\n"
+    want = run(tmp_path, alone % "", head=FREE)[0].oo_
+    got, said = run(tmp_path, alone % "estimation(datafile=bdat, nograph, mode_compute=0, mh_replic=0, cova_compute=0, order=2, filter_algorithm=nlkf);\n",
+                    head=FREE)
+    assert float(got.oo_["likelihood_at_initial_parameters"]) == float(want["likelihood_at_initial_parameters"])
+    np.testing.assert_array_equal(num(got.oo_["SmoothedVariables"]["y"]), num(want["SmoothedVariables"]["y"]))
+    assert sum("is at order 1 after one at a higher order" in t for t in said) == 1
+    with pytest.raises(ResultsError, match="options_.particle.status with order=1"):
+        run(tmp_path, alone % "options_.particle.status = true;\n", head=FREE)
+
+
+def test_curb_retrench_does_not_depend_on_rounding_far_after_the_spell(tmp_path, monkeypatch):
+    m = run(tmp_path, "", head=HEAD.replace("relax rn>rlb;", "relax rn-r>1e-14;"))[0].model
+    ob, rng, dynare_fails = Occbin(m), np.random.default_rng(1), 0
+    for _ in range(80):
+        sh = np.vstack([rng.standard_normal(3) * [.03, .01, .01] * rng.choice([1, 2, 3]), rng.standard_normal(3) * [.02, .01, .01]])
+        plain, curbed = (ob.simulate(sh, periods=40, curb_retrench=c).piecewise for c in (False, True))
+        lcp = ob.simulate(sh, periods=40, obc_method="news").piecewise
+        np.testing.assert_allclose(curbed, plain, atol=1e-10)
+        np.testing.assert_allclose(curbed, lcp, atol=1e-8)
+        with monkeypatch.context() as mp:                                                # the Python code follows the same rule
+            mp.setattr(Occbin, "_simulate_compiled", lambda *a, **k: None)
+            np.testing.assert_allclose(ob.simulate(sh, periods=40, curb_retrench=True).piecewise, plain, atol=1e-10)
+        m._replicate_dynare_bugs = True
+        try:
+            np.testing.assert_allclose(ob.simulate(sh, periods=40, curb_retrench=True).piecewise, plain, atol=1e-10)
+        except pydyn.occbin.OccbinError as exc:
+            dynare_fails += exc.error_flag == 310
+        m._replicate_dynare_bugs = False
+    assert dynare_fails > 0
+    with pytest.warns(pydyn.DynareBugWarning, match="occbin-curb-retrench-rounding"):
+        case = (DATA / "ob1a" / "ob1a.mod").read_text()
+        (tmp_path / "c.mod").write_text(case)
+        assert float(pydyn.dynare(str(tmp_path / "c.mod"), quiet=True, nosave=True).oo_["occbin"]["simul"]["error_flag"]) == 0
