@@ -164,7 +164,7 @@ class PosteriorAnalysisMixin:
             bv = R.rstruct("oo_.PosteriorIRF.bvardsge")
             bv.update(vstats)
             top["bvardsge"] = bv
-        self.set_oo("PosteriorIRF", top)
+        self._add_oo("PosteriorIRF", top)            # field by field: an earlier estimation's other variables stay
         self.fig_posterior_irf(mom, shocks, variables, periods)
 
     def _dsge_var_irf_draws(self, est, params, periods, nvar):

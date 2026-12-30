@@ -73,3 +73,16 @@ varobs yo pio;
     x, hh = e.load_mode("old")
     np.testing.assert_allclose(x, [0.3, 0.4, 0.15, 0.8])
     np.testing.assert_allclose(np.diag(hh), [1, 2, 3, 4])
+
+
+def test_second_bayesian_irf_keeps_the_other_variables(tmp_path):
+    """FI-15: PosteriorIRF.m assigns oo_.PosteriorIRF.dsge.<stat>.<name> one by one."""
+    _write_data(tmp_path / "a.csv", 60)
+    opts = "datafile='a.csv',mode_compute=4,mh_replic=200,mh_nblocks=1,mh_jscale=0.8,nodiagnostic,nograph,bayesian_irf,irf=3"
+    r = _run(tmp_path, _AR + """estimated_params; rho, 0.6, beta_pdf, 0.5, 0.2; end;
+varobs yo pio;
+estimation(""" + opts + """) yo x;
+estimation(""" + opts + """) yo;
+""")
+    mean = r.oo_["PosteriorIRF"]["dsge"]["Mean"]
+    assert "x_ex" in mean and "yo_ex" in mean
