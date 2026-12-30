@@ -1661,6 +1661,8 @@ class Identification:
         if self.opts["order"] == 2 and not self.model.options.get("stoch_simul", {}).get("k_order_solver"):
             from .second_order import second_order
             return second_order(self.model, **kw)
+        from .second_order import _check_solvable
+        _check_solvable(self.model, self.opts["order"])      # stochastic_solvers.m's error(), at order 3 too
         try:
             return k_order(self.model, order=self.opts["order"], **kw)
         except KOrderError as exc:

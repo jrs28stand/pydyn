@@ -376,3 +376,16 @@ z = size(s.store_options_ident.name_tex);
         warnings.simplefilter("ignore")
         r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)
     assert r.vars["c"] == "cell" and np.array_equal(r.vars["z"], [[2, 1]])
+
+
+@pytest.mark.parametrize("order", [2, 3])
+def test_identification_above_order_1_of_a_backward_model_stops(tmp_path, order):
+    """TA-08: Octave stops with this message at both orders."""
+    text = f"""var x y; varexo e; varobs x y;
+parameters a b; a=0.5; b=0.2;
+model; x=a*x(-1)+e; y=b*x(-1)^2+0.3*y(-1); end;
+shocks; var e; stderr 0.1; end;
+identification(order={order}, nograph);
+"""
+    with pytest.raises(Exception, match="not implemented for purely backward models"):
+        _run(tmp_path, text)
