@@ -45,6 +45,9 @@ Missing data are `NaN`: only observed rows are used, and an empty period adds no
 **Refused, with an error:** more than one constraint, no measurement error on an observed series, cubature, order 3,
 OccBin's own solver, `obc_linearisation`, estimated initial states, `lik_init` other than 1, and the smoother (use
 `obc_filter='enkf'`). A `.mod` run that asks for a smoother therefore stops there.
+`conditional_likelihood` and `dsge_var` are refused too (also by the ensemble filter): Dynare 7.2 computes them for the
+linear model, without the constraint. Settings that the filter does not read (OccBin's filter options, Dynare's
+`particle.*` options, the Kalman filter's tolerances, `obc_horizon_max`, simulation options) are named in a warning.
 
 **Check your own model:** run two or three seeds and look at `r.ess`. If the smallest value is a few per cent of the
 particles, use more.

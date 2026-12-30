@@ -13,6 +13,10 @@ A port of Dynare 7.2's toolbox `matlab/+mom`, function by function. The .mod fil
 | Bayesian IRF matching | random walk, independent, tailored (TaRB) and slice samplers, `mh_posterior_mode_estimation`, `load_mh_file`, `mh_recover`, diagnostics | the samplers of `estimation` |
 | Output | `oo_.mom`, `<fname>_mom_results.mat`, mode files, figures, TeX tables, all under Dynare's names | |
 
+Options of another estimator (for example `burnin` with GMM, `first_obs` with IRF matching), sampler options without sampling,
+and the blocks `filter_initial_state`, `histval`, `heteroskedastic_shocks` and shocks with `periods` change nothing, as in
+Dynare: a warning names them. `observation_trends` stops the command, as in Dynare.
+
 ## Matching impulse responses
 
 `examples/irf_matching/nk_term_premium.mod` is a complete example: a small New Keynesian model, the responses of output, inflation, the policy rate
