@@ -109,3 +109,21 @@ a=oo_.var;
 stoch_simul(order=1,irf=0,bandpass_filter=[6 32]);
 """)
     np.testing.assert_allclose([np.squeeze(r.vars["a"]), np.squeeze(r.oo_["var"])], [1.6470, 1.3850], atol=5e-5)
+
+
+def test_integer_values_in_a_mod_file(tmp_path, capsys):
+    """N3: what Octave 8.4 prints for the same lines; a loop (translated and interpreted) gives Octave's values."""
+    (tmp_path / "m.mod").write_text("""var y; varexo e; model(linear); y=e; end;
+x=int32(5)
+w=int8([1 -2 3])
+disp(int32([1 22; -3 4]))
+fprintf('%d;\\n', int32([1 2]));
+disp(sprintf('%d %.2f %s|', int32(5), int8(3), num2str(int16([10 -2]))))
+a=int8(100)+int8(100);
+disp(a)
+k=int32(10); n=0; t=0; for i=1:500, k=k+int32(3); n=n+double(k); t=t-k+2.4; end;
+""")
+    r = pydyn.dynare(str(tmp_path / "m.mod"), nosave=True)
+    out = capsys.readouterr().out
+    assert "x = 5\nw =\n\n   1  -2   3\n\n    1   22\n   -3    4\n1;\n2;\n5 3.00 10  -2|\n127\n" in out
+    assert [r.vars["n"], r.vars["k"].value, r.vars["t"].value] == [380750, 1510, -379750]
