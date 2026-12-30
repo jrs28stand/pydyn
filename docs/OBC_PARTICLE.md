@@ -346,3 +346,10 @@ the ensemble filter's errors re-measured against exact values. Most of the gain 
 longer searches, which the simple guided filter can also have. Four steps are now its default (and that of the ensemble
 filter's `density='importance'`). An independent exact calculation on two further `nk` data sets, complete and with gaps, gave errors within 0.06 (sd 0.08 to 0.10)
 at 1,000 particles.
+
+## Results from before 30 December 2026
+
+The starting values of the members (particles) and correlated shocks are drawn through a root of their covariance matrix. Since 30 December 2026 this root is taken with every variable
+in units of its standard deviation. The distribution is the same, but the draws are others: log likelihoods move within their random error, and earlier numbers are not reproduced digit
+for digit. Finish an estimation with the version it was begun with. The change matters for models with variables in very different units: before, the likelihood lost digits there (a
+change of a parameter by 1e-10 moved it by 0.01 in a test with two variables 100,000 times larger; now by 0.0005) and depended on the units.

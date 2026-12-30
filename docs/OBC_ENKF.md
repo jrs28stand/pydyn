@@ -273,3 +273,10 @@ compiled filter covers it. On a linear model the log likelihood differs from the
   speed, a short MCMC run and the `dynare()` smoother route.
 - Next, if the work is taken further: a better approximation near the bound (NPAS adjustment, or a particle filter with
   the ensemble as proposal), and removing the batch splitting in `bf`.
+
+## Results from before 30 December 2026
+
+The starting values of the members (particles) and correlated shocks are drawn through a root of their covariance matrix. Since 30 December 2026 this root is taken with every variable
+in units of its standard deviation. The distribution is the same, but the draws are others: log likelihoods move within their random error, and earlier numbers are not reproduced digit
+for digit. Finish an estimation with the version it was begun with. The change matters for models with variables in very different units: before, the likelihood lost digits there (a
+change of a parameter by 1e-10 moved it by 0.01 in a test with two variables 100,000 times larger; now by 0.0005) and depended on the units.
