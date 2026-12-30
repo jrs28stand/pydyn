@@ -35,4 +35,33 @@ Piecewise filter, datasets 1 to 3; "flat" = the study's flat priors, otherwise t
   searches fit a likelihood with jumps badly.
 - Sequential Monte Carlo (2,000 particles, Dynare's default is 20,000; dataset 2 not run) agrees with DIME; wider for GAMMAC on dataset 3.
 - Ensemble filter, flat priors, DIME, datasets 1 and 3: as the study.
-- Not done: the particle filter with other samplers, the medium and large models, DSMH, second seeds.
+
+## The full set of Dynare 7.2's samplers (same day, `samplers/run2.py`, `samplers/online.py`)
+All eight methods, through pydyn's `Estimation.sample`, priors of the model files, 1% measurement error. Full table: `samplers/data/summary2.txt`. Smallest effective number of draws over
+the parameters per 1,000 likelihoods (tuning not counted: 31,000 likelihoods or fewer for every sampler but DIME, slice and the SMC methods, which need none):
+
+| Filter, model, dataset | DIME | random walk | random walk, Student | independent | rotated slice | slice | tailored blocks |
+|---|---|---|---|---|---|---|---|
+| Piecewise, borrow 1 | 13.2 / 12.2 | 8.8 / 14.2 | 12.8 | 0.15 | 6.3 | - | - |
+| Piecewise, borrow 2 | 6.5 | 1.9 | 3.7 | 0.08 | 1.3 | 0.27 | 0.03 |
+| Piecewise, borrow 3 | 6.9 / 2.3 | 2.4 / 3.6 | 1.1 | 0.8, wrong mode | 1.9 | - | - |
+| Piecewise, nkbase 1 | 13.2 / 13.0 | 4.0 | - | 0.11 | 1.2 | - | - |
+| Piecewise, nkbase 2 | 8.2 | 0.4 | - | - | - | - | - |
+| Piecewise, sw 1 | 13.9 | 4.6 | - | 0.7 | 2.3 | - | - |
+| Ensemble, borrow 1 | 30.9 | 21.3 | - | 40.7 | 9.7 | - | - |
+| Ensemble, nkbase 1 | 18.5 | - | - | - | - | - | - |
+| Particle (fixed random numbers), borrow 1 | 38.1 | - | - | - | - | - | - |
+
+(two numbers: two seeds)
+
+- **Samplers that converge agree.** DIME, random walk and rotated slice: posterior means within 0.24 posterior standard deviations of each other for every parameter, on all three models.
+- **Independent Metropolis-Hastings** fails with the piecewise filter (a normal around the mode is a poor picture of that posterior); on borrow 3 it stayed in a local peak about 5 log points
+  lower. It is the best of all with the ensemble filter on borrow.
+- **Sequential Monte Carlo (hssmc, 4,000 particles, Dynare's default 20,000)** is right on borrow, not on the larger models: means up to 0.85 (nkbase) and 2.2 (sw, crhob) standard deviations off.
+- **DSMH (N = 60, default 200)**: borrow only; means within 0.31 standard deviations, ranges 0 to 30% too narrow.
+- **Tailored blocks**: 4 to 11 effective draws from 131,000 or more likelihoods.
+- **Online** (An-Schorfheide without a bound, 5,000 particles, 1% measurement error): all particles collapse to one point by period 25; the same when repeated. It cannot treat a bound.
+- **Particle filter with DIME, borrow 1**: means within 0.3 standard deviations of the study's particle chain.
+- **Coverage** with these priors, piecewise filter, DIME: borrow 16 of 21, nkbase 26 of 32, sw 22 of 24. Two priors differences from the study: proper priors, centred on or near the truth for nkbase and sw,
+  and all parameters estimated. So this says little about the piecewise filter; the flat-prior figures above do.
+- Not done: ensemble filter on sw, particle filter on nkbase and sw, SMC at Dynare's default sizes, tailored blocks and DSMH on the larger models.
