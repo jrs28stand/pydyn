@@ -4468,15 +4468,16 @@ def _sparse(I, a, nout):
     a = [x.value if isinstance(x, Int32) else x for x in a]
     ii, jj, sv = farr(a[0]).ravel(order="F"), farr(a[1]).ravel(order="F"), farr(a[2]).ravel(order="F")
     for nm, v, pos in (("i", ii, "(%s,_)"), ("j", jj, "(_,%s)")):
-        bad = v[(v != np.floor(v)) | (v < 1)]
-        if bad.size:
-            what = f"{bad[0]:g}"
+        bad = (v != np.floor(v)) | (v < 1)
+        if bad.any():
+            what = f"{v[bad][0]:g}"
             raise MatlabError(f"index {pos % what}: subscripts must be either integers 1 to (2^63)-1 or logicals")
     cnt = max(ii.size, jj.size, sv.size)
-    for v, nm in ((ii, "i"), (jj, "j"), (sv, "sv")):
-        if v.size not in (1, cnt):
-            raise MatlabError("sparse: dimension mismatch")
-    ii, jj, sv = (np.broadcast_to(v, (cnt,)) for v in (ii, jj, sv))
+    if ii.size != cnt or jj.size != cnt or sv.size != cnt:
+        for v in (ii, jj, sv):
+            if v.size not in (1, cnt):
+                raise MatlabError("sparse: dimension mismatch")
+        ii, jj, sv = (np.broadcast_to(v, (cnt,)) for v in (ii, jj, sv))
     if len(a) >= 5:
         m, n = as_index_int(a[3]), as_index_int(a[4])
     else:

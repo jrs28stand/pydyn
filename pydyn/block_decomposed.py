@@ -69,30 +69,17 @@ def _spsolve(A, b):
 
 
 def _det(A):
-    """``det (A)`` of a sparse square matrix (the product of the pivots of an LU factorisation, as Octave's UMFPACK-based ``det``;
-    0 where the factorisation finds a zero pivot)."""
+    """``abs (det (A))`` of a sparse square matrix, all the callers use (the product of the pivots of an LU factorisation, as Octave's
+    UMFPACK-based ``det``; 0 where the factorisation finds a zero pivot)."""
     from scipy.sparse.linalg import splu
     A = sparse.csc_matrix(A)
     if A.shape[0] <= 60:
         with np.errstate(all="ignore"):
-            return float(np.linalg.det(A.toarray()))
+            return abs(float(np.linalg.det(A.toarray())))
     try:
         with np.errstate(all="ignore"):
-            lu = splu(A)
-            sign = 1.0
-            for perm in (lu.perm_r, lu.perm_c):
-                seen = np.zeros(len(perm), bool)
-                for i in range(len(perm)):                      # parity of the permutation
-                    if not seen[i]:
-                        j, ln = i, 0
-                        while not seen[j]:
-                            seen[j] = True
-                            j = perm[j]
-                            ln += 1
-                        if ln % 2 == 0:
-                            sign = -sign
-            d = lu.U.diagonal()                      # summed as logarithms: the running product overflows before it underflows
-            return float(sign * np.prod(np.sign(d)) * np.exp(np.sum(np.log(np.abs(d)))))
+            d = splu(A).U.diagonal()                # summed as logarithms: the running product overflows before it underflows
+            return float(np.abs(np.prod(np.sign(d))) * np.exp(np.sum(np.log(np.abs(d)))))
     except RuntimeError:
         return 0.0
 
@@ -307,20 +294,21 @@ def block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag, jac=True)
             G = outs[3] if compute else G0
             if compute:
                 G0 = G
-            G = sparse.coo_matrix(G)
-            for dt in (-1, 0, 1):
-                if not 0 <= t + dt < periods:
-                    continue
-                m = (G.col >= (dt + 1) * mfs) & (G.col < (dt + 2) * mfs)
-                rows.append(t * mfs + G.row[m])
-                cols.append((t + dt) * mfs + G.col[m] - (dt + 1) * mfs)
-                vals.append(G.data[m])
+            if isinstance(G, np.ndarray) and G.ndim == 2:           # (the non-zeros without a coo_matrix every period)
+                i, j = np.nonzero(G)
+                v = G[i, j]
+            else:
+                G_ = sparse.coo_matrix(G)
+                i, j, v = G_.row, G_.col, G_.data
+            rows.append(t * mfs + i)
+            cols.append((t - 1) * mfs + j)                            # columns: the block's variables in t-1, t, t+1
+            vals.append(v)
     if not jac:
         return y, TT, res, None
     r = np.concatenate(rows) if rows else np.zeros(0, int)
     c = np.concatenate(cols) if cols else np.zeros(0, int)
     v = np.concatenate(vals) if vals else np.zeros(0)
-    keep = v != 0.0                                              # compress_stacked_jacobian
+    keep = (v != 0.0) & (c >= 0) & (c < periods * mfs)           # compress_stacked_jacobian; no columns outside the sample
     A = sparse.csc_matrix((v[keep], (r[keep], c[keep])), shape=(periods * mfs, periods * mfs))
     if nan_jac:
         A = A.tolil()
