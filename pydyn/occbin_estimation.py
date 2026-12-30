@@ -133,6 +133,8 @@ class OccbinEstimation(Estimation):
                  obc_formulation=None, obc_horizon_max=None, obc_filter=None, obc_order=None, **options):
         if not getattr(model, "occbin_constraints", None):
             raise ValueError("the model has no occbin_constraints block: use pydyn.Estimation")
+        #: options_.occbin.likelihood.status = false (a .mod file's setting): the likelihood is the linear filter's
+        self.linear_likelihood = bool(options.pop("linear_likelihood", False))
         native = _native_obc_options(model)          # options_.occbin.obc_* lines of the .mod file
         self._obc_method, self._obc_horizon, self._obc_selection = "occbin", 40, "occbin"
         method = native.get("obc_method", "occbin") if obc_method is None else obc_method
@@ -250,6 +252,7 @@ class OccbinEstimation(Estimation):
             if self._obc_method == "occbin":
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
+        self._refuse_or_drop_bound()
         self._say_unused(asked)
         self.last_result = None
         #: how many parameter vectors the piecewise Kalman filter has run at, and at how many the regime search cycled
@@ -261,19 +264,39 @@ class OccbinEstimation(Estimation):
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
+    def _refuse_or_drop_bound(self):
+        """conditional_likelihood and dsge_var have no likelihood with an occasionally binding constraint.  Dynare 7.2 computes
+        theirs, for the model without the constraint, and says nothing; pydyn stops (the registered bugs reproduce Dynare)."""
+        from .dynare_bugs import dynare_bug
+        o = self.options
+        key = "dsge_var" if o["dsge_var"] not in (None, False) else "conditional_likelihood" if o["conditional_likelihood"] else None
+        if key is None:
+            return
+        if self.obc_filter in SIMULATED:                   # pydyn's own filters: there is no Dynare run to reproduce
+            raise NotImplementedError(f"{key} is not available with obc_filter='{self.obc_filter}' (Dynare 7.2 computes it for the "
+                                      f"linear model, without the constraint). Remove {key}")
+        if self.linear_likelihood:                         # the file asked for the linear likelihood: nothing is left out unasked
+            return
+        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        if key == "dsge_var":
+            reproduce = dynare_bug("occbin-dsge-var-drops-bound", rep, self.model)
+        else:
+            reproduce = dynare_bug("occbin-conditional-likelihood-drops-bound", rep, self.model)
+        if not reproduce:
+            why = ("Dynare 7.2 ignores it with the inversion filter" if key == "conditional_likelihood" and self.inversion_filter
+                   else "its likelihood is that of the model without the constraint")
+            raise EstimationError(f"{key} cannot be combined with occbin_constraints: {why}, so the two cannot both be honoured. "
+                                  f"Remove {key} to estimate with the constraint; for the likelihood without it, remove the "
+                                  "occbin_constraints block or set options_.occbin.likelihood.status = false")
+        # dynare_estimation_1.m: dsge_var_likelihood whatever else is set; the inversion filter comes before conditional_likelihood
+        if key == "dsge_var" or not self.inversion_filter:
+            self.linear_likelihood = True
+
     def _say_unused(self, asked):
         """The settings that the chosen likelihood filter does not act on: refused where the result would be another estimator's, else
         said.  ``asked``: the OccBin options as given."""
         from .dynare_bugs import warn_outer
         o, filt = self.options, self.obc_filter
-        for key, on in (("conditional_likelihood", bool(o["conditional_likelihood"])), ("dsge_var", o["dsge_var"] not in (None, False))):
-            if not on:
-                continue
-            if filt in SIMULATED:
-                raise NotImplementedError(f"{key} is not available with obc_filter='{filt}' (Dynare 7.2 computes it for the linear model, "
-                                          "without the constraint)")
-            warn_outer(f"{key} with occbin_constraints: not used. pydyn computes the likelihood with the constraint ({self.last_filter}); "
-                       f"Dynare 7.2 computes that of {key}, which leaves the constraint out", UserWarning)
         overridden = []
         if asked.get("likelihood.inversion_filter") and filt in ("piecewise_kalman",) + SIMULATED:
             overridden.append("likelihood.inversion_filter")
@@ -599,7 +622,8 @@ class OccbinEstimation(Estimation):
                                                  formulation=self.obc_formulation)
         return self.last_news_solver
 
-    #: ``options_.occbin.likelihood.status = false``: the likelihood is the linear filter's, as in Dynare (the smoother stays OccBin's)
+    #: the likelihood is the linear filter's (``options_.occbin.likelihood.status = false``, or a replicated Dynare bug): the smoother
+    #: stays OccBin's, as in Dynare
     linear_likelihood = False
 
     def _minus_loglik(self, theta, return_lik=False):

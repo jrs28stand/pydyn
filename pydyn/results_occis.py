@@ -87,8 +87,8 @@ class OccbinImportanceMixin:
                 warnings.simplefilter("ignore")
                 if getattr(self.model, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
-                    est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"))
-                    est.linear_likelihood = self._occbin_linear_likelihood()
+                    est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"),
+                                           linear_likelihood=self._occbin_linear_likelihood())
                 else:
                     est = Estimation(self.model, order=1)
         except (EstimationError, NotImplementedError) as exc:

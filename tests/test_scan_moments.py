@@ -136,10 +136,56 @@ def test_bound_filters_say_what_they_do_not_use(tmp_path, filt):
         assert any(text in t for t in said), (text, said)
 
 
-@pytest.mark.parametrize("opt", [", conditional_likelihood", ", dsge_var=1.5, first_obs=6"])
-def test_piecewise_kalman_filter_says_that_it_keeps_the_bound(tmp_path, opt):
-    said = bound(tmp_path, "", opt=opt)[1]
-    assert any("pydyn computes the likelihood with the constraint" in t for t in said), said
+IVF = "occbin_setup(likelihood_inversion_filter, smoother_inversion_filter);"
+DROPS = [("", "", ", conditional_likelihood", "Remove conditional_likelihood"),
+         ("", "", ", dsge_var=3, first_obs=6", "Remove dsge_var"),
+         ("", IVF, ", conditional_likelihood", "Dynare 7.2 ignores it with the inversion filter"),
+         ("", IVF, ", dsge_var=3, first_obs=6", "Remove dsge_var"),
+         ("inversion", "", ", conditional_likelihood", "Remove conditional_likelihood"),
+         ("piecewise_kalman", "", ", dsge_var=3, first_obs=6", "Remove dsge_var")]
+
+
+@pytest.mark.parametrize("filt, pre, opt, match", DROPS)
+def test_a_likelihood_without_the_bound_stops_before_the_search(tmp_path, filt, pre, opt, match, monkeypatch):
+    from pydyn.occbin_estimation import OccbinEstimation
+    monkeypatch.setattr(OccbinEstimation, "mode", lambda *a, **k: pytest.fail("the mode search ran"))
+    if filt:                                              # bound() gives the chosen filters measurement errors
+        pre = f"options_.occbin.obc_filter='{filt}';" + ("options_.occbin.obc_method='news';" if filt == "inversion" else "")
+    with pytest.raises(ResultsError, match=f"cannot be combined with occbin_constraints.*{match}"):
+        bound(tmp_path, "", pre, opt, run="mode_compute=4, mh_replic=0")
+
+
+def _linear_twin(tmp_path, replicate):
+    """the run of the .mod file that bound() left, with and without the constraint"""
+    text = (tmp_path / "m.mod").read_text()
+    with_bound = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
+    plain = text[:text.index("occbin_constraints;")] + text[text.index("shocks; var e"):]
+    plain = plain.replace("[name='b',relax='bnd'] xb=x; [name='b',bind='bnd'] xb=1.2;", "xb=x;")
+    plain = "\n".join(ln for ln in plain.splitlines() if "occbin" not in ln)
+    (tmp_path / "lin").mkdir()
+    (tmp_path / "lin" / "m.mod").write_text(plain.replace("datafile=d", "datafile='../d'"))
+    return with_bound, pydyn.dynare(str(tmp_path / "lin" / "m.mod"), quiet=True, nosave=True)
+
+
+@pytest.mark.parametrize("pre, opt, bug", [
+    ("", ", conditional_likelihood", "occbin-conditional-likelihood-drops-bound"),
+    ("", ", dsge_var=3, first_obs=6", "occbin-dsge-var-drops-bound"),
+    (IVF, ", dsge_var=3, first_obs=6", "occbin-dsge-var-drops-bound"),
+])
+def test_replicated_likelihood_is_that_of_the_model_without_the_bound(tmp_path, pre, opt, bug):
+    # Octave 8.4 gives the same modes with and without the occbin_constraints block (and the same smoothed variables as here)
+    try:
+        bound(tmp_path, "", pre, opt + ", smoother", run="mode_compute=4, mh_replic=0")
+    except ResultsError:
+        pass
+    with pytest.warns(pydyn.DynareBugWarning, match=bug):
+        a, b = _linear_twin(tmp_path, True)
+    assert a.oo_["posterior_mode"]["parameters"]["rho"] == pytest.approx(b.oo_["posterior_mode"]["parameters"]["rho"], abs=1e-6)
+    assert np.size(a.oo_["SmoothedVariables"]["c"]) == (11 if "dsge" in opt else 12)    # 12 - 5 + the VAR's 4 initial rows
+
+
+def test_the_linear_likelihood_that_the_file_asks_for_runs(tmp_path):
+    bound(tmp_path, "", "options_.occbin.likelihood.status=false;", ", conditional_likelihood")
 
 
 # ------------------------------------------------------------------------------------------ slice sampler, estimated initial states

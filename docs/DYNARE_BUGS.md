@@ -2515,3 +2515,26 @@ to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode an
 `options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
 variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.
+
+<a id="dynare-bug-occbin-conditional-likelihood-drops-bound"></a>
+## `conditional_likelihood` with OccBin (`occbin-conditional-likelihood-drops-bound`)
+
+For a model with `occbin_constraints`, `estimation(..., conditional_likelihood)` makes `dynare_estimation_1.m` take
+`dsge_conditional_likelihood_1`, the likelihood of the model **without the constraint**, and nothing says so: the estimates are those
+of the file with the constraint deleted (Octave, a consumption function capped at a bound: mode (0.6000, 0.6135) with and without the
+block; (0.6508, 0.5846) with OccBin's piecewise Kalman filter). With OccBin's inversion filter it is the other way round: the inversion
+filter is taken and `conditional_likelihood` is ignored.
+
+The two settings cannot both be honoured, so pydyn stops and says what to remove, with every likelihood for the constraint, the
+inversion filter and pydyn's `obc_filter='enkf'` and `'particle'` included. `replicate_dynare_bugs=True` reproduces Dynare (the smoother
+stays OccBin's, as there); the two pydyn filters have no Dynare run to reproduce and stop in both modes. With
+`options_.occbin.likelihood.status = false` the file asks for the likelihood without the constraint itself, and it runs. Ruled by Jacob
+on 30 December 2026.
+
+<a id="dynare-bug-occbin-dsge-var-drops-bound"></a>
+## `dsge_var` with OccBin (`occbin-dsge-var-drops-bound`)
+
+`estimation(..., dsge_var=...)` of a model with `occbin_constraints` takes `dsge_var_likelihood`, whatever OccBin filter is set (the
+inversion filter too): the DSGE-VAR likelihood has no constraint, and nothing says so. pydyn stops and says what to remove;
+`replicate_dynare_bugs=True` reproduces Dynare. As above for `obc_filter='enkf'` and `'particle'` and for
+`options_.occbin.likelihood.status = false`. Ruled by Jacob on 30 December 2026.
