@@ -785,6 +785,9 @@ _LIST = [
        'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
     _b("q2a-type-4-complex",
        'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("plot-decomposition-forgets-dates",
+       "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
+       "the periods from 1, and type=aoa takes the sample to start in a first quarter"),
     _b("initval-decomposition-label",
        "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
     _b("initval-decomposition-file-names",

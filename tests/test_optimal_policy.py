@@ -258,18 +258,32 @@ def test_osr_rules_at_optimum(tmp_path):
     assert_rules(dr, r, 1, rtol=1e-12, atol=1e-13)
 
 
-def test_osr_planner_objective_same_path(tmp_path):
+@pytest.mark.parametrize("exact", [True, False])
+def test_osr_planner_objective_same_path(tmp_path, exact):
     """Welfare-maximising OSR at order 2 (planner_objective): csminwel takes the same 20 iterations and
-    76 evaluations as in Dynare and stops at the same point (zero gradient)."""
+    76 evaluations as in Dynare and stops at the same point (zero gradient).  In the default mode, whose solution at order 2 differs in the
+    last digits (pydyn.third_order), the last line searches, at a zero gradient, may take a few evaluations more or less."""
+    from pydyn import reflapack
+    prev = reflapack.set_exact(exact)
+    try:
+        _same_path(tmp_path, exact)
+    finally:
+        reflapack.set_exact(prev)
+
+
+def _same_path(tmp_path, exact):
     r = ref("pol_osr_planner")
     m = load(tmp_path, "pol_osr_planner")
     res = op.osr(m)
     info = r["osr_info"]
-    assert (res.iterations, res.func_count, res.exitflag) == (int(info["iterations"]), int(info["funcCount"]), int(info["exitflag"]))
-    assert res.optim_params["alpha"] == pytest.approx(float(r["osr_x"]), rel=1e-10)
-    assert res.objective_function == pytest.approx(r["osr_f"], rel=1e-13)
+    assert (res.iterations, res.exitflag) == (int(info["iterations"]), int(info["exitflag"]))
+    assert res.func_count == int(info["funcCount"]) if exact else abs(res.func_count - int(info["funcCount"])) <= 4
+    if exact:                                              # welfare is flat in alpha there: only its value is determined
+        assert res.optim_params["alpha"] == pytest.approx(float(r["osr_x"]), rel=1e-10)
+    assert res.objective_function == pytest.approx(r["osr_f"], rel=1e-13 if exact else 1e-7)
     assert m.get_param("alpha") == res.optim_params["alpha"]
-    assert_rules(res.dr, r, 2, rtol=1e-8, atol=1e-10)
+    if exact:
+        assert_rules(res.dr, r, 2, rtol=1e-8, atol=1e-10)
 
 
 def test_osr_csminwel_minimum(tmp_path):

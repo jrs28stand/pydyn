@@ -386,6 +386,30 @@ def option_date(run, key):
     raise _stop(f"options_.{key} must be one date")
 
 
+def first_period(run, type_, periods):
+    """``(date, known)``: the date of the first period of the decompositions, and whether it is one of the calendar.  It is
+    options_.initial_date; else the date of the data (bug plot-decomposition-forgets-dates: Dynare forgets it and counts from 1Y, or
+    1Q1 with a ``type``, as pydyn does for data without dates, for weekly and daily data, for a ``type`` with data that are not
+    quarterly, and where plot_init_date and plot_end_date are written in these numbers)."""
+    date = option_date(run, "initial_date")
+    if date is not None:
+        return date, True
+    number, sample = Date.parse("1Q1" if type_ else "1Y"), getattr(run, "_sd_sample_date", None)
+    if sample is None or sample.freq not in ((4,) if type_ else (1, 2, 4, 12)) or sample == number:
+        return number, False
+
+    def holds(first, d):
+        if d.freq == 1 and first.freq != 1:                                  # the years of type=aoa
+            return first.year <= d.year <= (first + (periods - 1)).year
+        return d.freq == first.freq and 0 <= d.time - first.time < periods
+    plot = [d for d in (option_date(run, "plot_shock_decomp." + k) for k in ("plot_init_date", "plot_end_date")) if d is not None]
+    if plot and all(holds(number, d) for d in plot) and not all(holds(sample, d) for d in plot):
+        return number, False
+    if dynare_bug("plot-decomposition-forgets-dates", getattr(run.model, "_replicate_dynare_bugs", False), run.model):
+        return number, False
+    return sample, True
+
+
 def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True):
     """What plot_shock_decomposition.m hands to graph_decomp for the variables ``i_var`` (1-based rows of the stored
     decompositions, named ``rows``, with steady states ``ss``): a dict with ``z`` (variables, components + 1, periods),
@@ -401,12 +425,12 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     def date_option(key):
         return option_date(run, key)
 
-    user_date = date_option("initial_date")
-    initial = user_date or Date.parse("1Q1" if type_ else "1Y")
     src = _Source(run, rows, init_cond, forecast_type)
     names = [rows[j - 1] for j in i_var]
     z = src.stored(realtime, vintage)[[j - 1 for j in i_var]]
     s = ss[[j - 1 for j in i_var]].copy()
+    first_date, known = first_period(run, type_, z.shape[2])
+    initial = first_date
     suffix = ""
     forecast = int(run.opt("shock_decomp.forecast", 0) or 0)
     if realtime:
@@ -427,11 +451,11 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     replicate = getattr(getattr(run, "model", None), "_replicate_dynare_bugs", False)
     annual = None
     if entries is not None and realtime:
-        if user_date is None:
+        if not known:
             raise _stop("q2a with a realtime decomposition needs options_.initial_date (Dynare stops with 'Invalid input' "
                         "when it is empty)")
         save = np.asarray(farr(run.options_["shock_decomp"]["save_realtime"]), int).ravel()
-        q4 = [int(t) for t in save if (user_date + (int(t) - 1)).subperiod == 4]
+        q4 = [int(t) for t in save if (first_date + (int(t) - 1)).subperiod == 4]
         if not q4:
             raise _stop("the realtime decompositions are not stored in Q4! Please check your dates and settings.")
         out, labels, sss = [], [], []

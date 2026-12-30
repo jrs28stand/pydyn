@@ -269,14 +269,17 @@ class FiguresMixin:
     # ------------------------------------------------------------------ shock decompositions
     def _decomp_initial_date(self, res):
         """options_.initial_date as the smoother of ``evaluate_smoother`` returns it: the first date of the sample (dates
-        '1Y' when the data carry none)."""
-        from .dates import Date, data_start_date
+        '1Y' when the data carry none).  ``_sd_sample_date`` keeps it for the plot commands that follow, None without dates."""
+        from .dates import Date, data_start_date, _initial_period_of_dataset, _dseries_default_start
         d0 = None
         opts = getattr(res, "options", None) or {}
-        if isinstance(opts.get("datafile"), str):
-            d0 = data_start_date(opts["datafile"], self.model.json_dir.parents[2])
-        d0 = Date(1, 1) if d0 is None else d0
-        return d0 + (int(getattr(res, "first_obs", 1)) - 1)
+        src, first = opts.get("datafile"), int(getattr(res, "first_obs", 1)) - 1
+        if isinstance(src, str):
+            base = self.model.json_dir.parents[2]
+            d0 = data_start_date(src, base, (opts.get("xls_sheet"), opts.get("xls_range")))
+            d0 = _initial_period_of_dataset(self.model, d0, _dseries_default_start(src, base))
+        self._sd_sample_date = None if d0 is None else d0 + first
+        return (Date(1, 1) if d0 is None else d0) + first
 
     # ------------------------------------------------------------------ online (Liu and West)
     def fig_online(self, res):
@@ -467,12 +470,12 @@ class FiguresMixin:
         gend = z.shape[2]
         from .dates import Date
         d0 = data["first"] if data is not None else first_date
-        if d0 is None:                                             # plot_shock_decomposition.m: options_.initial_date, else 1Y, 2Y, ...
-            from .q2a import option_date
-            d0 = option_date(self, "initial_date")
-            if d0 is None:                                         # (the dates of the data are pydyn's: not registered, for ruling)
-                sample = None if getattr(self.model, "_replicate_dynare_bugs", False) else getattr(self, "_sd_initial_date", None)
-                d0 = sample or Date(1, 1)
+        if d0 is not None and data is None and d0.freq not in (1, 2, 4, 12) \
+                and not dynare_bug("plot-decomposition-forgets-dates", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            d0 = Date(1, 1)                                        # a weekly or daily sample has no axis of dates: Dynare stops
+        if d0 is None:
+            from .q2a import first_period
+            d0 = first_period(self, "", z.shape[2])[0]
         if d0.freq not in (1, 2, 4, 12):
             raise R.ResultsError("plot_shock_decomposition: the date axis of a weekly or daily sample is not supported")
         freq = d0.freq

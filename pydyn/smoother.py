@@ -2803,10 +2803,12 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     cond["pool"] = zcond
     if forecast:
         fc["pool"] = zfrcst
-    return RealtimeDecomposition(
+    out = RealtimeDecomposition(
         endo_names=list(full.endo_names), columns=list(full.exo_names) + ["initial_conditions", "smoothed"],
         nobs=nobs, forecast=forecast, presample=pres, realtime=rt, conditional=cond, realtime_forecast=fc,
         realtime_conditional=rtc, steady_state=full.SteadyState.copy(), parameter_set=full.parameter_set)
+    out.options, out.first_obs = full.options, full.first_obs                 # for the dates of its figures
+    return out
 
 
 def _forecast_rules(model, forecast, forecast_params, options, full, qz_unset):

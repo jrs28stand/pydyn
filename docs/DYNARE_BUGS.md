@@ -2229,6 +2229,16 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
 
+<a id="dynare-bug-plot-decomposition-forgets-dates"></a>
+## The decomposition figures forget the dates of the data (`plot-decomposition-forgets-dates`)
+
+`shock_decomposition.m` (line 117) puts the date of the first observation into its own copy of `options_`, which it does not return. Its own figures show the calendar; those of
+`plot_shock_decomposition` and `initial_condition_decomposition` afterwards count from year 1 (from 1Q1 with a `type`), unless `options_.initial_date` was set. With `type=aoa`
+this changes the numbers: with data from 1990Q3 a "year" is the third quarter to the second of the next. pydyn takes the date of the data (with `first_obs` and `set_time`).
+`options_.initial_date` counts first when it is set. pydyn numbers the periods as Dynare does for data without dates, for weekly and daily data (Dynare has no axis for them, and
+`shock_decomposition` stops), for a `type` with data that are not quarterly, and where `plot_init_date` and `plot_end_date` are written in these numbers.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-initval-decomposition-label"></a>
 ## The last band of the initial-condition decomposition (`initval-decomposition-label`)
 

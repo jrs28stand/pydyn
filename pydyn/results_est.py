@@ -2532,6 +2532,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
+        self._decomp_initial_date(rt)                                  # the dates of the figures that follow
+
         def put(field, d, info):
             if not d:
                 return

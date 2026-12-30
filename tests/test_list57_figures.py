@@ -90,3 +90,65 @@ def test_quarterly_growth_without_a_date(tmp_path):
     run(tmp_path, "plot_shock_decomposition(write_xls, type=qoq) y;\n", realtime=False)
     rows = list(openpyxl.load_workbook(next((tmp_path / "m" / "Output").glob("*.xlsx")))["y"].iter_rows(values_only=True))
     assert [r[0] for r in rows if isinstance(r[0], (int, float))][:2] == [1.0, 1.25]
+
+
+def _dated(tmp_path, dates, body, rep=False, realtime=False, option=""):
+    """The axis and the ids of a run whose data carry ``dates`` (a function of the row)."""
+    import re
+    from scipy.io import loadmat
+    openpyxl = pytest.importorskip("openpyxl")
+    q = {k: np.ravel(v) for k, v in loadmat(DATA / "q.mat").items() if k[0] != "_"}
+    lines = ["," + ",".join(q)] + [",".join([dates(i)] + [repr(float(v[i])) for v in q.values()]) for i in range(len(q["y"]))]
+    (tmp_path / "qd.csv").write_text("\n".join(lines) + "\n")
+    base = (DATA / ("r1.mod" if realtime else "r0.mod")).read_text()
+    text = re.sub(r"datafile=q\b", "datafile='qd.csv'" + option, base[:base.index("options_.initial_date")])
+    (tmp_path / "m.mod").write_text(text.replace("\nshock_decomposition(", "\nshock_decomposition(nograph, ") + body)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, replicate_dynare_bugs=rep, nograph=True)
+    rows = list(openpyxl.load_workbook(next((tmp_path / "m" / "Output").glob("*.xlsx")))["y"].iter_rows(values_only=True))
+    ids = [str(x.message).rsplit("#dynare-bug-", 1)[1].rstrip(".") for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    axis = [r for r in rows if isinstance(r[0], (int, float))]
+    return [r[0] for r in axis], ids.count("plot-decomposition-forgets-dates"), np.array([r[1:] for r in axis], float)
+
+
+def _q3(i):
+    return f"{1990 + (i + 2) // 4}Q{(i + 2) % 4 + 1}"                       # from 1990Q3
+
+
+@pytest.mark.parametrize("body, option, new, old", [
+    ("write_xls", "", 1990.5, 1), ("write_xls", ", first_obs=5", 1991.5, 1), ("write_xls, type=qoq", "", 1990.5, 1),
+    ("write_xls, type=yoy", "", 1991.25, 1.75), ("write_xls, plot_init_date=1995Q1", "", 1995, None)])
+def test_dates_of_the_data(tmp_path, body, option, new, old):
+    axis, n, _ = _dated(tmp_path, _q3, f"plot_shock_decomposition({body}) y;\n", option=option)
+    assert axis[0] == new and axis[1] - axis[0] == 0.25 and n == 1
+    if old is None:
+        with pytest.raises(pydyn.results.ResultsError, match="frequency"):
+            _dated(tmp_path, _q3, f"plot_shock_decomposition({body}) y;\n", rep=True, option=option)
+    else:
+        axis, n, _ = _dated(tmp_path, _q3, f"plot_shock_decomposition({body}) y;\n", rep=True, option=option)
+        assert axis[0] == old and n == 1
+
+
+def test_annual_averages_of_a_sample_from_a_third_quarter(tmp_path):
+    """The years are those of the calendar: the figures with options_.initial_date set to the date of the data."""
+    body = "plot_shock_decomposition(write_xls, type=aoa) y;\n"
+    axis, n, z = _dated(tmp_path, _q3, body)
+    told = _dated(tmp_path, _q3, "options_.initial_date=dates('1990Q3');\n" + body)
+    dynare = _dated(tmp_path, _q3, body, rep=True)
+    assert n == 1 and axis == told[0] and np.array_equal(z, told[2], equal_nan=True) and told[1] == 0
+    assert axis[0] > 1990 and dynare[0][0] < 10 and not np.array_equal(z[1], dynare[2][1])
+
+
+@pytest.mark.parametrize("dates, body, first", [
+    (lambda i: f"{1990 + i // 52}W{i % 52 + 1}", "write_xls", 1), (_q3, "write_xls, plot_init_date=5Y", 5), (_q3, "write_xls, type=qoq, plot_init_date=5Q1", 5),
+    (lambda i: f"{1990 + i // 12}M{i % 12 + 1}", "write_xls, type=qoq", 1)])
+def test_dynares_numbering_stays(tmp_path, dates, body, first):
+    """Weekly data, plot dates written in the numbering, and a type with data that are not quarterly."""
+    axis, n, _ = _dated(tmp_path, dates, f"plot_shock_decomposition({body}) y;\n")
+    assert axis[0] == first and n == 0
+
+
+def test_realtime_vintage_carries_its_date(tmp_path):
+    axis, n, _ = _dated(tmp_path, _q3, "plot_shock_decomposition(write_xls, realtime=1) y;\n", realtime=True)
+    assert axis[0] == 1990.5 and n == 1

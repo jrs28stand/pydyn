@@ -52,6 +52,10 @@ PLUMBING = {
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
     # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
+    ("identification.py", 'bool(getattr(model, "_replicate_dynare_bugs", False)), system=not opts["no_identification_spectrum"])'),
+    ("identification.py", 'system=False if flag == 1 else "only", replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))'),
+    # the way without the state space, for the corrected moments only: it names the mistakes itself
+    ("pruned_octave.py", 'if order > 1 and (len(indx) >= _SMALL.get(order, 0) if derivs is not None else not system) and not only and not replicate_dynare_bugs and _rl.regroup():'),
     # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
     ("nonlinear_options.py", "if replicate and stop:"),
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
