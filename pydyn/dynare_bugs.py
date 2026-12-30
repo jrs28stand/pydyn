@@ -797,6 +797,9 @@ _LIST = [
        'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
     _b("q2a-type-4-complex",
        'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("detail-plot-short-range-stops",
+       "plot_shock_decomposition(detail_plot) stops with 'index out of bound' when the plotted periods hold fewer than two first quarters (or "
+       "Januaries): pydyn draws, with one mark on the axis", noted=True),
     _b("plot-decomposition-forgets-dates",
        "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
        "the periods from 1, and type=aoa takes the sample to start in a first quarter"),
