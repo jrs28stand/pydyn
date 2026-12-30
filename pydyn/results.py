@@ -1161,10 +1161,11 @@ class _Core(CommandsMixin):
         if m.varobs:
             h = m.me_H(m.varobs)
             # Dynare: the scalar 0 without measurement errors (set_prior.m makes it a matrix when their variances are estimated)
-            self.set_M("H", mat(h) if np.any(h != 0) or getattr(self, "_H_matrix", False) else _F(0.0))
+            declared = getattr(m, "_me_declared", False)     # the driver: M_.H = zeros(n, n), then filled
+            self.set_M("H", mat(h) if np.any(h != 0) or declared or getattr(self, "_H_matrix", False) else _F(0.0))
             # M_.Correlation_matrix_ME: the identity (the scalar 1 without calibrated measurement errors), with the
             # correlations of 'corr' statements
-            has_me = bool(np.any(h != 0))
+            has_me = bool(np.any(h != 0)) or declared
             self.set_M("Correlation_matrix_ME", mat(m.me_corr_matrix(m.varobs)) if has_me else _F(1.0))
 
     def _steadystate_flag(self):

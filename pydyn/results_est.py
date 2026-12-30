@@ -162,7 +162,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for v in m.exo_names:
             s[v] = R.col(res.SmoothedShocks[v])
         self.set_oo("SmoothedShocks", s)
-        if getattr(self, "_H_matrix", False) and not res.SmoothedMeasurementErrors:         # M_.H is not the scalar 0
+        # store_smoother_results.m: unless M_.H is the scalar 0 (zeros(1, 1) equals 0; a larger zero matrix does not)
+        zero_h = len(res.varobs) > 1 and getattr(m, "_me_declared", False)
+        if (getattr(self, "_H_matrix", False) or zero_h) and not res.SmoothedMeasurementErrors:
             s = R.rstruct("oo_.SmoothedMeasurementErrors")
             for v in res.varobs:
                 s[v] = R.col(np.zeros(res.nobs))

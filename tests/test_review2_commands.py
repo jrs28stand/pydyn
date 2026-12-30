@@ -405,3 +405,23 @@ stoch_simul(order=1, irf=0, TeX, conditional_variance_decomposition=[1 4], nogra
         text = (tmp_path / "m" / "latex" / f"m_th_var_decomp_cond_h{h}.tex").read_text()
         assert f"Period {h}" in text and "created by display_conditional_variance_decomposition" in text
     assert "13.79" in (tmp_path / "m" / "latex" / "m_th_var_decomp_cond_h1.tex").read_text()
+
+
+@pytest.mark.parametrize("observed, written", [("x yo", True), ("yo", False)])
+def test_zero_smoothed_measurement_errors(tmp_path, observed, written):
+    """With a measurement error of variance 0 the driver starts M_.H as zeros(n, n), which equals the scalar 0 only
+    for one observed variable; store_smoother_results.m writes the (zero) errors otherwise (Octave)."""
+    _write_data(tmp_path / "data.csv", 30)
+    (tmp_path / "data.csv").write_text((tmp_path / "data.csv").read_text().replace("dates,yo,pio", "dates,yo,x"))
+    r = _run(tmp_path, f"""var x yo; varexo ex ez;
+model(linear); x=0.5*x(-1)+ez; yo=0.7*yo(-1)+ex; end;
+shocks; var ex; stderr 0.5; var ez; stderr 1; var yo; stderr 0; end;
+varobs {observed};
+calib_smoother(datafile=data);
+h = M_.H;
+m = isfield(oo_, 'SmoothedMeasurementErrors');
+""")
+    assert bool(r.vars["m"]) == written
+    if written:
+        assert np.array_equal(r.vars["h"], np.zeros((2, 2)))
+        assert not np.any(r.oo_.SmoothedMeasurementErrors.yo)
