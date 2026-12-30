@@ -212,7 +212,7 @@ for every parameter vector. Periods count from `first_obs`, as in the linear cas
 ### `filter_initial_state`
 
 The block gives the mean of the states before the sample, `E_0(x_0)` in the manual's words. It is not a known state: as with the Kalman filter
-(`lik_init = 1` or `2`), the covariance matrix around the mean stays what it is without the block, here that of `nonlinear_filter_initialization`.
+(`lik_init = 1` or `2`), the covariance matrix around the mean stays what it is without the block, here that of `nonlinear_filter_initialization` (with `enkf` the unconditional one).
 
 - States that the block does not name keep the mean they have without it. The value of the block is the mean of the whole state, so no constant of second order
   is added to it. With pruning it belongs to the first-order part; the second-order part of a named state starts around 0.

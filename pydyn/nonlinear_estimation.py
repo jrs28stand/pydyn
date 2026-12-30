@@ -380,7 +380,11 @@ class NonlinearEstimation(Estimation):
         self.options["order"] = order
         self.order = order
         note_unused_lik_init(self.options, f"estimation at order {order}",
+                             "the ensemble filter starts from the unconditional distribution" if use_enkf else
                              "the option nonlinear_filter_initialization sets the initial covariance matrix of the nonlinear filters")
+        if use_enkf and po.initialization != 1:
+            warn_outer(f"nonlinear_filter_initialization = {po.initialization} has no effect with filter_algorithm='enkf': the ensemble starts from the "
+                       "unconditional distribution.", UserWarning)
         self.particle = po
         self.rng, self.particle_seed = rng, particle_seed
         #: observation_trends, heteroskedastic_filter and endogenous_prior as this estimation honours them

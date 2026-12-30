@@ -237,6 +237,8 @@ def test_lik_init_does_nothing_at_order_2(model, kw, given):
     assert any(given + " has no effect on the likelihood with estimation at order 2" in s for s in said)
     _, said = others(lambda: est(model(), data(), "sis"))
     assert not any("has no effect" in s for s in said)
+    _, said = others(lambda: est(model(), data(), "enkf", nonlinear_filter_initialization=3))
+    assert any("nonlinear_filter_initialization = 3 has no effect with filter_algorithm='enkf'" in s for s in said)
 
 
 def test_dsge_var_refuses_the_block(tmp_path):
