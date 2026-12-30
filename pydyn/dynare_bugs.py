@@ -594,6 +594,18 @@ _LIST = [
        'identification(prior_mc) stops in vnorm where only one derivative is non-zero and there is one parameter'),
     _b("ident-prior-mc-one-row-norm",
        'identification(prior_mc): with one non-zero row of derivatives, the sensitivity of each parameter is the norm over all parameters'),
+    _b("ident-lik-init5-initial-covariance-derivative",
+       "identification with lik_init=5: the asymptotic Hessian takes the derivative of the initial covariance as zero, although its "
+       "stationary block is the Lyapunov solution, which depends on the parameters"),
+    _b("ident-leftover-filter-options",
+       "identification stops (or warns and stops) when an estimation before it left diffuse_filter, fast_kalman_filter or "
+       "heteroskedastic_filter in options_; noted only, pydyn ignores them and goes on", noted=True),
+    _b("ident-prior-mc-unnormalised",
+       "identification(prior_mc>1, normalize_jacobians=0) stops with 'ind_dSPECTRUM' or 'ind_dMINIMAL' undefined; noted only, "
+       "pydyn goes on", noted=True),
+    _b("ident-prior-range-unbounded-prior",
+       "identification(prior_range=1) with a prior without finite third and fourth parameters never finishes; noted only, pydyn "
+       "stops and names the parameters", noted=True),
     _b("bvar-irf-impact-not-transposed",
        "bvar_irf with 'Cholesky' carries the impact matrix forward without transposing it: all responses after the first period are wrong"),
     _b("bvar-irf-fields-swapped",

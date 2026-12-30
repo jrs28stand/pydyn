@@ -371,6 +371,16 @@ def kalman_steady_state(T, QQ, z, H=None):
         raise KalmanSteadyStateError(str(exc)) from None
 
 
+def unit_root_stable_states(T):
+    """``(stable, nunit)`` of ``lik_init=5``: the positions of the states no unit-root eigenvector loads on, and the number of
+    eigenvalues on the unit circle."""
+    w, V = np.linalg.eig(T)
+    unit = np.abs(np.abs(w) - 1) < 1e-7
+    nunit = len(w) - int(np.count_nonzero(np.abs(np.abs(w) - 1) > 1e-7))
+    stable = np.flatnonzero(np.abs(V[:, unit]).sum(axis=1) < 1e-5) if unit.any() else np.arange(len(w))
+    return stable, nunit
+
+
 def unit_root_initial_covariance(T, R, Q, harvey_scale_factor, solve, smoother=False):
     """The initial state covariance of ``lik_init=5`` (dsge_likelihood.m): the "old diffuse" initialisation applied to the
     non-stationary part only.  ``stable`` are the states that no eigenvector of a unit root (``abs(abs(eig)-1) < 1e-7``) loads on
@@ -379,12 +389,8 @@ def unit_root_initial_covariance(T, R, Q, harvey_scale_factor, solve, smoother=F
     the matrix growing with zeros where the assignment reaches beyond it, as Matlab's indexed assignment does.  ``solve`` is the
     Lyapunov solver.  ``smoother=True`` is DsgeSmoother.m's version (``Harvey_scale_factor*eye(np)``, always n x n).  Returns Pstar (it is not n x n when Matlab's would not be: the caller checks)."""
     T = np.asarray(T, float)
-    w, V = np.linalg.eig(T)
-    unit = np.abs(np.abs(w) - 1) < 1e-7
-    nstable = int(np.count_nonzero(np.abs(np.abs(w) - 1) > 1e-7))
-    nunit = len(w) - nstable
-    stable = np.flatnonzero(np.abs(V[:, unit]).sum(axis=1) < 1e-5) if unit.any() else np.arange(len(w))
-    Pstar = float(harvey_scale_factor) * np.eye(len(w) if smoother else nunit)     # DsgeSmoother.m: eye(np)
+    stable, nunit = unit_root_stable_states(T)
+    Pstar = float(harvey_scale_factor) * np.eye(len(T) if smoother else nunit)     # DsgeSmoother.m: eye(np)
     Pt = np.asarray(solve(T[np.ix_(stable, stable)], np.asarray(R, float)[stable, :], Q), float)
     size = max(nunit, int(stable.max()) + 1 if stable.size else 0)
     if size > Pstar.shape[0]:

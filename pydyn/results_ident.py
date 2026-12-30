@@ -254,6 +254,9 @@ class IdentificationMixin:
             return
         label, variables = out["label"], out["point"]
         for msg in out["messages"]:
+            if "is ignored by identification" in msg or msg.startswith("WARNING IDENTIFICATION: Previously"):
+                if f"identification: {msg}" in self.warnings:
+                    continue
             self.warnings.append(f"identification: {msg}")
         name = self.name
         if out["clear_sto"]:

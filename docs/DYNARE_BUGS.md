@@ -719,7 +719,7 @@ point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h
 `dsge_likelihood.m` case 5 builds `Pstar = Harvey_scale_factor*eye(nunit)`, `nunit` being the number of unit roots, and then assigns
 `Pstar(stable,stable)` by a growing indexed assignment, so the size of `Pstar` and the Harvey diagonal depend on the unit-root count (and where the result
 is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
-smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
+smoother's `eye(np)` in the likelihood too, and in the asymptotic Hessian of `identification`; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
 
 <a id="dynare-bug-diffuse-corr-me-double-h"></a>
 ## Diffuse filter with correlated measurement errors (`diffuse-corr-me-double-h`)
@@ -1475,6 +1475,34 @@ Where one row of derivatives is non-zero and there is one parameter to different
 
 With one row and several parameters, `vnorm` runs along the row: `si_dDYNAMICnorm`, `si_dREDUCEDFORMnorm` (and `si_dMOMENTSnorm`) give each parameter the norm over
 all of them. pydyn takes the norm of each column, as `analysis.m` does at a single point; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-lik-init5-initial-covariance-derivative"></a>
+## Initial covariance under `lik_init=5` in identification (`ident-lik-init5-initial-covariance-derivative`)
+
+`compute_analytic_derivation_info` (`dsge_likelihood.m`) differentiates the initial covariance for `lik_init=1` only. With `lik_init=5` its stationary block is
+the Lyapunov solution of the stationary states, which moves with the parameters, so the asymptotic Hessian of the identification strength is wrong: a model
+without unit root, where the covariance is that of `lik_init=1`, gives other strengths (up to 0.3% in the case tested). pydyn differentiates the stationary
+block; the block of the unit roots (`Harvey_scale_factor`) is constant. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-leftover-filter-options"></a>
+## Options left over from an estimation (`ident-leftover-filter-options`) - noted
+
+`identification` reads `options_` as the estimation before it left it: with `diffuse_filter` it prints a warning and stops ("analytic derivation is incompatible
+with diffuse filter"), with `fast_kalman_filter` or `heteroskedastic_filter` it stops too. pydyn ignores such a setting, whether an estimation or an `options_`
+line made it, says so once, and goes on (both modes). Written in the `identification` statement, the option does what it does in Dynare.
+
+<a id="dynare-bug-ident-prior-mc-unnormalised"></a>
+## `prior_mc` with `normalize_jacobians=0` (`ident-prior-mc-unnormalised`) - noted
+
+`analysis.m` sets the non-zero rows of the spectrum and minimal-system Jacobians of a Monte Carlo draw only where it normalises them, and stops without.
+pydyn takes the rows of the draw, as at a single point (both modes).
+
+<a id="dynare-bug-ident-prior-range-unbounded-prior"></a>
+## `prior_range=1` with an unbounded prior (`ident-prior-range-unbounded-prior`) - noted
+
+`dprior` draws uniformly on (p3, p4) and draws again until inside the truncated prior: for gamma, inverse gamma, Weibull and normal priors p3 or p4 is infinite
+unless given, and the loop does not end. pydyn stops before drawing and names the parameters. Dropping `prior_range` cures it, and so do finite p3 and p4 in `estimated_params` (both Dynare and
+pydyn then run): for gamma and inverse gamma p3 is the lower shift and p4 does not enter the density; for a normal prior they truncate it.
 
 <a id="dynare-bug-bvar-irf-impact-not-transposed"></a>
 ## BVAR impulse responses with Cholesky identification (`bvar-irf-impact-not-transposed`)
