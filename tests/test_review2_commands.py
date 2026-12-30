@@ -151,3 +151,20 @@ q = numel(s.q.ydiff.data);
     assert float(np.squeeze(r.vars["v"])) == 2
     np.testing.assert_allclose(float(np.squeeze(r.vars["m"])), np.log(u).mean())
     assert float(np.squeeze(r.vars["q"])) == 8
+
+
+@pytest.mark.parametrize("code, changes", [     # what Octave 8.4 with Dynare 7.2 does to ``a`` after ``b = a``
+    ("b(d+1:d+2) = dseries([100;200], d+1, 'u');", True), ("b(d+1) = 77;", True), ("b.init = d+4;", True),
+    ("b.dates = d+8:d+15;", True), ("b.log_();", True), ("s.q = a; s.q(d) = 3;", True), ("c = {a}; c{1}.log_();", True),
+    ("b = [a]; b.log_();", True), ("b = a(0); b(d) = 5;", True), ("for i=1:3, b(d+i) = i; end", True),
+    ("b{'u'}(d+1) = 55;", False), ("b.u(d+1) = 56;", False), ("b{'v'} = dseries([9;9], d, 'v');", False),
+    ("b = b.log();", False), ("b = copy(a); b.log_();", False), ("b = a{'u'}; b.log_();", False),
+    ("b = [a, dseries()]; b.log_();", False), ("b = a.lag(0); b(d) = 5;", False),
+])
+def test_series_is_a_handle(code, changes):
+    """TB-3: ``b = a`` is the same series in Dynare; which operations on ``b`` show in ``a``."""
+    from pydyn.matlab import run
+    base = _SERIES + "d = dates('2000Q1'); b = a;\n"
+    before, after = run(base)["a"], run(base + code)["a"]
+    same = str(before.init) == str(after.init) and before.names == after.names and np.array_equal(before.data, after.data)
+    assert same != changes

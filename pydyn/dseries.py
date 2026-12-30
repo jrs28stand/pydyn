@@ -375,8 +375,9 @@ class DSeries:
     def ml_assign(self, interp, sc, chain, value):
         """The assignments of Dynare's ``dseries/subsasgn.m``: ``ds{'a', 'b'} = series``, ``ds.a = series``,
         ``ds.init = date``, ``ds.dates = dates``, ``ds{'a'}(dates) = series_or_numbers``, ``ds.a(dates) = ...`` and
-        ``ds(dates) = ...``.  A new object results (values are copied on assignment).  Variables are merged as Dynare's
-        ``merge(A, B, true)`` does: the union of the samples, the names sorted (``unique``), the right-hand side
+        ``ds(dates) = ...``.  A dseries is a handle class: ``ds(dates) = ...``, ``ds.init`` and ``ds.dates`` change the
+        object itself (every name that holds it sees the change); an assignment to variables gives a new object and
+        leaves the others.  Variables are merged as Dynare's ``merge(A, B, true)`` does: the union of the samples, the names sorted (``unique``), the right-hand side
         winning for a variable present in both.  The periods of an assignment over a subsample must lie in the sample of
         ``ds`` (the series would be extended otherwise: refused)."""
         from .matlab import Index, Field
@@ -404,16 +405,20 @@ class DSeries:
                 _fail("dseries::subsasgn: Can only assign dseries object.")
             if value.vobs != len(names):
                 _fail("dseries::subsasgn: Wrong syntax!")
+            if (self.vobs == 0 or self.nobs == 0) and names == value.names:
+                return value                    # subsasgn.m: an empty series becomes the right-hand side itself
             return _merge(self, DSeries(value.data, names, value.init, value.tex, value.tags))
         if len(steps) == 1 and kind0 == "field":
             nm = steps[0][1]
             if nm == "init" and getattr(value, "obj_kind", None) == "dates" and value.ndat == 1:
-                return self._with(self.data.copy(), as_date(value))
+                self.init = as_date(value)
+                return self
             if nm == "dates" and getattr(value, "obj_kind", None) == "dates":
                 t = value.time
                 if t.size != self.nobs or not np.array_equal(t, t[0] + np.arange(t.size)):
                     _unsupported("ds.dates = a dates object that is not consecutive or does not match the number of periods")
-                return self._with(self.data.copy(), Date(value.freq, int(t[0])))
+                self.init = Date(value.freq, int(t[0]))
+                return self
             if nm in ("data", "name", "tex", "ops"):
                 _fail(f"dseries::subsasgn: You cannot overwrite {nm} member!")
             if nm in ("init", "dates", "last", "nobs", "vobs", "freq", "tags") or nm in _METHODS:
@@ -474,7 +479,8 @@ class DSeries:
             part = out._cols(out.data[:, cols], cols, out.init)
             part.tags = {}                            # subsasgn.m assigns into an extract of the variables
             return _merge(self, part)
-        return out
+        self.data = out.data                          # ds(dates) = ...: in place
+        return self
 
     # --- misc
     def as_mat_struct(self):
@@ -591,6 +597,7 @@ def _hcat_tags(b, c):
 
 def hcat(items):
     """``[a, b, ...]`` for series: the names must differ; the samples are aligned (NaN where a series is missing)."""
+    several = len(items) > 1
     items = [x for x in items if not (isinstance(x, np.ndarray) and x.size == 0)]
     out = None
     for s in items:
@@ -606,6 +613,8 @@ def hcat(items):
             _fail(f"dseries::horzcat: I cannot concatenate dseries objects with common variable names ({', '.join(sorted(common))})!")
         first, A, B = _align(out, s)
         out = DSeries(np.hstack([A, B]), out.names + s.names, first, out.tex + s.tex, _hcat_tags(out, s))
+    if several and any(out is s for s in items):      # horzcat.m copies; [ds] alone is ds itself
+        out = out.copy()
     return out
 
 
