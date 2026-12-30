@@ -222,6 +222,7 @@ class Forecast:
     method: str = "analytical"                  # "analytical" (order 1) or "simulation"
     replic: int = 0
     task: str = "simul"
+    path: np.ndarray = field(default=None, repr=False)      # (periods, n_endo): the mean of every variable, without trends
 
     def as_oo(self) -> dict:
         """``oo_.forecast`` as nested plain dicts."""
@@ -291,7 +292,7 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
                    ex_det=None, exo_det_dr=None):
     """Mean path, confidence bands and bands with measurement error.
 
-    ``y0``: (n_endo,) initial state in the units of ``dr['ys']``. Returns ``(yf, ci, ci_me, method)`` with ``yf`` of
+    ``y0``: (n_endo,) initial state in the units of ``dr['ys']``. Returns ``(yf, ci, ci_me, method, path)`` with ``yf`` of
     shape (n_var, 1 + horizon') (first column the initial state), ``ci`` (n_var, 1 + horizon', 2) and ``ci_me`` the
     same or ``None`` when there is no measurement error to add; ``horizon'`` is ``horizon`` or, with varexo_det
     paths longer than the horizon, the length of those paths. The columns are Dynare's ``yf(:, maximum_lag + 1 : end)``
@@ -337,7 +338,7 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
                     var_me[pos] = var[pos] + Hme[k, k]
             width_me = -fact * np.sqrt(var_me)
             ci_me = np.stack([yf - width_me, yf + width_me], axis=-1)
-        return yf, ci, ci_me, "analytical"
+        return yf, ci, ci_me, "analytical", yf_full
 
     # simulation: shocks of zero variance are not drawn
     nzero = np.nonzero(np.diag(Sigma_e) != 0)[0]
@@ -367,7 +368,7 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
                 e[:, iz] = _randn(rng, (iz.size, 1 + horizon_sim)).T @ chol_H
                 sims[it][obs_id, :] += e.T
         ci_me = octave_quantile(np.moveaxis(sims[:, ivar, :], 0, -1), probs)
-    return yf, q, ci_me, "simulation"
+    return yf, q, ci_me, "simulation", yf_full
 
 
 def _initial_state_simul(model, dr, ys_used, raw=False):
@@ -459,10 +460,11 @@ def forecast(model, var_list=None, *, periods=None, conf_sig=None, order=None, p
         order_used = iorder
     else:
         order_used = order
-    yf, ci, ci_me, method = _forecast_core(model, dr, G, Hr, y0, horizon, ivar, Sigma, Hme, varobs, conf_sig,
+    yf, ci, ci_me, method, path = _forecast_core(model, dr, G, Hr, y0, horizon, ivar, Sigma, Hme, varobs, conf_sig,
                                            order_used, pruning, replic, rng, ex_det, exo_dr)
     out = _pack(model, var_list, ivar, yf, ci, ci_me, horizon, conf_sig, order_used, varobs, Hme, y0, method, replic,
                 "simul")
+    out.path = np.array(path[1:1 + horizon], float)
     if model.n_exo_det:
         ml = _maxlag(model)
         for i, nm in enumerate(model.exo_det_names):
@@ -584,7 +586,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
         if res.loglinear and np.any(ys_c != np.asarray(res.SteadyState, float)):
             if not dynare_bug("loglinear-varexo-det-levels", replicate, model):
                 exo_dr = dict(exo_dr, ys=ys_c)
-    yf, ci, ci_me, method = _forecast_core(model, dr, G, Hr, y0, horizon, ivar, Sigma, Hme, varobs, conf_sig, 1, False,
+    yf, ci, ci_me, method, path = _forecast_core(model, dr, G, Hr, y0, horizon, ivar, Sigma, Hme, varobs, conf_sig, 1, False,
                                            0, None, ex_det, exo_dr)
     # trend and prefilter: added to the mean forecast of the observed variables (forecasts.run)
     cols = yf.shape[1]                                      # initial state + forecast periods
@@ -619,6 +621,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
         if ci_me is not None:
             ci_me = ci_me + adj[..., None]
     out = _pack(model, var_list, ivar, yf, ci, ci_me, horizon, conf_sig, 1, varobs, Hme, y0, method, 0, "smoother")
+    out.path = np.array(path[1:1 + horizon], float)
     if model.n_exo_det:
         for i, nm in enumerate(model.exo_det_names):
             out.Exogenous[nm] = np.array(ex_det[ml:ml + horizon, i], float)

@@ -788,6 +788,23 @@ _LIST = [
     _b("plot-decomposition-forgets-dates",
        "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
        "the periods from 1, and type=aoa takes the sample to start in a first quarter"),
+    _b("forecast-decomposition-list",
+       "shock_decomposition(forecast_type=...) takes the forecast of the variables in its list only: the others, and the auxiliary variables, "
+       "get a forecast of zero, and their initial values the opposite of the shocks"),
+    _b("forecast-decomposition-loglinear",
+       "with loglinear, shock_decomposition(forecast_type=...) subtracts the steady state in levels from a forecast in logs: the difference goes "
+       "to the initial values"),
+    _b("conditional-decomposition-all-shocks",
+       "shock_decomposition(forecast_type=conditional) stops unless controlled_varexo names every shock of the model"),
+    _b("forecast-decomposition-line",
+       "the red line of shock_decomposition(forecast_type=...) stands one period late for an unconditional forecast, and outside the figure when "
+       "the axis shows dates"),
+    _b("smoother2histval-observation-trends",
+       "smoother2histval takes the observation trends into the starting values of the model's variables: a forecast from them does not continue "
+       "the sample"),
+    _b("csv-empty-cells-octave",
+       "under Octave, Dynare reads empty cells of a .csv data file as zeros, without a message; noted only, pydyn reads them as missing",
+       noted=True),
     _b("initval-decomposition-label",
        "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
     _b("initval-decomposition-file-names",

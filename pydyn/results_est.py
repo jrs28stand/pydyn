@@ -1182,6 +1182,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
         self._store_forecast(fc)
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": (res, horizon)}
 
     def _forecast_struct(self, fc):
         R = _R()
@@ -1495,6 +1496,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: posterior forecasts: {exc}") from None
         idx = {v: m._ie[v] for v in var_list}
         self._store_pm3("MeanForecast", pf.mean_draws, vl, [idx[v] for v in vl], mcs)
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "MeanForecast": np.mean(pf.mean_draws, axis=0)}
         # the point forecasts add a path of shocks drawn for each sub-draw: the draws behind the values are the (parameter draw,
         # shock path) pairs, all distinct, so the values have no repeats to correct for (correction 1)
         own = None if self._pm3_repeats is None else _post_kd.repeated_draws(np.arange(B, dtype=float)[:, None], est)
@@ -2138,6 +2140,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     s[v] = R.col(x)
                 out[key] = s
         self.set_oo("forecast", out)
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": fc.path}
         self.fig_forecast(fc)
 
     def _print_mode(self, est, mode, no_density):

@@ -436,7 +436,11 @@ class FiguresMixin:
             endo_names += [str(s) for s in self.M_["epilogue_names"].items]
             ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
         data = None
-        added = 0 if ft or realtime else self._sd_added(stored)       # the periods that forecast_periods has added
+        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        added = 0 if realtime else self._sd_added(stored)              # the periods that forecast_periods has added
+        if ft:                                                         # a conditional forecast holds its initial period too
+            length = getattr(self, "_sd_forecast_length", 0)
+            added = length - (ft == "conditional")
         if timed or squeeze:
             data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added)
             if data is None:                # the plot dates leave nothing
@@ -491,7 +495,12 @@ class FiguresMixin:
             start = (x[gend - added] if data is None else x[0] + (data["sample_end"].time - d0.time + 1) / freq) + 1 / freq / 2
             if not x[0] + 1 / freq < start < x[-1]:                 # none of them, or nothing else, is drawn
                 start = None if start > x[-1] else x[0]
-        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        if ft and draw:
+            # graph_decomp.m counts in periods from the first (options_.plot_shock_decomp.forecast_length), whatever the axis shows
+            line = gend - length + 1.5
+            seen = [v is not None and x[0] < v < x[-1] + 1 / freq for v in (line, start)]
+            if (any(seen) and (not all(seen) or abs(line - start) > 1e-9)) and dynare_bug("forecast-decomposition-line", rep, self.model):
+                start = line
         last = "Initial values"
         # in the initial-condition decomposition the last band is what the initial values leave: the shocks
         if init_cond and (xls or draw) and not dynare_bug("initval-decomposition-label", rep, self.model):
@@ -502,7 +511,7 @@ class FiguresMixin:
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
             self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond,
-                                  last, kind, start=start)
+                                  last, kind, start=None if ft else start)
         if not draw:
             return
         g = self.gfx
@@ -544,11 +553,8 @@ class FiguresMixin:
                 g.plot([xmin, xmax], [0, 0], "--", linewidth=1, color=[0.7, 0.7, 0.7])
                 if ymin + ss[j - 1] < 0 and ymax + ss[j - 1] > 0:
                     g.plot([xmin, xmax], ss[j - 1] * np.array([-1.0, -1.0]), "k--", linewidth=1)
-            if ft:               # graph_decomp.m: the red line where the forecast starts (options_.plot_shock_decomp.forecast_length)
-                fid = gend - getattr(self, "_sd_forecast_length", 0) + 1.5
-                g.plot([fid, fid], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
-            elif start is not None and start > x[0]:
-                g.plot([start, start], [ymin, ymax], "-r", linewidth=.5)
+            if start is not None and start > x[0]:        # the red line where the forecast starts
+                g.plot([start, start], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
             g.set_xlim([xmin, xmax])
             g.axes([0.75, 0.1, 0.2, 0.8])
             g.axis_off()

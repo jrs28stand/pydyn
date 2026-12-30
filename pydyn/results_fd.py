@@ -11,8 +11,11 @@
 oo_.shock_decomposition_info.forecast.<type>.parameter_set."""
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, Struct, farr
 
 
@@ -88,26 +91,48 @@ class ForecastDecompMixin:
         endo = list(m.endo_names)
         exo = list(m.exo_names)
 
-        def field(s, path):
+        rep = getattr(m, "_replicate_dynare_bugs", False)
+
+        def field(s, path, stop=True):
             cur = s
             for p in path:
                 if not isinstance(cur, Struct) or p not in cur:
+                    if not stop:
+                        return None
                     raise _matlab_error(f"reference to non-existent field '{p}'")
                 cur = cur[p]
             return np.asarray(farr(cur), float).ravel()
 
+        ys = level = np.asarray(res.SteadyState, float).ravel()
+        if res.loglinear and np.any(self._sd_log_ys(res) != level) and not dynare_bug("forecast-decomposition-loglinear", rep, m):
+            ys = self._sd_log_ys(res)
+        where = ("Mean",) if ft == "unconditional" else ("cond", "Mean")
+        cexo = None
+        if ft == "conditional":
+            cexo = [field(src, ("controlled_exo_variables", "Mean", e), stop=False) for e in exo]
+            known = [c for c in cexo if c is not None]
+            if len(known) < len(exo) and (not known or dynare_bug("conditional-decomposition-all-shocks", rep, m)):
+                field(src, ("controlled_exo_variables", "Mean", exo[[c is None for c in cexo].index(True)]))     # Dynare stops
+            cexo = [np.zeros_like(known[0]) if c is None else c for c in cexo]
+        stored = {i: field(src, where + (endo[i],), stop=False) for i in range(len(endo))}
+        means = {i: x for i, x in stored.items() if x is not None and i in i_var}
+        rest = [i for i in range(len(endo)) if i not in means]
+        own = {}
+        if rest and any(x is not None for x in stored.values()):
+            own = self._sd_other_forecasts(res, ft, ps, stored, rest, say=not rep)
+            # Dynare: zero for the variables that are not in the list, an error for those of the list that the forecast does not hold
+            if (any(i in i_var for i in rest) or any(np.any(x != ys[i]) for i, x in own.items())) and \
+                    dynare_bug("forecast-decomposition-list", rep, m):
+                own = {}
+        for i in i_var:
+            if i not in means and i not in own:
+                field(src, where + (endo[i],))
         try:
-            if ft == "unconditional":
-                means = {i: field(src, ("Mean", endo[i])) for i in i_var}
-                cexo = None
-            else:
-                means = {i: field(src, ("cond", "Mean", endo[i])) for i in i_var}
-                cexo = [field(src, ("controlled_exo_variables", "Mean", e)) for e in exo]
-            z = forecast_decomposition(res.smoothed, res.shocks, res.G, res.H, ft, i_var, means,
-                                       np.asarray(res.SteadyState, float).ravel(),
+            z = forecast_decomposition(res.smoothed, res.shocks, res.G, res.H, ft, i_var + sorted(set(own) - set(i_var)), {**means, **own}, ys,
                                        init_state=int(self.opt("shock_decomp.init_state", 0) or 0), controlled_exo=cexo)
         except ForecastDecompositionError as exc:
             raise _matlab_error(str(exc)) from None
+        means = {i: means[i] if i in means else own[i] for i in i_var}
         self._sd_forecast_length = len(means[i_var[0]])
         if ps == "calibration":
             self._sd_check_start(res, means, endo, ft)
@@ -116,16 +141,58 @@ class ForecastDecompMixin:
         self.unrefuse("oo_", ["forecast_shock_decomposition"])
         self._decomp_info(f"forecast.{ft}.parameter_set", ps)
 
+    def _sd_log_ys(self, res):
+        """The steady state in the units of the smoothed variables and of the forecasts: logs under loglinear, but levels for the
+        auxiliary variables of exogenous leads and lags."""
+        ys = np.asarray(res.SteadyState, float).ravel()
+        if res.loglinear:
+            from .perturbation import log_mask
+            ys = np.where(log_mask(self.model), np.log(np.where(ys > 0, ys, 1.0)), ys)
+        return ys
+
+    def _sd_other_forecasts(self, res, ft, ps, stored, rest, say=True):
+        """``{index: path}`` for the variables ``rest``: what the stored forecast holds, else the path of the same run (from the
+        same starting state, with the same rules).  NaN, with a warning (``say``), where neither is there."""
+        out = {i: stored[i] for i in rest if stored[i] is not None}
+        missing = [i for i in rest if i not in out]
+        if not missing:
+            return out
+        have = {i: x for i, x in stored.items() if x is not None}
+        L = len(next(iter(have.values())))
+        path = None
+        if ft == "unconditional":
+            path = self.__dict__.get("_sd_paths", {}).get("forecast" if ps in ("calibration", "mle_mode") else "MeanForecast")
+            if isinstance(path, tuple):                      # estimation(forecast=N) at the mode: its smoother and horizon
+                from .forecast import forecast_at
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        fc = forecast_at(self.model, smoothed=path[0], horizon=path[1], var_list=list(self.model.endo_names), shift_bands=True)
+                    path = np.column_stack([fc.Mean[v] for v in self.model.endo_names])
+                except (NotImplementedError, ValueError, KeyError):
+                    path = None
+        # the forecast in oo_ must be the one the path belongs to
+        if path is None or len(path) != L or any(len(x) != L or np.any(np.abs(x - path[:, i]) > 1e-9 * np.maximum(1, np.abs(x)))
+                                                 for i, x in have.items()):
+            path = np.full((L, len(stored)), np.nan)
+            names = list(self.model.endo_names)
+            from .dynare_bugs import warn_outer
+            from .forecast_decomp import ForecastDecompositionWarning
+            if say:
+                warn_outer(f"shock_decomposition(forecast_type={ft}): there is no forecast of {', '.join(names[i] for i in missing)}. The forecast in "
+                           "oo_ was not computed in this run, or it was changed. These variables and their \"Initial values\" are NaN in the forecast "
+                           "periods; the contributions of the shocks are given. To have all numbers, name the variables in the command that computes "
+                           "the forecast.", ForecastDecompositionWarning, stacklevel=3, key="forecast_type-missing " + ft)
+        out.update({i: path[:, i] for i in missing})
+        return out
+
     def _sd_check_start(self, res, means, endo, kind):
         """Warn when the forecast that is decomposed does not continue the sample: the paths of oo_.forecast against the
         forecast from the last smoothed state; a conditional forecast holds its starting values, the first of each path."""
         from .forecast_decomp import continued, warn_other_start
         eh = self.M_.get("endo_histval")
         histval = eh is not None and np.size(farr(eh)) > 0
-        ys = np.asarray(res.SteadyState, float).ravel()
-        if res.loglinear:                                    # the forecast is in logs
-            from .perturbation import log_mask
-            ys = np.where(log_mask(self.model), np.log(np.where(ys > 0, ys, 1.0)), ys)
+        ys = self._sd_log_ys(res)                            # under loglinear the forecast is in logs
         idx = list(means)
         start = self.__dict__.get("_forecast_start")
         if kind == "conditional":
@@ -147,4 +214,4 @@ class ForecastDecompMixin:
             last = self._sd_initial_date + (len(res.smoothed) - 1)
             when = str(last) if getattr(self, "_sd_sample_date", None) is not None else f"period {len(res.smoothed)}"
             warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind,
-                             trends=bool(np.any(res.TrendCoeffs)))
+                             trends=bool(np.any(res.TrendCoeffs)) and getattr(self.model, "_replicate_dynare_bugs", False))

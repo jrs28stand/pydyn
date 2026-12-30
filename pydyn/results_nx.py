@@ -454,6 +454,20 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         return []
 
     # ------------------------------------------------------------------ smoother2histval
+    def _smoother_trends(self, post_metropolis, n):
+        """``{variable: trend}`` from oo_.Smoother.Trend (its posterior mean after a Metropolis): what the smoothed observed
+        variables hold on top of the model's variables."""
+        sm = self.oo_.get("Smoother")
+        t = sm.get("Trend") if isinstance(sm, Struct) else None
+        if post_metropolis and isinstance(t, Struct) and isinstance(t.get("Mean"), Struct):
+            t = t["Mean"]
+        out = {}
+        for k, v in (t.items() if isinstance(t, Struct) else ()):
+            x = None if isinstance(v, Struct) else np.asarray(farr(v), float).ravel()
+            if x is not None and x.size == n and np.all(np.isfinite(x)) and np.any(x):
+                out[k] = x
+        return out
+
     def st_smoother_2_histval(self, st):
         """``smoother2histval(options)`` (matlab/smoother2histval.m): the smoothed values of ``period`` (and the
         ``maximum_lag - 1`` periods before it) become ``M_.endo_histval`` / ``M_.exo_histval``, or, with ``outfile``, a
@@ -504,9 +518,15 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
             for i, nm in enumerate(outvars):
                 if nm in m.endo_names:
                     data[:, i] = ssv[m.endo_names.index(nm)]
+        rows = slice(period - (ml if outfile is None else oml), period)
+        trends = self._smoother_trends(post_metropolis, n)
+        if any(nm in m.endo_names and np.any(trends[nm][rows]) for nm in invars if nm in trends) and dynare_bug(
+                "smoother2histval-observation-trends", getattr(m, "_replicate_dynare_bugs", False), m):
+            trends = {}
         for i, nm in enumerate(invars):
             if nm in m.endo_names:
                 s = np.asarray(farr(sv[nm]), float).ravel()
+                s = s - trends[nm] if nm in trends else s
                 s = np.exp(s) if loglin else s
             elif nm in m.exo_names:
                 s = np.asarray(farr(ss[nm]), float).ravel()
