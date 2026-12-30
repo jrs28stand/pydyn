@@ -46,5 +46,30 @@ varobs yo pio;
 data(file='a.csv');
 """ + est + "x1=oo_.SmoothedVariables.x;\ndata(file='b.csv',first_obs=1991Q1);\n" + est, replicate_dynare_bugs=replicate)
     assert int(np.ravel(r.options_["nobs"])[0]) == 56                            # Octave: 56
-    assert np.size(r["x1"]) == 60
+    assert np.size(r.vars["x1"]) == 60
     assert np.size(r.oo_["SmoothedVariables"]["x"]) == 56
+
+
+def test_mode_file_of_another_parameter_list(tmp_path):
+    """N11: the values of the parameters the file has are taken, standard errors included (check_mode_file.m)."""
+    from pydyn.estimation import Estimation
+    _write_data(tmp_path / "a.csv", 60)
+    (tmp_path / "m.mod").write_text(_AR + """estimated_params; stderr ex, 0.5, inv_gamma_pdf, 0.5, inf; kap, 0.2, normal_pdf, 0.2, 0.1;
+rho, 0.6, beta_pdf, 0.5, 0.2; end;
+estimated_params; stderr ep, 0.7, inv_gamma_pdf, 0.3, inf; end;
+varobs yo pio;
+""")
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "m.mod"))
+    e = Estimation(m, datafile="a.csv")
+    assert e.names == ["stderr ex", "stderr ep", "kap", "rho"]
+    for names in (["stderr ex", "kap", "rho"], ["SE_ex", "kap", "rho"], ["ex", "kap", "rho"]):
+        np.savez(tmp_path / "old.npz", xparam1=[0.3, 0.15, 0.8], hh=np.eye(3), parameter_names=np.array(names))
+        with pytest.warns(UserWarning, match="stderr ep not in it"):
+            x, hh = e.load_mode("old", partial=True)
+        np.testing.assert_allclose(x, [0.3, 0.7, 0.15, 0.8])
+        assert hh is None
+    np.savez(tmp_path / "old.npz", xparam1=[0.8, 0.15, 0.4, 0.3], hh=np.diag([4.0, 3.0, 2.0, 1.0]),
+             parameter_names=np.array(["rho", "kap", "ep", "ex"]))           # bare names of an older Dynare, another order
+    x, hh = e.load_mode("old")
+    np.testing.assert_allclose(x, [0.3, 0.4, 0.15, 0.8])
+    np.testing.assert_allclose(np.diag(hh), [1, 2, 3, 4])

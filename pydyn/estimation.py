@@ -4402,19 +4402,46 @@ class Estimation:
         return self.load_mode(path, partial=self.options["mode_compute"] not in (0, "0"))[0]
 
     def load_mode(self, path, partial=False):
-        """Mode and Hessian (or None) from an ``.npz`` file written by :meth:`save_mode` or from a
-        Dynare mode file (``<model>/Output/<model>_mode.mat``, also ``_mh_mode.mat``). The file is
-        looked up as given, with ``.npz`` or ``.mat`` appended, and next to the ``.mod`` file.
-        Parameters are matched by name.  ``partial`` (check_mode_file.m with ``mode_compute`` > 0): a file for another
-        list of parameters gives the values of the parameters it has, the others keep their initial values (Dynare's
-        error where it has none of them)."""
-        if partial:
-            try:
-                return self.load_mode(path)
-            except EstimationError as exc:
-                if "no such" in str(exc) or "no xparam1" in str(exc):
-                    raise
-            return self._load_mode_partial(path)
+        """(x, hh) from ``<path>.npz`` or ``<path>.mat`` (``xparam1``, ``hh``, ``parameter_names``), in the order of
+        ``names``.  Each parameter is looked up by its name (``check_mode_file.m``).  ``partial`` (mode_compute>0): a file
+        for another list of parameters gives the values of the parameters it has, the others keep their initial values
+        (Dynare's error where it has none of them), and no Hessian."""
+        found, x, hh, names = self._read_mode_file(path)
+        if names is None:
+            if x.size != self.n:
+                raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
+            return x, hh
+        ids = self._match_mode_names(names)
+        # the same parameters, in any order; with mode_compute=0, check_mode_file.m also drops those of the file that are
+        # no longer estimated ("Fix mode_file (remove unused parameters)")
+        if None not in ids and (x.size == self.n or x.size > self.n and self.options["mode_compute"] in (0, "0")):
+            return x[ids], None if hh is None else hh[np.ix_(ids, ids)]
+        if not partial:
+            if x.size != self.n:
+                raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
+            raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
+        if all(k is None for k in ids):
+            raise EstimationError("Please remove the 'mode_file' option.")
+        missing = [name for name, k in zip(self.names, ids) if k is None]
+        if missing:
+            warnings.warn(f"mode_file {found} was written for another list of parameters: {', '.join(missing)} not in it "
+                          "(initial values used)", UserWarning, stacklevel=2)
+        start = np.array(self.x0, float)
+        for i, k in enumerate(ids):
+            if k is not None:
+                start[i] = x[k]
+        return start, None
+
+    def _match_mode_names(self, names):
+        """The position of each estimated parameter in the file's ``parameter_names`` (None: absent): ``names``, get_the_name.m's
+        (``SE_e_a``, ``CC_e_a_e_m``), or, for a standard deviation, the bare name of older mode files."""
+        out = []
+        for name, other in zip(self.names, self.dynare_names()):
+            tries = (name, other) + ((name[7:].strip(),) if name.startswith("stderr ") else ())
+            out.append(next((names.index(v) for v in tries if v in names), None))
+        return out
+
+    def _read_mode_file(self, path):
         base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
         cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
         cands += [base / c for c in cands if not c.is_absolute()]
@@ -4432,52 +4459,7 @@ class Estimation:
         x = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
         hh = np.atleast_2d(np.asarray(data["hh"], float)) if "hh" in data and np.size(data["hh"]) else None
         names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
-        if names is not None and x.size > self.n and self.options["mode_compute"] in (0, "0"):
-            # check_mode_file.m, "Fix mode_file (remove unused parameters)"
-            for mine in (self.dynare_names(), self.names):
-                if all(v in names for v in mine):
-                    k = [names.index(v) for v in mine]
-                    return x[k], None if hh is None else hh[np.ix_(k, k)]
-        if x.size != self.n:
-            raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
-        mine = self.names
-        if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
-            mine = self.dynare_names()                      # get_the_name.m's (SE_e_a, CC_e_a_e_m, ...)
-        if names is not None and names != mine:
-            if sorted(names) != sorted(mine):
-                raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
-            k = [names.index(v) for v in mine]
-            x = x[k]
-            hh = None if hh is None else hh[np.ix_(k, k)]
-        return x, hh
-
-    def _load_mode_partial(self, path):
-        base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
-        cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
-        cands += [base / c for c in cands if not c.is_absolute()]
-        found = next(c for c in cands if c.is_file())
-        if found.suffix.lower() == ".npz":
-            with np.load(found, allow_pickle=False) as z:
-                data = {k: z[k] for k in z.files}
-        else:
-            from scipy.io import loadmat
-            data = loadmat(found, squeeze_me=True)
-        xf = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
-        names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
-        if names is None:
-            raise EstimationError(f"mode_file {found}: {xf.size} parameters in the file, {self.n} are estimated")
-        x = np.array(self.x0, float)
-        hit = False
-        for mine in (self.dynare_names(), self.names):
-            for i, v in enumerate(mine):
-                if v in names:
-                    x[i] = xf[names.index(v)]
-                    hit = True
-            if hit:
-                break
-        if not hit:
-            raise EstimationError("Please remove the 'mode_file' option.")
-        return x, None
+        return found, x, hh, names
 
     # ------------------------------------------------------------------ Metropolis-Hastings
     def jscale(self, mh_jscale=None):
