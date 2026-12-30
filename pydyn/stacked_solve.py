@@ -61,7 +61,7 @@ class _Problem:
         return out[0]
 
 
-def _solve(f, z, o, stream=None):
+def _solve(f, z, o, stream=None, model=None):
     algo = o["solve_algo"]
     algo = 4 if algo is None else int(algo)
     if algo not in SOLVE_ALGOS:
@@ -79,7 +79,7 @@ def _solve(f, z, o, stream=None):
         def target(y):
             r, A = f(y)
             return r, A.toarray()
-    x, err, _ = dynare_solve(target, z, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=stream)
+    x, err, _ = dynare_solve(target, z, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=stream, run=model)
     if algo == 0 and getattr(f, "fsolve_fvec", None) is not None:
         res = f.fsolve_fvec                          # fsolve's fval
     elif f.calls == 1:
@@ -126,7 +126,7 @@ def solve_stacked_problem(model, problem, endo, exo, periods, o, cp=None, bounda
             return res, A
 
     f = _Problem(fn, None if cp is not None else lambda j1, j2, z: problem.part(j1, j2, z.reshape(T, n), y0, yT, X))
-    z, err, res = _solve(f, Z.ravel(), o, stream)
+    z, err, res = _solve(f, Z.ravel(), o, stream, model)
     y = z.reshape(T, n).copy()
     if cp is not None:
         for p in range(T):
@@ -166,7 +166,7 @@ def solve_stacked_linear_problem(model, problem, endo, exo, periods, ss, xss, pa
         return res, (A_const if jac else None)
 
     f = _Problem(fn)
-    zs, err, _ = _solve(f, z.ravel(), o, stream)
+    zs, err, _ = _solve(f, z.ravel(), o, stream, model)
     out = endo.copy()
     out[lag:lag + T] = zs.reshape(T, n) + ss
     return out, not err

@@ -1,0 +1,2 @@
+var Y Pie R; varobs Y Pie R; svar_identification; exclusion constants; exclusion lag 0; equation 1, Pie, R; equation 2, R; exclusion lag 2; equation 3, Y; restriction equation 1, 2*coeff(R,1) = coeff(Y,1); end;
+sbvar(datafile=msdata,freq=12,initial_year=1990,initial_subperiod=4,final_year=2003,final_subperiod=9,nlags=5,vlistlog=(R),forecast=2,coefficients_prior_hyperparameters=[0.9 0.8 0.2 1.3 1.5 0.7]);

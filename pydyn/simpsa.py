@@ -41,7 +41,9 @@ def simpsa_options(optim):
     o = dict(SIMPSA_DEFAULTS)
     for k, v in dict(optim or {}).items():
         v = v if isinstance(v, str) else float(np.asarray(v).ravel()[0])
-        if k == "MaxIter":
+        if k.startswith("@"):                  # a field of options_.simpsa written by a MATLAB line, which optim cannot name
+            o[k[1:]] = v
+        elif k == "MaxIter":
             o["MAX_ITER_TOTAL"] = v
         elif k == "TolFun":
             o["TOLFUN"] = v

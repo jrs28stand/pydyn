@@ -123,7 +123,7 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 49 | `dr=cycle_reduction / logarithmic_reduction` in `estimation`, `osr`, `ramsey_policy`, `discretionary_policy` | the reduction at every parameter draw | `estimation` and `osr` solve with the reduction at every evaluation (`perturbation.first_order` and `Estimation._solve_from_steady_state` take it from `model._reduction_default`, set by `results_oo._set_reduction_default` inside `st_estimation` / `st_osr`; fs2000, 114 `cycle_reduction` calls, log posterior within 1.3e-9 of QZ). `ramsey_policy` already ran it through `stoch_simul`'s solver. `discretionary_policy` ignores `dr=` as Dynare does (`discretionary_policy_1` replaces `dyn_first_order_solver`, test). Order >= 2 with a reduction in estimation / osr is refused. Analytic derivation with a reduction is not handled (the derivatives are those of the QZ solution) (code, tests `tests/test_reduction.py`) | EXACT | 1 | no coverage (`decision_rules/first_order/walsh`=match) | Jacob, 15 Dec: PORT (batch 2 item 5). Done on `methods-fixes-1`. Octave's Dynare stops on `osr` with `dr=cycle_reduction` for the audit's model (the MEX file's NaN info reaches `if info`, `dyn_first_order_solver.m` line 165), so there is no reference optimum there. |
 | 50 | `aim_solver` (order 1); `AIM_first_order_solver.m` (`dynAIMsolver1`, `SPAmalg`) | Anderson-Moore AIM | QZ solution; only `oo_.dr.eigval` imitates AIM's (`results_oo` line 622). No warning (probe: identical oo_, no message) | SUBST | 2? | no test uses it outside the excluded MoM files | warn and document (the unique stable solution is the same), or port AIM (L) NOT DECIDED (left as is). |
 | 51 | `aim_solver` with order ≥ 2 | Dynare error "incompatible with order >= 2" | not checked in this audit | not yet examined | 3 | | check |
-| 52 | `partial_information`; `dr1_PI.m` | partial-information solution | `ResultsError("stoch_simul with partial_information is not supported")` (probe); `perturbation.first_order` warns "always uses QZ" on the API path (code) | REFUSED | 3 | `partial_information/*` excluded | API path: refuse rather than warn (S) |
+| 52 | `partial_information`; `dr1_PI.m` | partial-information solution: `svd`, complex `qz`, Sims's reordering, doubling algorithm for the Riccati equation (default: iteration of the Riccati equation with a pseudo-inverse and no added measurement error; Dynare's algorithm with `replicate_dynare_bugs`), `lyapunov_solver` | `pydyn.partial_info`; Octave mode: the same LAPACK routines (`reflapack.qz_complex`, `zinv`); default: numpy and scipy (`zgges`) with the same reordering and iterations. The plain API function `first_order` warns that it solves under full information | EXACT / EQUIV-U | 1 | `tests/test_partial_info.py`; `partial_information/*` 4 match, bit-identical (Dynare bugs reproduced) | none |
 | 53 | `sylvester` | no such option in Dynare 7.2's grammar (`DynareBison.yy`); order 2 calls the `gensylv` MEX | `second_order.gensylv`: Dynare's C++ (libkorder/sylv) (code) | EXACT | 1 | `tests/test_second_order.py` | none (the option is unknown to the 7.2 preprocessor) |
 | 54 | `discretionary_policy`; `discretionary_policy_1.m`, `discretionary_policy_engine.m` (`discretionary_tol`, maxit) | iterative solution from the persistent previous one | `optimal_policy.discretionary_policy` port (code) | EXACT | 1 | `discretionary_policy/*` | none |
 
@@ -146,7 +146,7 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 62 | `hp_filter` (theoretical: frequency domain; simulated: `sample_hp_filter.m`) | | `moments._th_autocovariances` filtered branch; `moments.hp_filter` (code) | EXACT | 1 | `moments/example1_hp_test`=match | none |
 | 63 | `bandpass_filter` | ideal band-pass (theoretical), Baxter-King (simulated) | ported (code) | EXACT | 1 | `moments/example1_bp_test`=match | none |
 | 64 | `one_sided_hp_filter` | Kalman local linear trend | `moments.one_sided_hp_filter` (code) | EXACT | 1 | `moments/example1_one_sided_hp_test`=match | none |
-| 65 | pruned moments (order 2/3, `pruned_state_space_system.m`) | | ported (`moments._pruned_order2`, `pydyn/pruned_ss.py`) (code) | EXACT | 1 | `tests/test_pruned_ss_rf4.py` | none |
+| 65 | pruned moments (order 2/3, `pruned_state_space_system.m`) | | Octave mode: ported (`moments._pruned_order2/3`, `pydyn/pruned_ss.py`). Default mode: the same moments from tensor equations in place of the big Lyapunov equation (`pydyn/pruned_moments.py`), equal to about 1e-13 (code) | EXACT / EQUIV-U | 1 | `tests/test_pruned_ss_rf4.py` | none |
 | 66 | `disclyap_fast` (doubling MEX) | Fortran doubling | `moments._disclyap_fast_f08` port (code) | EXACT | 1 | | none |
 
 ## 7. Kalman filter, likelihood initialisation, smoother
@@ -163,7 +163,9 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 74 | `lik_init=4` / `5` | steady-state (Riccati) initialisation; diffuse with unit roots | Ported (`methods-fixes-1`). `lik_init=4`: `kalman.kalman_steady_state`, SLICOT's SB02OD through the system libslicot with the `kalman_steady_state` MEX file's arguments and tolerance (`reflapack.sb02od_discrete`; scipy's `solve_discrete_are` with a once-per-run notice where libslicot is missing); where SLICOT stops, `dsge_likelihood.m`'s message and fallback to `lik_init=1` for that evaluation; `DsgeSmoother` stops with the MEX file's message. `lik_init=5`: `kalman.unit_root_initial_covariance` (eig-based stable set, `Harvey_scale_factor` on the unit-root part, Matlab's growing indexed assignment; the likelihood's and the smoother's versions). `initial_estimation_checks` now evaluates the likelihood at the initial (or mode-file) values with the univariate switch off: info 50 and a NaN stop the run as in Dynare, `debug` fills `oo_.likelihood_at_initial_parameters`. Tests `tests/test_lik_init.py`: fs2000 and fs2000_ns likelihoods at xparam1 equal Octave 8.4's to 1e-13 relative for `lik_init` 1, 2, 4, 5 and the diffuse files; smoothed values for 4 and 5 | EXACT | 1 | `kalman/lik_init/fs2000_lik_init_4/5`, `fs2000_ns_lik_init_5`=match (bit-identical to the same 11 init fields; the likelihood they were never compared on is now evaluated and equals Octave's, see the test) | Jacob, 15 Dec: PORT. Done on `methods-fixes-1`. Also fixed: `dynare_estimation_init` now reads `options_.x = ...` lines written before it (they were lost, so `options_.diffuse_filter=1` did not reach the filter). |
 | 75 | `lyapunov=fixed_point / doubling / square_root_solver` | `lyapunov_symm` fp with persistent warm start; `disclyap_fast`; `dlyapchol` (SLICOT SB03OD) | `kalman.lyapunov_solver` ports (code) | EXACT | 1 | `kalman/lyapunov/fs2000_lyap`=match, `tests/test_lyapunov_fp_rf5.py` | none |
 | 76 | `fast_kalman_filter`, `kalman_tol`, `riccati_tol`, `diffuse_kalman_tol`, `heteroskedastic_filter`, `filter_initial_state` | | honoured (code) | EXACT | 1 | `tests/test_heteroskedastic.py` | none |
-| 77 | `kalman_algo=5` (skewed) | pruned skewed Kalman filter | refused (option_policy) | REFUSED | 3 | `kalman_skewed/*` | none |
+| 77 | `kalman_algo=5` (skewed) | `kalman_filter_pruned_skewed.m`, `kalman_smoother_pruned_skewed.m`: closed skew normal prediction and update, pruning, `pinv` | `skewed_kalman.py`, `_ckernels/csn.c` ports; default mode: products regrouped, one triangle | EXACT / EQUIV-U | 1 | `kalman_skewed/*`=match; `tests/test_skewed_shocks.py` | the smoother depends on rounding in Dynare (corrected: `skew-smoother-rounding`); missing data and `lik_init` 2, 4, 5 corrected (`skew-missing-data`, `skew-lik-init-double-prediction`) |
+| 77a | Gaussian distribution function in the skewed filter | `gaussian_log_mvncdf_mendell_elston.m`; option `mvncdf` (Octave's statistics 1.6.3: Genz, `quadgk`, quasi-Monte Carlo) | `skew_normal.py` ports; default mode: the approximation on unscaled covariances, column by column | EXACT / EQUIV-U | 1 | same, errors against extended precision in the test | `mvncdf` fails in the filter under Octave with two or more skewness dimensions (corrected: `skew-mvncdf-columns`, `skew-mvncdf-scaling`) |
+| 77b | draws of skewed shocks | `rand_multivariate_csn.m`: rejection with `randn`, `chol` | `skew_normal.rand`: the same normals in blocks | EXACT | 1 | `kalman_skewed/ireland2004_stoch_simul`=match | none |
 
 ## 8. Mode finding (`mode_compute`, `optim`, Hessian)
 
@@ -204,9 +206,9 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 103 | `random_walk_metropolis_hastings` (normal / Student proposals) | `posterior_sampler_iteration.m` | `samplers.py` / estimation (code, test) | EXACT | 1 | `estimation/*` | none |
 | 104 | `tailored_random_block_metropolis_hastings` | TaRB | ported (code) | EXACT | 1 | `estimation/TaRB/fs2000_tarb`=match | none |
 | 105 | `independent_metropolis_hastings` | IMH | ported (code) | EXACT | 1 | `estimation/independent_mh/fs2000_independent_mh`=match | none |
-| 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported; `draw_init_state_with_rotated_slice` refused (code) | EXACT / REFUSED | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
+| 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported (`draw_init_state_with_rotated_slice` with modes: `slice-modes-rotated-initial-states`) | EXACT | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
 | 107 | `hssmc`, `dsmh` | SMC samplers | `samplers.hssmc`, `samplers.dsmh` (code) | EXACT | 1 | `estimation/hssmc/dsge_base_hssmc`=match | none |
-| 108 | `dime_mcmc`; `online` | DIME; Liu-West | refused (`samplers._NOT_PORTED`; online excluded by decision) | REFUSED | 3 | | none |
+| 108 | `dime_mcmc`; `online` | DIME; Liu-West | ported (sections 13e, 13f) | EXACT | 1 | `tests/test_dime.py`, `tests/test_online.py` | |
 | 109 | `mh_tune_jscale` | `tune_mcmc_mh_jscale.m` | `posterior.tune_jscale` port (code) | EXACT | 1 | `tests/test_posterior.py::test_tune_jscale_matches_dynare` | none |
 | 110 | `mh_initialize_from_previous_mcmc`, `load_mh_file`, `mh_recover` | | ported (code) | EXACT | 1 | `estimation/fs2000_init_from_previous`=match, `estimation/MH_recover/*` | none |
 | 111 | `MCMC_jumping_covariance` | hessian / prior_variance / identity / file | `posterior.jumping_covariance` (bug correction documented) (code) | EXACT | 1 | | none |
@@ -234,7 +236,8 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 120 | `occbin_solver` (`occbin.solver`: one/two constraints, `simul.maxit`, `check_ahead_periods`, `periodic_solution`, ...) | guess-and-verify regime sequences | `pydyn/occbin.py` follows `solve_one_constraint`/`solve_two_constraints` (code, docstring). Options not examined one by one | EXACT (shallow) | 1 | `occbin/*`, `tests/test_occbin_bitwise.py` | none |
-| 121 | `occbin_setup` smoother / likelihood (IVF/PKF) | | `occbin_filter.py`, `occbin_estimation.py` (code); `filter.particle.*` and `posterior_importance_sampling.*` refused | EXACT / REFUSED | 1 / 3 | `occbin/*` | none |
+| 121 | `occbin_setup` smoother / likelihood (IVF/PKF) | | `occbin_filter.py`, `occbin_estimation.py` (code); `filter.particle.*` and `posterior_importance_sampling`: `occbin_ppf.py`, `results_occis.py` | EXACT | 1 | `occbin/*`, `tests/test_occbin_ppf.py` | none |
+| 121b | OccBin particle filter: singular vectors (`dgesvd`), Sobol normals (`qmc_scrambled`, `norminv`), Kitagawa resampling, slice sampler, harmonic mean | | the same routines in both modes; the particle update and the slice sampler compiled | EXACT up to the sign of singular vectors that rounding decides | 1 | `tests/test_occbin_ppf.py`, `docs/OCCBIN_PPF.md` | none |
 
 ## 13. Identification
 
@@ -242,7 +245,74 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 |---|---|---|---|---|---|---|---|
 | 122 | identification order 1 (`analytic_derivation_mode` 0, 1, -1, -2; `advanced`, `checks_via_subsets`, `prior_mc`) | `+identification` | `pydyn/identification.py` ports (code) | EXACT | 1 | `identification/*` | none |
 | 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
-| 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
+| 124 | identification orders 2-3 | pruned state space, `get_perturbation_params_derivs.m` | `perturbation_params_derivs.py` (complex-step right-hand sides), `pruned_octave.pruned_system`, `identification.get_jacobians` | SAME METHOD, other rounding (1e-8 relative) | 1 | `identification/as2007/as2007_order_1_2_3`, `as2007_order3_no_stoch_simul`; `tests/test_identification_order.py` | five bugs of Dynare at order 3 corrected by default (registry `ident-*`); the rank of the spectrum criterion is taken from the stacked derivatives, not from their summed product (`ident-spectrum-rank-rounding`) |
+
+## 13b. Method of moments (`+mom`)
+
+| # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| 124a | `mom_method=gmm`, orders 1-3 | `pruned_state_space_system.m` | `pruned_octave.pruned_system`, statement for statement (Octave mode); `pruned_moments` (default mode, tensor equations, same numbers to about 1e-13) | EXACT | 1 | `AFVRR/*`, `AnScho/*`, `RBC/*`; `tests/test_mom.py` | none |
+| 124b | `analytic_standard_errors`, `analytic_jacobian` | `get_perturbation_params_derivs.m` (Sylvester equations, preprocessor's derivative files) | `perturbation_params_derivs.py`: the same equations, right-hand sides and total derivatives of the model by complex step; orders 1 and 2 in Octave mode: the port of the m-files (`analytic_derivation_octave`, `pruned_octave._derivatives_octave`) | EXACT (orders 1, 2); order 3 SAME METHOD, other rounding | 1 | `RBC_MoM_GMM_gradient_optim`, `AnScho_GMM_*` bit-identical, `tests/test_mom_exact.py`; true derivatives of `BrockMirman_PertParamsDerivs.mod` to 1e-14 | none |
+| 124c | `mom_method=smm` | `simult_.m`, chol, Octave's `randn`; HP, one-sided HP, Baxter-King filters | the same, Octave's operators in Octave mode (`_ckernel.simult23_ref`, `hp_ref`) | EXACT | 1 | `AnScho_SMM_*`, `RBC_MoM_SMM_ME*` bit-identical | none; by default the standard errors and J test of SMM carry `1+1/tau` (`mom-smm-variance-factor`) and IRF matching above order 1 uses one set of shocks (`mom-irf-new-shocks-each-evaluation`) |
+| 124d | `mom_method=irf_matching` | `irf.m`, `mom.matched_irfs_blocks`, Gaussian quasi-likelihood | the same | EXACT | 1 | `CET/*`, `rbc_irf_matching` | none |
+| 124e | `mode_compute=13` | Octave optim package's `lsqnonlin` (`lm_svd_feasible`) | `pydyn/lsqnonlin.py` (port) | EXACT | 1 | `RBC_MoM_optimizer`, `RBC_MoM_prefilter` | none |
+
+## 13b. Global sensitivity analysis (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| G1 | `ilptau`, `morris` sampling | `qmc_sequence` MEX (Sobol), `randperm`, Latin hypercube, `Sampling_Function_2.m` | `pydyn/gsa_stability.py`, `gsa.sampling_function`: the same points and order of random numbers (test) | EXACT | 1 | `tests/test_gsa.py` g_lhs, g_scr2, g_scr3t | none |
+| G2 | draws from the priors | `prior_draw.m` of `+gsa`: `betainv`, `gaminv`, `norminv`, `wblinv` of the statistics package | Octave mode: `octave_specfun` (vector versions); default: scipy's quantiles | EXACT / EQUIV-U | 1 | g_lhs, g_cal | none |
+| G3 | Smirnov test | `smirnov_test.m` | `gsa.smirnov_test` (port) | EXACT | 1 | all cases | none |
+| G4 | reduced-form mapping without `threshold_redform` | external SS-ANOVA-R toolbox | stops with Dynare's error | REFUSED | 3 | `test_errors` | none |
+| G5 | moments and responses at the draws | `th_autocovariances.m`, `T^(t-1)*R` | `moments._th_autocovariances` (Octave's operators in Octave mode), `endogenous_restrictions` | EXACT | 1 | g_cal, g_ide, g_pri | none |
+| G6 | smoother at the draws (`rmse`) | `DsgeSmoother.m` | `pydyn/smoother.py`: multivariate and univariate stationary filters statement for statement in Octave mode; diffuse, heteroskedastic and `smoother_redux` with numpy's products | EXACT / EQUIV-U | 1 | g_two, g_opt, g_dif | none |
+
+## 13c. Bayesian VARs a la Sims (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| V1 | OLS with dummy observations, `inv(X'X)` | `rfvar3`: `svd(X,0)` | `bvar.regression`: dgesvd (Octave mode: reference LAPACK) | EXACT | 1 | `tests/test_bvar.py` | none |
+| V2 | inverse Wishart and matrix normal draws | `randn`, `svd`, `kron` | `bvar.rand_inverse_wishart`, `rand_matrix_normal`; default mode: all draws at once, same random numbers in the same order | EXACT | 1 | same | none |
+| V3 | `bvar_irf(.., 'SquareRoot')` | Octave's `sqrtm` (complex Schur form) | Octave mode: `reflapack.sqrtm` (port); default: symmetric eigenvalues | EXACT / EQUIV-U | 1 | b_csv, `test_sqrtm_is_octaves` | none |
+| SS1 | OLS (`dyn_ols`, `pooled_ols`) | `qr(X,0)`, `r\(q'*y)`, `(r'*r)\eye` | `semistructural.ols`: LAPACK dgeqrf/dorgqr, Octave's solves (both modes) | EXACT | 1 | `tests/test_semistructural.py` | none |
+| SS2 | FGLS (`sur`, `pooled_fgls`) | `kron(inv(chol(V))', eye(T))*X`, QR | Octave mode: the same sums block by block in BLAS order; default: `kron_left` without the large matrix | EXACT / EQUIV-U | 1 | same | none |
+| SS3 | Gibbs draws (`olsgibbs`, `surgibbs`) | `chol(inv(.))`, `randn`, `randg` | Octave mode: same operations and order; default: factorisations reused, same random numbers | EXACT / EQUIV-U | 1 | same | none |
+| SS4 | kernel density of the draws | FFT (FFTW) | `semistructural.kde` in Octave mode (FFTW); `posterior.kernel_density_estimate` otherwise | same bits in Octave mode; EQUIV-U (rounding) otherwise | 1 | same | none |
+| SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
+
+## 13c2. Markov-switching SBVARs (rows added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| MS1 | estimation, simulation, densities, responses (`ms_*`) | C programs of Waggoner and Zha as MEX files | the same sources as separate programs (`msbvar/build.sh`), same flags, seeds and libraries | EXACT | 1 | `tests/test_ms_sbvar.py`: every file the same bytes | none |
+| MS2 | mode of the constant-parameter SBVAR (`ms_estimation`'s start, `sbvar`) | `TZcode/csminwel.m` with analytic gradient (not `csminwel1.m`) | `ms_sbvar.numerics.csminwel`, Octave's arithmetic in both modes | EXACT | 1 | same | none |
+| MS3 | restrictions | `null` (`svd`) | `numerics.null`: dgesvd, Octave's tolerance | EXACT | 1 | same | none |
+| MS4 | marginal data density of `sbvar` | Gibbs sampler `fn_gibbsrvar.m` (`lu`, `qr`), Chib's identity | `_ckernels/ms_gibbs.c`, the same operations with the reference LAPACK; Python without it | EXACT | 1 | same; closed form for one variable | none |
+
+## 13c3. Heterogeneous agents (rows added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| HA1 | choices at each point (`time_iteration_*`) | Fortran trust region on the Fischer-Burmeister form, all points in turn | `_ckernels/hank.c`, the same steps; the model's equations run from the preprocessor's generated functions | EXACT | 1 | `tests/test_heterogeneity.py` | none |
+| HA2 | calibration (`calibration_*`) | Broyden with bounds, `dgesv` | `heterogeneity.steady.broyden`; Octave mode: reference LAPACK | EXACT | 1 | same | none |
+| HA3 | distribution (`forward_*`) | iteration on the transition matrix | `hank.c` | EXACT | 1 | same | none |
+| HA4 | responses to news (`solve.m`) | all horizons of all variables in memory | horizon by horizon, only the variables needed; default mode: shocks first, then the grid | EXACT / EQUIV-U | 1 | same | none |
+| HA5 | stacked aggregate system | dense `mldivide` | Octave mode: the same; default: substitution of the equations that define one variable, then a smaller dense solve | EXACT / EQUIV-U | 1 | same; `hank_2a` 1e-12 | none |
+| HA6 | random path | double loop | Octave mode: the same order; default: convolution | EXACT / EQUIV-U | 1 | same | none |
+| HA7 | `rouwenhorst` | Fortran with gfortran's `matmul` and vector `exp` | the same operations up to 30 points; beyond, the library's fused products are not copied (1e-15) | EXACT up to 30 points | 1 | same | none |
+
+## 13d. Balanced growth path (row added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| BG1 | `bgp.write`, the generated `bgpfun` | the text of `+<fname>/bgpfun.m`, run by MATLAB | the same text, interpreted (the model's `dynamic_resid`/`dynamic_g1` from the preprocessor); `pydyn.bgp.bgpfun` for Python (compiled residuals and Jacobian) | EXACT | 1 | `tests/test_bgp.py` | none |
+
+## 13e. DIME sampler
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| D1 | `posterior_sampling_method='dime_mcmc'` | `smc/dime.m`, `logsumexp.m`, `randi`, `chol`, `cov` | `pydyn/dime.py`, statement for statement; Octave's generators and `randi` algorithm | EXACT | 1 | `tests/test_dime.py` | 4 behaviours of Dynare kept and keyed (`dime.AS_DYNARE`) |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
@@ -264,7 +334,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 138 | Octave `fsolve` (`solve_algo=0`) | fsolve.m | `pydyn/fsolve.py` port, reached through `stack_solve_algo=7`, not through `steady` (row 1) (code) | EXACT where reached | 1 | | row 1 |
 | 139 | `fminsearch`, `fminunc`, `fmincon` | Octave / optim 1.6.2 | ports (rows 79, 81, 85) | EXACT | 1 | | none |
 | 140 | `fsolve` called by MATLAB code of the .mod file, steady-state files and helpers (interpreter) | Octave fsolve.m | `matlab._fsolve` (interpreter and `rt.multi('fsolve', ...)` of compiled helpers) runs `pydyn/fsolve.py`: `optimset` names TolX, TolFun, MaxIter, MaxFunEvals, Jacobian ('on': the function's second output, interpreter only), FinDiffType, TypicalX, AutoScaling, FunValCheck; outputs `[x, fval, info, output, fjac]`. Non-square systems, `Updating`/`ComplexEqn` on, `OutputFcn`, the MATLAB option names (`FunctionTolerance`...) and complex values are refused (test against Octave 8.4) | EXACT / REFUSED | 1 | `bgp/solow-1/solow`=match; `conditional_variance_decomposition/example3`=match | Done on `methods-fixes-1`. |
-| 141 | `fzero` called by MATLAB code (interpreter and compiled helpers) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` runs `pydyn/fzero.py`, a statement-by-statement port of Octave 8.4's `fzero.m`, for the interpreter and `rt.multi('fzero', ...)`: the bracketing search from a scalar start, two-point and longer `x0`, `[x, fval, info, output]` with the flags 1, 0, -1, -5, options `TolX`, `MaxIter`, `MaxFunEvals`, `FunValCheck`, `OutputFcn` (a handle) as `optimget` reads them (exact names; `optimset` completes prefixes in any case), `Display` accepted and nothing printed (the interpreter prints no `disp`/`printf`); refused: a non-scalar function value without `FunValCheck`, a complex or undefined value the interpreter cannot represent (test) | EXACT | 1 | `tests/test_fzero.py`: 31 calls against Octave 8.4, bit for bit, evaluation counts and final bracket equal; no sweep file calls `fzero` from MATLAB code | Done on `ports-fzero-mc6-tarb`. `priors.octave_fzero` is the same port. |
+| 141 | `fzero` called by MATLAB code (interpreter and compiled helpers) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` runs `pydyn/fzero.py`, a statement-by-statement port of Octave 8.4's `fzero.m`, for the interpreter and `rt.multi('fzero', ...)`: the bracketing search from a scalar start, two-point and longer `x0`, `[x, fval, info, output]` with the flags 1, 0, -1, -5, options `TolX`, `MaxIter`, `MaxFunEvals`, `FunValCheck`, `OutputFcn` (a handle) as `optimget` reads them (exact names; `optimset` completes prefixes in any case), `Display` accepted and nothing printed (`fzero` itself prints nothing); refused: a non-scalar function value without `FunValCheck`, a complex or undefined value the interpreter cannot represent (test) | EXACT | 1 | `tests/test_fzero.py`: 31 calls against Octave 8.4, bit for bit, evaluation counts and final bracket equal; no sweep file calls `fzero` from MATLAB code | Done on `ports-fzero-mc6-tarb`. `priors.octave_fzero` is the same port. |
 | 142 | `csolve` called by MATLAB code | Dynare csolve.m | `pydyn/csolve.py` with the interpreter's randn stream (code) | EXACT | 1 | | none |
 | 143 | other numerical toolbox calls in MATLAB code (`interp1`, `quadgk`, `integral`, `lsqnonlin`, `gamrnd`, ...) | | not provided by the interpreter: unknown functions and the random generators of row 126 stop with `Unsupported` (code) | REFUSED | 3 | | none |
 
@@ -289,9 +359,9 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 
 | Current behaviour | Rows | Which |
 |---|---|---|
-| EXACT | 100 | all rows not listed below |
+| EXACT | 101 | all rows not listed below |
 | SUBST | 17 | 1, 2, 4, 6, 7, 8, 11, 13, 31, 34, 37, 49, 50, 98, 127, 140, 141 |
-| REFUSED | 14 | 12, 17, 29, 44, 52, 74, 77, 84, 89, 90, 101, 108, 124, 143 |
+| REFUSED | 13 | 12, 17, 29, 44, 74, 77, 84, 89, 90, 101, 108, 124, 143 |
 | EQUIV-U | 7 | 24, 36, 71, 73, 123, 126, 132 |
 | EQUIV-W | 2 | 26, 134 |
 | IGNORED | 0 | one partial case: csminwel `optim('SaveFiles')` in row 94 is accepted with a "no effect" warning; it affects file output only |
@@ -405,3 +475,10 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
 11. **`dr=cycle/logarithmic_reduction` in `estimation`/`osr`/`ramsey_policy`/`discretionary_policy` (row 49).** Port, by
     running the reduction there as `stoch_simul` does? Or approve QZ as category 2 with a warning? Looser tolerances are
     refused already.
+
+## 13f. Online sampler (Liu and West)
+
+| # | Method or option | Dynare | pydyn | Class | Octave mode | Evidence | Note |
+|---|---|---|---|---|---|---|---|
+| O1 | `posterior_sampling_method='online'`, orders 1-2 | `online/online_auxiliary_filter.m`, `solve_model_for_online_filter.m` | `pydyn/online.py`, statement for statement | EXACT | 1 | `tests/test_online.py` | 5 behaviours of Dynare kept and keyed (`online.AS_DYNARE`) |
+| O2 | the same at order 3 | the same, k-order solver | the same | EXACT up to the solver's rounding | 1 | `tests/test_online.py` (1.2e-14) | last bits of the order-3 solver; resampling amplifies them on larger models (`docs/ONLINE.md`) |

@@ -38,6 +38,7 @@ def _run(path, *args, **kw):
 
 def _same(a, b):
     fa, fb = flatten(a.oo_), flatten(b.oo_)
+    del fa["time"], fb["time"]                                                    # wall-clock seconds
     assert fa.keys() == fb.keys() and len(fa) > 20
     for k in fa:
         try:

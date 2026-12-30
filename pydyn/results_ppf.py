@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from .matlab import Cell, Struct, Unsupported, farr, _F
+from .model import with_skewness
 
 
 def _R():
@@ -69,7 +70,8 @@ class PriorPosteriorFunctionMixin:
         if kind == "posterior":
             mc, est = self._ppf_chains()
             from . import mh_files
-            if est.options["posterior_sampling_method"] != "dime_mcmc":
+            # CutSample.m reads Metropolis-Hastings files: after hssmc and dsmh Dynare stops (hssmc-posterior-function-stops)
+            if est.options["posterior_sampling_method"] != "dime_mcmc" and not hasattr(mc, "log_marginal_density"):
                 mh_files.cut_sample(self, est, float(self.opt("mh_drop", 0.5)))
             B, too_many = self._ppf_subdraws(mc, n_draws)
             if too_many:
@@ -135,8 +137,12 @@ class PriorPosteriorFunctionMixin:
             except mh_files.MHError as exc:
                 raise R.ResultsError(f"posterior_function: no Metropolis-Hastings chains: {exc}") from None
             mc.final_rng = self.rng
-        if hasattr(mc, "log_marginal_density") or not hasattr(mc, "draws"):
-            raise R.ResultsError("posterior_function with an SMC sampler is not supported by pydyn.dynare()")
+        if getattr(mc, "online", None) is not None:
+            # execute_prior_posterior_function.m runs CutSample for every sampler but dime_mcmc: there are no mh files
+            raise R.ResultsError("posterior_function: Dynare 7.2 stops here: CutSample.m reads the Metropolis-Hastings files, "
+                                 "which the online sampler does not write",
+                                 matlab_message="Estimation::load_mh_file: I cannot find any mh-history file in "
+                                                f"{self.name}/metropolis!")
         if getattr(mc, "final_rng", None) is None:
             raise R.ResultsError("posterior_function draws random numbers from the state the posterior sampler leaves; "
                                  "pydyn reproduces it only for the Metropolis-Hastings-type samplers")
@@ -145,6 +151,8 @@ class PriorPosteriorFunctionMixin:
     def _ppf_subdraws(self, mc, n_draws):
         """set_number_of_subdraws.m with options_.sub_draws = n_draws: ``(sub_draws, error_flag)``."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
+        if hasattr(mc, "log_marginal_density"):     # SMC: all the particles, drawn with replacement
+            return n_draws, False
         per_chain = total - int(np.floor(float(self.opt("mh_drop", 0.5)) * total))
         return n_draws, n_draws > per_chain * nb * nb
 
@@ -211,6 +219,12 @@ class PriorPosteriorFunctionMixin:
         for i, (_, (k1, k2), _) in enumerate(g["cn"]):
             CME[k1, k2] = CME[k2, k1] = x[o + i]
         o += ncn
+        if g["sx"]:
+            table = np.array(farr(M_["Skew_e"]), float).reshape(-1, 4)
+            for i, (_, k, _) in enumerate(g["sx"]):
+                table = with_skewness(table, (k + 1, k + 1, k + 1), float(x[o + i]))
+            out["Skew_e"] = table
+            o += len(g["sx"])
         if g["p"]:
             p = np.array(farr(M_["params"]), float).ravel(order="F")
             for i, (_, k, _) in enumerate(g["p"]):
@@ -230,7 +244,7 @@ class PriorPosteriorFunctionMixin:
                 Hm[k1, k2] = Hm[k2, k1] = est._H0[k1, k2]
             out["H"] = R.mat(Hm)
             out["Correlation_matrix_ME"] = R.mat(CME)
-        return out
+        return self._with_csn(out)
 
     def _install_dataset_objects(self):
         """``dataset_`` and ``dataset_info``, the globals dynare_estimation_init leaves in the workspace: opaque objects that can
@@ -307,7 +321,7 @@ class PriorPosteriorFunctionMixin:
         """``optimal_bandwidth = mh_optimal_bandwidth(data, number_of_draws, bandwidth, kernel_function)`` (a scalar bandwidth).
 
         Called from a .mod file it keeps Dynare's correction for repeated draws (values within 2*eps count as repeats; see the
-        README, #dynare-bug-kernel-density-repeated-draws-tolerance): it receives the values only, not the draws behind them."""
+        docs/DYNARE_BUGS.md, #dynare-bug-kernel-density-repeated-draws-tolerance): it receives the values only, not the draws behind them."""
         from . import posterior as P
         from .matlab import MatlabError
         if len(args) != 4:
@@ -348,7 +362,8 @@ class PriorPosteriorFunctionMixin:
             raise Unsupported("kernel_density_estimate with a number of draws other than the number of data", "function")
         if kern.lower() not in P._KERNELS:
             raise MatlabError("kernel_density_estimate: undefined kernel function")
-        x, f = P.kernel_density_estimate(data.ravel(order="F"), h, int(ng), kern)
+        x, f = P.kernel_density_estimate(data.ravel(order="F"), h, int(ng), kern,
+                                         bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model)
         return [R.col(x), R.col(f)][:max(nargout, 1)]
 
     # ------------------------------------------------------------------------------------------ <fname>_prior_restrictions.m

@@ -392,7 +392,7 @@ def test_occbin_likelihood_is_continuous_in_the_parameters(nkm, order):
 def test_occbin_clip_leaves_ordinary_ensembles_alone(nkm):
     e, th = _est(nkm, nobs=60, obc_enkf_members=100, **ENKF)
     f, _ = _est(nkm, nobs=60, obc_enkf_members=100, obc_enkf_clip=50.0, **ENKF)
-    assert f.log_likelihood(th) == e.log_likelihood(th)
+    assert f.log_likelihood(th) == pytest.approx(e.log_likelihood(th), rel=1e-10)         # (with clip: the Python loop, whose sums have another order)
     g, _ = _est(nkm, nobs=60, obc_enkf_members=100, obc_enkf_clip=3.0, **ENKF)
     assert np.isfinite(g.log_likelihood(th))
 

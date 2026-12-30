@@ -1,0 +1,100 @@
+# Skewed shocks and the pruned skewed Kalman filter
+
+A port of what Dynare 7.2 does with skew normal shocks: `pydyn/skew_normal.py` (the closed skew normal distribution, `matlab/distributions`),
+`pydyn/skewed_kalman.py` and `pydyn/_ckernels/csn.c` (filter and smoother, `matlab/kalman`), `pydyn/results_skew.py` (commands).
+
+## Use
+
+```
+shocks;
+var e; stderr 0.5;
+skew e = -0.6;                       // skewness coefficient, between -0.9953 and 0.9953
+end;
+stoch_simul(order=1, periods=1000);  // draws from the skew normal distribution
+estimated_params;
+stderr e, 0.5, 0, 5;
+skew e, -0.6;                        // initial value, bounds and priors as for the other parameters
+end;
+estimation(datafile=mydata, kalman_algo=5, smoother);
+```
+
+- `M_.Skew_e` holds the coefficients (`i, j, k, value`), `M_.csn` the parameters of the distribution. `set_shock_skew_value`,
+  `get_shock_skew_by_name` and `res.model.set_shock_skew("e", -0.6)` change and read them. The shocks have mean zero and the variance of
+  `M_.Sigma_e`.
+- Skewed shocks must be uncorrelated and without co-skewness. Co-skewness (`skew e, u, v = 1;`) can be declared, but simulations and
+  estimation stop, as in Dynare.
+- Estimation needs `kalman_algo=5`. Maximum likelihood, all optimisers and samplers, Laplace approximation, posterior moments and IRFs,
+  `mode_check`, the smoother, `shock_decomposition` and `calib_smoother` work. Estimated coefficients are in
+  `oo_.<...>.shocks_skew`, and in the tables and figures.
+- Options: `skewed_kalman_prune_tol` (default 0.01: skewness dimensions whose correlations are smaller are dropped),
+  `skewed_kalman_mvnlogcdf`, `skewed_kalman_rank_deficiency_transform`, `lik_init` 1, 2, 4, 5, `presample`, `prefilter`,
+  `kalman_tol`, `rescale_prediction_error_covariance`.
+- In MATLAB lines: `csn_update_specification`, `csn_mean`, `csn_variance`, `csn_quantile`, `csn_prune_distribution`,
+  `csn_statespace_linear_transform`, `rand_multivariate_csn`, `gaussian_log_mvncdf_mendell_elston`.
+
+## Missing observations
+
+Dynare has no skewed filter for them: its likelihood ignores the skewness and its smoother returns NaN. pydyn's filter and smoother handle both, and
+**warn once in each run that the result differs from Dynare's on purpose** (`skew-missing-data`).
+
+- The state is closed skew normal, and so is any subset of the observed variables. A period uses the rows of `Z` and `H` of the variables observed
+  in it; a period without observations is a prediction only and adds nothing to the likelihood. Nothing is approximated beyond what the
+  filter does with complete data: the pruning and the approximation of Mendell and Elston.
+- The smoother's backward pass does not use the observations, so only the forward pass changes. Smoothed variables and shocks exist for every
+  period; the smoothed measurement error of a missing observation is NaN, as in the ordinary smoother.
+- It works in estimation (maximum likelihood and MCMC), `calib_smoother`, `shock_decomposition`, with `skewed_kalman_rank_deficiency_transform`,
+  with a series missing throughout, and with periods missing altogether, the first and the last too.
+- Checks (`tests/test_skewed_shocks.py`): a one-state model by integration over a grid (likelihood, states, shocks and initial state within
+  1e-6 with exact distribution functions; within 0.03 with the approximation, as with complete data); the likelihood and smoother of complete data
+  integrated over the missing value (1e-7); with normal shocks the ordinary filter and smoother (1e-10).
+- Complete data give the same bits as before, and take the same time. With missing data the filter prunes less, because it learns less: with
+  a fifth of 93 observations missing one likelihood takes 8 ms instead of 4 to 5.
+
+## The initial covariance matrix
+
+`lik_init=1`: the stationary covariance in period 0, then a prediction. For `lik_init=2`, `4` and `5` Dynare's matrix belongs to the
+prediction for period 1, but its skewed filter predicts once more (`skew-lik-init-double-prediction`). pydyn:
+
+- `lik_init=4`: starts in period 0 from the covariance of the updated state in the steady state of the filter, whose prediction is Dynare's
+  matrix. The shocks of period 1 keep their skewness. The initial state (`Init_State`) differs from the ordinary smoother's, which takes
+  the matrix of period 1 for period 0 as well.
+- `lik_init=2` with `Harvey_scale_factor=0`: starts from the known state; the shocks of period 1 keep their skewness.
+- `lik_init=2` otherwise, and `lik_init=5` with unit roots: the state in period 1 is normal with that matrix, without a prediction, and the
+  shocks of period 1 count as normal.
+- `lik_init=5` without a unit root is `lik_init=1`.
+
+## Accuracy and speed
+
+Octave mode is bit-identical with Dynare under Octave 8.4 on Dynare's five test files, but for the posterior density, the chains'
+covariance matrix and the harmonic mean (1e-14 relative, computed by code shared with every estimation). The default mode agrees to
+about 1e-12 in the likelihood.
+
+One likelihood of Ireland (2004) with 40 observations and the default pruning takes 249 ms in Octave and about 2.5 ms in pydyn.
+Dynare's test files, Octave and pydyn (default mode), in seconds: `ireland2004_ml` 814 and 27, `ireland2004_bayes` 366 and 7,
+`ireland2004_stoch_simul` 170 and 2. `skewed_kalman_rank_deficiency_transform` is slower (about 45 ms for 93 observations): that step is
+not compiled.
+
+## What is refused
+
+- By Dynare and pydyn, with `kalman_algo=5`: `smoother_redux`, `smoothed_state_uncertainty`, `forecast`, `filter_covariance`,
+  `filter_decomposition`, `filtered_vars`, `filter_step_ahead`, `heteroskedastic_filter`, `analytic_derivation`, `fast_kalman_filter`,
+  the diffuse filter in estimation, `sensitivity`.
+- Skewed shocks with another `kalman_algo` in `estimation`, `calib_smoother`, `identification`, `sensitivity`.
+- `identification` and `method_of_moments` with an estimated skewness: Dynare stops with a nonconformant-arguments error.
+- OccBin with `kalman_algo=5`: Dynare runs the piecewise Kalman filter for normal shocks.
+
+pydyn warns, and gives Dynare's numbers, where Dynare takes no account of the skewness: particle filters (`order>1`), `dsge_var`,
+`conditional_likelihood`, `calib_smoother(diffuse_filter)`, `method_of_moments`, theoretical moments at
+order 2 and 3, the decision rules at order 3, impulse responses above order 1, `extended_path`.
+
+## Dynare bugs
+
+Corrected by default, with a warning once in each run; `replicate_dynare_bugs=True` gives Dynare's results. The README has a section on each: `skew-missing-data`,
+`skew-filter-initial-state`, `skew-lik-init-double-prediction`, `skew-smoother-rounding`, `skew-calib-smoother-stale`,
+`skew-overwrite-keeps-skewness`, `skew-mvncdf-columns`, `skew-mvncdf-scaling`.
+
+Not bugs:
+
+- Theoretical moments at orders 2 and 3 and the decision rules at order 3 assume a zero third moment (`E[e^3]`): a missing feature. pydyn gives
+  Dynare's numbers and warns.
+- `options_.debug=true` stops Dynare's filter (`Gamma_t_t` undefined). pydyn runs.

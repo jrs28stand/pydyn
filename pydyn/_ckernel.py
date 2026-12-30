@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c"]
+            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "ms_gibbs.c", "hank.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -108,6 +108,12 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_mendell_elston.restype = _i
+    L.pydyn_mendell_elston.argtypes = [ctypes.c_int64, _vp, _vp, _d, _d, _i, _vp, _vp]
+    L.pydyn_csn_gradient.restype = _i
+    L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
+    L.pydyn_skewed_filter.restype = _i
+    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 6 + [_i] + [_vp] * 7 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -153,9 +159,11 @@ def lib():
     L.pydyn_lyap_set_lapack.restype = None
     L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
     L.pydyn_oct_set_lapack.restype = None
-    L.pydyn_oct_set_lapack.argtypes = [_vp] * 3
+    L.pydyn_oct_set_lapack.argtypes = [_vp] * 4
     L.pydyn_oct_solve.restype = _i
     L.pydyn_oct_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _i, _i, _vp, _vp]
+    L.pydyn_ms_gibbs.restype = ctypes.c_int64
+    L.pydyn_ms_gibbs.argtypes = [_i] * 3 + [_vp] * 5 + [ctypes.c_int64] * 2 + [_vp] * 7
     L.pydyn_np_solve.restype = _i
     L.pydyn_np_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
     L.pydyn_mt_init_by_array.restype = None
@@ -178,6 +186,12 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_hp_ref.restype = _i
+    L.pydyn_hp_ref.argtypes = [_i, _i, _vp, _vp]
+    L.pydyn_hp1_filter.restype = None
+    L.pydyn_hp1_filter.argtypes = [_i, _i, _vp, _vp, _vp]
+    L.pydyn_simult23_ref.restype = _i
+    L.pydyn_simult23_ref.argtypes = [_i] * 6 + [_vp] * 8
     L.pydyn_sylvester_doubling.restype = None
     L.pydyn_sylvester_doubling.argtypes = [_i, _i, _vp, _vp, _vp, _d, _i, _vp]
     L.pydyn_univariate_filter.restype = _i
@@ -566,6 +580,7 @@ class PlainLikelihood:
         self.col_ok = self.col.size > 0 and self.col.min() >= 0 and self.col.max() < n and bool(np.all(np.diff(self.col) > 0))
         self.fixed = [_addr(x) for x in (self.r, self.z, self.od)]
         self.tail = _addr(self.data), None if self.obs is None else _addr(self.obs)
+        self.keep_at, self.col_at = _addr(self.keep), _addr(self.col)
         self.top = max((int(v.max()) for v in (self.r, self.od) if v.size), default=0)
         self.ok = (lib() is not None and self.pp > 0 and 1 < n <= REGROUP_MAX and self.z.shape == self.od.shape == (self.pp,)
                    and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
@@ -592,8 +607,8 @@ class PlainLikelihood:
         self.dp.value = 0
         st = _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
                              *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
-                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0),
-                             *((None, 0, None, 0.0) if diffuse_tol is None else (_byref(self.dp), self.col.size, _addr(self.col), diffuse_tol)))
+                             self.keep_at, p, p + 8 * self.smpl, None if a0 is None else _addr(a0),
+                             *((None, 0, None, 0.0) if diffuse_tol is None else (_byref(self.dp), self.col.size, self.col_at, diffuse_tol)))
         if st:
             return 2 if st == 2 else None
         return float(out[-1]), out[:-1]
@@ -858,7 +873,7 @@ def _set_lapack(L, lap):
     """Hand the routines of the reference LAPACK (``lap``) to the kernels."""
     f = lambda *names: [ctypes.cast(getattr(lap, s_), _vp) for s_ in names]           # noqa: E731
     L.pydyn_lyap_set_lapack(*f("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_"))
-    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"))
+    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"), *(f("dgetrf2_") if hasattr(lap, "dgetrf2_") else [None]))
     _lyap_ready[0] = True
 
 
@@ -881,6 +896,19 @@ def oct_solve(lap, A, trans, typ, X=None):
     k = L.pydyn_oct_solve(A.shape[0], 0 if X is None else X.shape[1], _addr(A), a0, a1, 1 if trans else 0, _OCT_TYPE[typ],
                           None if X is None else _addr(X), _addr(rc))
     return None if k < 0 else rc[:k].tolist()
+
+
+def ms_gibbs(lap, k, fss, q, UT, Tinv, b, A0, iters, skip, normals, uniforms, out, const):
+    """``pydyn.ms_sbvar._gibbs``: ``iters`` sweeps of the Gibbs sampler (``_ckernels/ms_gibbs.c``; matrices column-major, ``A0`` and ``out``
+    are written).  Returns how many were done; None without kernels."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    if not _lyap_ready[0]:
+        _set_lapack(L, lap)
+    f = [ctypes.cast(getattr(lap, s_), _vp) for s_ in ("dgetrf_", "dgeqrf_", "dorgqr_")]
+    return L.pydyn_ms_gibbs(A0.shape[0], k, fss, q.ctypes.data, UT.ctypes.data, Tinv.ctypes.data, b.ctypes.data, A0.ctypes.data, iters, skip,
+                            normals.ctypes.data, uniforms.ctypes.data, out.ctypes.data, const.ctypes.data, *f)
 
 
 def lyap_loop(T, B, cthr):
@@ -1545,6 +1573,42 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     return out
 
 
+def hp_ref(band, y):
+    """The trend of ``sample_hp_filter.m`` as Octave's ``D \\ y`` computes it; ``band``: the lower band of ``D`` (T x 3), ``y`` (T x n)."""
+    T, n = y.shape
+    d, out = np.array(band, float, order="C"), np.array(y, float, order="C")
+    _sizes("hp_ref", band=(d, (T, 3)))
+    if lib().pydyn_hp_ref(T, n, _addr(d), _addr(out)):
+        raise np.linalg.LinAlgError("sample_hp_filter: the matrix is not positive definite")
+    return out
+
+
+def hp1_filter(K, y):
+    """The trend of ``one_sided_hp_filter.m`` with the gains ``K`` (T x 2)."""
+    y, K = np.ascontiguousarray(y, float), np.ascontiguousarray(K, float)
+    _sizes("hp1_filter", K=(K, (len(y), 2)))
+    out = np.empty_like(y)
+    lib().pydyn_hp1_filter(y.shape[0], y.shape[1], _addr(K), _addr(y), _addr(out))
+    return out
+
+
+def simult23_ref(order, pruning, rules, ex, ov, sv, ipred, y0, ys):
+    """The recursions of ``simult_.m`` at order 2 and (pruned) order 3 with Octave's operators: the path (T x n) in levels.  ``rules``: at
+    order 2 ghx, ghu, ghxx/2, ghuu/2, ghxu, ghs2, at order 3 ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghxxu, ghxuu, ghuuu, ghxss, ghuss."""
+    T, nu = ex.shape
+    n, nx = len(ys), len(sv)
+    rules = [np.asfortranarray(np.asarray(r, float).reshape(n, -1)) for r in rules]
+    cols = [nx, nu, nx * nx, nu * nu, nx * nu, 1, nx**3, nx * nx * nu, nx * nu * nu, nu**3, nx, nu]
+    ex, y0, ys = (np.ascontiguousarray(x, float) for x in (ex, y0, ys))
+    ov, sv, ipred = (np.ascontiguousarray(x, np.int64) for x in (ov, sv, ipred))
+    _sizes("simult23_ref", ov=(ov, (n,)), ipred=(ipred, (nx,)), y0=(y0, (n,)), **{f"rule{i}": (r, (n, c)) for i, (r, c) in enumerate(zip(rules, cols))})
+    out = np.empty((T, n))
+    ptr = (ctypes.c_void_p * len(rules))(*[_addr(r) for r in rules])
+    if lib().pydyn_simult23_ref(order, int(bool(pruning)), n, nx, nu, T, ptr, *[_addr(x) for x in (ov, sv, ipred, ex, y0, ys, out)]):
+        raise MemoryError("simult23_ref")
+    return out
+
+
 def _unvech_pages(X, mm):
     """The ``dyn_vech`` columns of ``X`` as a stack of full matrices."""
     X = np.asarray(X, float)
@@ -1822,3 +1886,100 @@ def sylvester_doubling(d, g, h, tol, maxit):
     v = np.empty((n, m))
     L.pydyn_sylvester_doubling(n, m, _addr(d), _addr(g), _addr(h), float(tol), int(maxit), _addr(v))
     return v
+
+
+def mendell_elston(Z, R, cutoff, fast):
+    """``skew_normal.log_mvncdf_mendell_elston`` (``_ckernels/csn.c``) for a symmetric finite ``R``: the value, NaN where Octave's ``erfc``
+    stops is told apart by the second item (``(value, stopped)``); None without the kernels."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    n = Z.size
+    Z, R, w = np.array(Z, float), np.array(R, float, order="F"), np.empty(4 * n + 1)
+    out = ctypes.c_double()
+    st = L.pydyn_mendell_elston(n, _addr(Z), _addr(R), cutoff[0], cutoff[1], int(fast), _addr(w), ctypes.addressof(out))
+    return out.value, bool(st)
+
+
+def csn_gradient(D1, nu, fast):
+    """The loop of ``skew_normal.mean`` over the skewness dimensions with the approximation of Mendell and Elston (``_ckernels/csn.c``): the
+    gradient, or None when the Python code has to run (no kernels, an error or a number that is not finite)."""
+    L = _lib if _tried else lib()
+    if L is None or not (np.isfinite(D1).all() and np.isfinite(nu).all()):
+        return None
+    q = len(nu)
+    D, v, der = np.asfortranarray(D1, dtype=float), np.ascontiguousarray(nu, dtype=float), np.empty(q)
+    return None if L.pydyn_csn_gradient(q, _addr(D), _addr(v), int(fast), _addr(der)) else der
+
+
+_gesvd = [None, {}, 0]            # the routine, {order: work space}, the largest number of skewness dimensions met
+
+
+def _dgesvd():
+    """The address of ``dgesvd``: the reference LAPACK's, else that of scipy."""
+    if _gesvd[0] is None:
+        from . import reflapack as _rl
+        if _rl.available():
+            _gesvd[0] = ctypes.cast(_rl._LIBS[1].dgesvd_, _vp).value
+        else:
+            try:
+                from scipy.linalg import cython_lapack
+                name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
+                name.restype, name.argtypes, ptr.restype, ptr.argtypes = ctypes.c_char_p, [ctypes.py_object], _vp, [ctypes.py_object, ctypes.c_char_p]
+                cap = cython_lapack.__pyx_capi__["dgesvd"]
+                sig = name(cap)
+                _gesvd[0] = False if b"int64" in sig or b"long" in sig else ptr(cap, sig)
+            except (ImportError, AttributeError, KeyError):
+                _gesvd[0] = False
+    return _gesvd[0]
+
+
+def _svd_work(fn, n):
+    """The workspace ``dgesvd('S', 'S')`` asks for, as Octave's calls query it."""
+    k = _gesvd[1].get(n)
+    if k is None:
+        f = ctypes.CFUNCTYPE(None, *[_vp] * 14, ctypes.c_size_t, ctypes.c_size_t)(fn)
+        a, wq = np.zeros((max(1, n * n), 1)), np.zeros(1)
+        i, m, info = ctypes.c_int(n), ctypes.c_int(-1), ctypes.c_int(0)
+        S, r = ctypes.c_char(b"S"), ctypes.byref
+        ad = lambda x: ctypes.cast(ctypes.byref(x), _vp)                               # noqa: E731
+        del r
+        f(ad(S), ad(S), ad(i), ad(i), _addr(a), ad(i), _addr(a), _addr(a), ad(i), _addr(a), ad(i), _addr(wq), ad(m), ad(info), 1, 1)
+        k = _gesvd[1][n] = max(1, int(wq[0]))
+    return k
+
+
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False):
+    """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
+    leaves the filter (``"columns"`` where it does because of two skewness dimensions in Octave's mvncdf), or None when the Python code has to run.
+    ``seen`` (as ``Y``): True where there is an observation, None for complete data;
+    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    fn = _dgesvd()
+    if not fn:
+        return None
+    n, (pp, smpl), ne = len(a), Y.shape, len(nu_e)
+    F = [np.asfortranarray(x, dtype=float) for x in (Y, np.ascontiguousarray(a, dtype=float), P, T)]
+    z = np.ascontiguousarray(z, dtype=np.int32)
+    H = np.asfortranarray(np.broadcast_to(np.asarray(H, float), (pp, pp)))
+    F2 = [np.asfortranarray(x, dtype=float) for x in (H, mu_e, S_e, GS_e, D22, nu_e)]
+    lik, top = np.empty(smpl), ctypes.c_int()
+    nseen = rows = None
+    if seen is not None:
+        nseen = np.ascontiguousarray(seen.sum(axis=0), dtype=np.int32)
+        rows = np.asfortranarray(np.argsort(~seen, axis=0, kind="stable"), dtype=np.int32)       # the observed ones first
+    seen_at = [None if x is None else _addr(x) for x in (nseen, rows)]
+    q = max(_gesvd[2], n + 8 * ne)
+    lwork = _svd_work(fn, n)
+    while True:
+        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), _addr(F2[0]), int(predicted), *seen_at, *map(_addr, F2[1:]),
+                                   kalman_tol, int(bool(rescale)), prune_tol, cdf, int(fast), fn, lwork, q, _addr(lik), ctypes.addressof(top))
+        if st != 3 or q > n + ne * smpl:
+            break
+        q = min(2 * q, n + ne * smpl + 1)
+    if st == 0:
+        _gesvd[2] = max(_gesvd[2], top.value)
+        return lik
+    return False if st == 1 else "columns" if st == 5 else None

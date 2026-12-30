@@ -28,6 +28,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import posterior
+from . import palettes
 from .plotting import DECOMP_COLORS, STYLES, layout, save  # noqa: F401  (save re-exported for convenience)
 
 __all__ = ["plot_mode_check", "plot_priors", "plot_posteriors", "posterior_density_data", "plot_trace", "trace_data",
@@ -132,17 +133,16 @@ def trace_data(mc, names=None) -> dict:
     return {name: d[:, :, j] for j, name in enumerate(names)}
 
 
-def plot_trace(mc, names=None, style="pydyn", title="Trace plots"):
-    """Draws of every chain against the iteration number, one panel per parameter (at most eight
-    chains: the palette is not cycled)."""
+def plot_trace(mc, names=None, style="pydyn", title="Trace plots", palette=None):
+    """Draws of every chain against the iteration number, one panel per parameter; ``palette``: see ``docs/PALETTES.md``."""
     data = trace_data(mc, names)
     nb = next(iter(data.values())).shape[0]
-    if nb > len(DECOMP_COLORS):
-        raise ValueError(f"plot_trace draws at most {len(DECOMP_COLORS)} chains; select chains first")
+    got = palettes.Scheme(palette).assign(range(1, nb + 1), hatch_from=0)
+    colours = [got[str(b + 1)][0] for b in range(nb)]
     panels = []
     for name, x in data.items():
         t = np.arange(1, x.shape[1] + 1)
-        panels.append((name, [(t, x[b], b, f"chain {b + 1}") for b in range(nb)], []))
+        panels.append((name, [(t, x[b], dict(color=colours[b], ls="-", lw=1.0), f"chain {b + 1}") for b in range(nb)], []))
     return _grid(panels, style, title)
 
 

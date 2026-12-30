@@ -1,0 +1,12 @@
+var y c;
+varexo e;
+model;
+exp(y) = 3 + 0.1*c + 0.1*y(-1) + e;
+c = 0.5*y^3 + 0.2*c(-1);
+end;
+options_.jacobian_flag = false;
+options_.solve_tolf = 1e-3;
+initval; y=3; c=1; e=0; end;
+shocks; var e; stderr 0.1; end;
+stoch_simul(order=1, irf=0, noprint);
+fprintf('%.17g\n', oo_.dr.ys, oo_.dr.ghu);

@@ -260,6 +260,8 @@ def core(sim, endo, exo, ss, xss, periods):
         return sim.core(endo, exo, ss, xss, periods)[:2]
     if stack != 7 or int(o["solve_algo"]) != 9:              # any other solver: the perfect foresight command's
         return sim.core(endo, exo, ss, xss, periods)[:2]
+    from .steady import refuse_numerical_jacobian
+    refuse_numerical_jacobian(m, "extended_path (ep.solve_algo=9)")
     n = m.n_endo
     problem = sim.problem(ss)
     y0, yT = _pf._boundaries(m, endo, periods)

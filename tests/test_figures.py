@@ -14,6 +14,8 @@ import figcompare  # noqa: E402
 
 import pydyn  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("dynare_density_grid")            # references with densities (tests/conftest.py)
+
 REF = Path(__file__).resolve().parent.parent / "reference" / "fig"
 OO = Path(__file__).resolve().parent.parent / "reference" / "oo"
 needs_pp = pytest.mark.skipif(not os.environ.get("DYNARE_PREPROCESSOR"), reason="DYNARE_PREPROCESSOR not set")
@@ -38,7 +40,7 @@ def _run(case, tmp_path, **kw):
 def test_figures_match_dynare(case, tmp_path):
     with warnings.catch_warnings():         # fig_est1's forecast reaches forecast-hpd-bands-trend: compare with Dynare's bands
         warnings.simplefilter("ignore", pydyn.DynareBugWarning)
-        res = _run(case, tmp_path, replicate_dynare_bugs=case in ("fig_est1", "fig_rec1"))
+        res = _run(case, tmp_path, replicate_dynare_bugs=case in ("fig_est1", "fig_rec1", "fig_sd2"))
     # fig_est1: mode_check.m's grid is union(z1, z2) with z1 ending at the mode; one ulp decides whether the two copies of the
     # mode are one point or two (21 or 22 points), which the last bit of the mode decides: copies one ulp apart are merged
     assert figcompare.diff(res, REF / f"{case}_fig.mat", CASES[case], merge_ulp_grid=case == "fig_est1") == []

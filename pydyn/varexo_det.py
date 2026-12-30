@@ -25,6 +25,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _ckernel
+from .dynare_bugs import dynare_bug
 from .perturbation import dr_ordering
 
 
@@ -48,11 +49,14 @@ def _dense_derivs(model, order, ys):
     return H
 
 
-def decision_rules(model, dr, length=None):
+def decision_rules(model, dr, length=None, *, loglinear=None, replicate_dynare_bugs=None):
     """Add ``ghud`` (and, if ``dr`` holds second-order rules, ``ghxud``, ``ghuud``, ``ghudud``) to a
     copy of the decision-rule dict ``dr`` (``pydyn.first_order(m).as_dr()`` or ``pydyn.k_order``),
     as ``stochastic_solvers.m`` does. ``ghud`` etc. are lists indexed from 0 (Dynare's ``ghud{1}`` is
     ``ghud[0]``); ``ghudud[(j, k)]`` holds Dynare's ``ghudud{j+1,k+1}`` for ``j <= k``.
+
+    With ``loglinear`` (default: the .mod file's option) ``ghud`` is in log deviations for the logged variables, as ``ghx`` and ``ghu``
+    are.  Dynare leaves it in levels (``loglinear-varexo-det-levels``; ``replicate_dynare_bugs``, default: the model's).
 
     ``length`` overrides ``exo_det_length``. Order 3 is refused: Dynare uses its k-order solver there,
     which computes no varexo_det terms."""
@@ -76,6 +80,14 @@ def decision_rules(model, dr, length=None):
     ys = np.asarray(dr["ys"], float)
     ghx = np.asarray(dr["ghx"], float)
     ghu = np.asarray(dr["ghu"], float)
+    from . import options as _opt
+    logged = order == 1 and (_opt.stoch_options(model).get("loglinear", False) if loglinear is None else loglinear)
+    if logged:
+        # stochastic_solvers.m computes ghud from the derivatives in levels, before any log transformation, and nothing transforms
+        # it afterwards
+        from .perturbation import first_order, log_mask
+        level = first_order(model, loglinear=False).as_dr()
+        ys, ghx, ghu = (np.asarray(level[k], float) for k in ("ys", "ghx", "ghu"))
     gx = ghx[nstatic + npred:, :]                       # dr.gx: rows of the forward-looking variables
     Gy = ghx[nstatic:nstatic + nspred, :]               # dr.Gy (hx)
     g1 = _dense_derivs(model, 1, ys)
@@ -93,6 +105,11 @@ def decision_rules(model, dr, length=None):
     ghud = [-M1 @ fudet]
     for i in range(1, Lc):
         ghud.append(-M2 @ ghud[i - 1][n - nsfwrd:, :])
+    if logged:
+        scale = np.where(log_mask(model), ys, 1.0)[order_var][:, None]
+        replicate = getattr(model, "_replicate_dynare_bugs", False) if replicate_dynare_bugs is None else replicate_dynare_bugs
+        if any(np.any((g != 0) & (scale != 1)) for g in ghud) and not dynare_bug("loglinear-varexo-det-levels", replicate, model):
+            ghud = [g / scale for g in ghud]
     dr["exo_det_length"] = L
     dr["ghud"] = ghud
     if order == 2:

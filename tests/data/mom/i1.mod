@@ -1,0 +1,16 @@
+var c k n z y inv b; varexo ez eb; parameters alph bet del rho gam rhob;
+alph=0.33; bet=0.99; del=0.025; rho=0.9; gam=1.5; rhob=0.5;
+model;
+exp(b)*c^(-gam)=bet*exp(b(+1))*c(+1)^(-gam)*(alph*exp(z(+1))*k^(alph-1)*n(+1)^(1-alph)+1-del);
+n=(1/3)*((1-alph)*exp(z)*(k(-1)/n)^alph*c^(-gam)/((1-alph)*(STEADY_STATE(k)/STEADY_STATE(n))^alph*STEADY_STATE(c)^(-gam)))^0.5;
+y=exp(z)*k(-1)^alph*n^(1-alph);
+c+inv=y; k=(1-del)*k(-1)+inv;
+z=rho*z(-1)+ez; b=rhob*b(-1)+eb;
+end;
+steady_state_model; z=0; b=0; n=1/3; k=n*((1/bet-1+del)/alph)^(1/(alph-1)); inv=del*k; y=k^alph*n^(1-alph); c=y-inv; end;
+shocks; var ez; stderr 0.01; var eb; stderr 0.02; corr ez, eb = 0.2; end;
+varobs c n inv;
+v1=0.004*0.95.^(0:3);
+matched_irfs; var c; varexo ez; periods 1:4, 6; values (v1), 0.003; weights 1000, 500; var n; varexo ez; periods 1:3; values 0.002; var inv; varexo eb; periods 2, 4; values -0.01, -0.008; weights 10, 20; end;
+estimated_params; rho,0.85,0,0.999; gam,1.4,0.1,10; alph,0.32,0.05,0.9; stderr ez,0.012,0,1; end;
+method_of_moments(mom_method=irf_matching, mode_compute=4, nograph);

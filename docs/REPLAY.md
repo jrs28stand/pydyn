@@ -18,7 +18,7 @@ generators:
 * **pydyn side.**  The code that draws calls `replay.randg(a, sz, cls)` and `replay.rande(sz, cls)` with the arguments Octave's own
   code uses (`pydyn.prior_sampler.gamrnd` is `theta * randg(k, [1 1], "double")` for scalars, `theta(valid) .* randg(k(valid),
   "double")` for vectors, as the statistics package; `betarnd` makes the call for `a`, then the one for `b`; `wblrnd` is
-  `lambda .* rande(sz) .^ (1 ./ k)`).  Normally these return numbers of a numpy generator (`replay.seed(s)` reseeds it).
+  `lambda .* rande(sz) .^ (1 ./ k)`; the sampler of `olsgibbs`, `pydyn/semistructural/gibbs.py`, calls `randg` once per draw).  Normally these return numbers of a numpy generator (`replay.seed(s)` reseeds it).
 * **The switch.**  Replay is never on by default.  Turn it on explicitly: `with replay.using("recording.txt"):` (tests),
   `replay.activate(path)` / `replay.deactivate()`, or the environment variable `PYDYN_REPLAY_FILE` (read when a generator is first
   called; the acceptance runner sets it per test from `PYDYN_ACCEPT_REPLAY_DIR`).  While a recording is active the calls return
@@ -43,6 +43,7 @@ support), so a recording is used up exactly when Dynare's run is.
 
 `/home/claude/accept_ref` was made without recording.  The tests whose Dynare run draws from those priors were run again with
 `PYDYN_ACCEPT_RECORD_DIR=/home/claude/accept_ref_replay` (and `PYDYN_ACCEPT_TEX_DIR=/home/claude/accept_ref_replay/_tex`) and
+(The two `estimation/univariate/bayesian*` files draw through `olsgibbs` and are recorded in the same way.)  The references
 live in the **override folder** `/home/claude/accept_ref_replay` (same layout as `accept_ref`: `<test>.json/.mat/.log`,
 `<test>.replay.txt`, `_tex/<test>/...`).  `tools/accept_ref_overrides.json` lists the test ids; for those `accept_compare.py`
 reads the reference (and the .tex files) from the override folder and `accept_pydyn.py` replays `<test>.replay.txt` (set
@@ -73,3 +74,11 @@ them, `<fname>_endogenous_variables_prior_draws.mat` (first and second order mom
 * Replay is a tool of the reference comparison.  A user's `pydyn.dynare()` run draws gamma, beta, inverse gamma and Weibull priors
   from numpy's generator, because Octave's `randg` is not seeded by Dynare and no number can be reproduced; set
   `PYDYN_REPLAY_FILE` to follow a recording made with `tools/replay_octave`.
+
+## A reference with the k-order jobs in a fixed order
+
+`particle/dsge_base_Liu_West` is in the override list for another reason: stock Dynare does not repeat itself on it (`docs/ONLINE.md`).
+Its reference was made with
+
+    tools/fixed_order_korder_mex.sh /home/claude/dl/src72 /home/claude/accept_ref_replay/_mex
+    PYDYN_ACCEPT_MEX_DIR=/home/claude/accept_ref_replay/_mex python tools/accept_octave.py --out /home/claude/accept_ref_replay --only particle/dsge_base_Liu_West

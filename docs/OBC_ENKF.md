@@ -53,16 +53,36 @@ likelihood. The defaults of existing runs are unchanged.
 | `orthogonal` | on | Shocks are uncorrelated in the sample with the state variables and last period's shocks. Makes the linear filter and smoother exact for any N above the number of states and shocks. Seed sd on NKM 0.135 against 0.52 without. |
 | `seed` | 0 | The same draws are used at every parameter value. |
 | `max_failures` | 0.05 | Largest share of members that may have no solution in one period before the point is rejected. See below. |
+| `guided_start` | on | With `density = importance` only: the density of the first period uses members chosen with the first data in view (below). |
 | `clip` | 0 (off) | Pulls in members far outside the 2.5–97.5% range. Try it if results get worse with more members. |
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
 | `burnin` | 0 | Extra constrained periods before the sample. |
+| `initial_scale` | 1 | OBC models only: standard deviations of the starting distribution, relative to the unconditional one (0 to 1). With states near a unit root many starting members may have no solution at the bound, and the point is rejected; a smaller value avoids that. It changes the model's assumption about the start, and so the likelihood. |
 | `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. The NKM and bf figures with four steps are in docs/OBC_RECOVERY.md (study 1); the `importance` column of the first-order table below is older, measured with two. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
 **Why `gaussian` is the default (settled 23 December 2026).** Near a bound `importance` is usually more accurate. Rms error of
 likelihood differences, three data sets each, 1% measurement error (measured in pydyn, `gaussian` against `importance`): nk 1.7-2.2
 against 0.5-0.7, NKM 0.6-3.1 against 0.15-1.15, bf 9.4 against 5.1. But it was twice as bad on one bf data set (8.2 against 3.8;
 the sampler is not the cause, the ensemble after its Gaussian updates is wrong, and `gaussian`'s errors happen to cancel there), costs 3 to 8 times more, needs measurement error on every series, and adds noise where the bound never binds.
+
+**The first period with `importance` (changed on 26 December 2026).** The members of the start ignored the data. With many persistent states
+hardly any of them was near the first data, and that period's density was far too low. Repeat such estimates. Test model as in
+docs/OBC_PARTICLE.md (21 states, 12 series, 60 periods, no bound in reach), error against the exact log likelihood:
+
+| Members | Before: mean / sd | Now: mean / sd | Seconds, before / now |
+|---|---|---|---|
+| 400 | -51 / 18 | -0.2 / 0.8 | 3.5 / 4.0 |
+| 2,000 | -33 / 10 | -0.2 / 0.3 | 19.8 / 19.6 |
+
+Only this one density changes. Separate members are drawn for it, as the particle filter draws its start (docs/OBC_PARTICLE.md, "Start of the sample"). The
+ensemble itself, its filtered values and all later periods are the same as before. On `nk`, at the bound, the mean ratio of this density to the
+exact value is 1.001 to 1.026 (at most 1.8 standard errors from 1; 50 members, 500 seeds). It also works with two constraints, at order 2 and
+for smooth models (`enkf_guided_start`). Not covered: `burnin` and `obc_method = 'occbin'`, which keep the old start. The default `gaussian` density never had the
+problem (error -0.01 on this model) and is unchanged.
+
+The same start is used by the reference filter `enkf.particle_filter(..., proposal='guided')` (2,000 particles: -46 before, -0.2 now; `guided_start=False` gives
+the old results).
 
 ## Design notes
 
@@ -71,7 +91,7 @@ the sampler is not the cause, the ensemble after its Gaussian updates is wrong, 
 - **Update**: one linear gain for all carried components (first-order, second-order, news effects, totals). Updated
   members therefore need not satisfy the model's nonlinear identities exactly.
 - **Draws and reproducibility**: the shocks are orthogonalised against the *state variables* and last period's shocks
-  only, by a singular value decomposition that damps nearly dependent directions smoothly (no rank cut-off).
+  only, with a smooth damping of nearly dependent directions (no rank cut-off).
   Orthogonalising against every carried row was tried and removed: at second order the nearly dependent second-order rows
   magnified rounding, and the likelihood differed by about 1 between processes at the same parameters.
 - **Smoothness in the parameters**: with `lcp`, smooth at steps of 4e-7. With the `regime` formulation (the `auto` choice
@@ -159,7 +179,27 @@ densities) found the ensemble filter's estimates as good as the particle filter'
 
 ## Speed
 
-Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
+Since 29 December 2026 the filter's period loop is compiled (`pydyn/enkf_kernel.py`, `_ckernels/obc.c`; default mode, orders 1 and 2, `update = sqrt`,
+`density = gaussian`, no `clip`, `rotation` or `unbiased`; everything else runs the Python loop). The method, the draws and the tolerances are the same: the log
+likelihood differs by about 1e-14 of its size, less than when the parameters move by one unit in the last place. Without measurement error both
+versions are uncertain by up to 1e-7 for that reason. `PYDYN_OBC_KERNEL=0` runs the Python code. Medium-scale model: Smets-Wouters with the bound and a
+financial block (39 variables, 16 states, 10 shocks, 10 series, 110 quarters, the bound binding in 35% of them).
+
+Milliseconds of processor time per likelihood, 400 members, old and new code in turn on a busy machine:
+
+| | before | now |
+|---|---|---|
+| NKM, `regime` / `lcp` | 129 / 115 | 16 / 21 |
+| NKM order 2, `regime` / `lcp` | 170 / 149 | 41 / 38 |
+| NKM, `regime`, 1,000 members | 270 | 33 |
+| medium-scale model, order 1 | 339 | 42 |
+| the same with nonzero second-order terms, order 2 | 2,283 | 197 |
+
+What is left at order 1 on the medium-scale model: about 40% the bound (regimes of 44,000 members), 20% the orthogonal draws, 15% model solution and matrices, 25% the rest.
+A likelihood evaluation computes the filtered means only when they are read; `run_filter` takes about 1.4 times as long. A model with many more states costs more
+(119 variables, 56 states: 725 before, about 100 now).
+
+The figures before that. Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
 smallest gains are within the noise):
 
 | | N=100 | N=400 | N=1000 |

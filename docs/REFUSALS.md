@@ -80,7 +80,7 @@ Result of the pass (`tools/accept_pydyn.py` then `tools/accept_compare.py`, scop
 | prior_posterior_function | `estimation/system_prior_restriction/Gali_2015`, `examples/estimation/gali_2015`, `prior_posterior_function/fs2000_prior_posterior_function` | refused | M-L: runs a user function on prior/posterior draws with the whole `M_/options_/oo_/estim_params_/bayestopt_/dataset_` set. |
 | the `prior` command | `gsa/ls2003prior` | refused | M: `prior plot|table|moments|simulate|optimize` (`matlab/cli/prior.m`: `prior_sampler`, `optimize_prior`, tables). Not part of the gsa toolbox, so not reclassified. |
 | system('pdflatex') | `identification/as2007/as2007`, `identification/correlated_errors/fs2000_corr` | refused | S, but a policy decision: pydyn does not run external programs. These files call it at the end for the LaTeX report only. Decision needed (accept `system` of a pdflatex whitelist as a no-op that writes nothing, or leave refused). |
-| identification: diffuse filter, parameter_set=posterior_mode | `identification/ident_unit_root/ident_unit_root`, `optimal_policy/Ramsey/Ramsey_Example_estimation` | refused | M (diffuse) and S-M (posterior mode). Identification orders 2-3 are parked; these two are not. |
+| identification: diffuse filter, parameter_set=posterior_mode | `identification/ident_unit_root/ident_unit_root`, `optimal_policy/Ramsey/Ramsey_Example_estimation` | refused | M (diffuse) and S-M (posterior mode). Identification orders 2-3 are done; these two are open. |
 | lyapunov=fixed_point (lyapunov_fp) | `kalman/lyapunov/fs2000_lyap` | refused | M: refused on purpose (`option_policy.py`): Dynare's fixed-point iteration differs from the doubling algorithm by 1.6e-8 relative in smoothed variables, so honouring it needs the iteration itself in every place that computes the initial covariance. |
 | oo_.FilteredVariablesShockDecomposition | `kalman_filter_smoother/check_variable_dimensions/fs2000_ML` | refused | M; also in `accept_known.json` as a Dynare quirk (stored steady state not a steady state at the final parameters). |
 | smoother_redux | `kalman_filter_smoother/fs2000_smoother_redux`, `kalman_filter_smoother/trend_cycle_smoother_redux`, `occbin/filter/NKM_calib_smoother` | refused | M: the reduced-state smoother (also used by occbin `NKM_calib_smoother`). |
@@ -450,13 +450,13 @@ Scope entries in `tools/accept_scope_pydyn.json` (feature, ids and an `expect` r
 
 | toolbox | files |
 |---|---|
-| method of moments (`method_of_moments`, `matched_moments`, `matched_irfs`) | 24 |
+| method of moments (`method_of_moments`, `matched_moments`, `matched_irfs`) | 24, ported since: `docs/METHOD_OF_MOMENTS.md` |
 | global sensitivity analysis (`dynare_sensitivity`) | 3 |
 | `irf_calibration` / `moment_calibration` | 1 |
-| Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`) | 11 |
+| Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`): ported on 25 December 2026, `docs/MS_SBVAR.md` | 0 |
 | BVAR (`bvar_density`, `bvar_forecast`; `bvar_and_dsge` first meets a data-file `clear`) | 2 |
 | partial information solution | 4 |
-| skewed shocks, skewed Kalman filter | 4 |
+| skewed shocks, skewed Kalman filter (ported 25 Dec 2026) | 4 |
 | reporting package (first meets a dseries frequency mix in its data preparation) | 1 |
 | balanced growth path package | 2 |
 | `plot_contributions` (first meets a dseries parse/index gap) | 2 |
@@ -549,7 +549,7 @@ Run with `tools/accept_pydyn.py --out /home/claude/sweep_obc --jobs 1 --force --
 - `estimation/fs2000`: stopped at `prior_posterior_statistics('prior', dataset_, ...)` in this pass (see Pass rf7a, where it is done).
 - OccBin smoother options not ported (refused with a message): `filtered_vars`/`filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, the diffuse filter.
 - `occbin/filter/NKM` and `occbin/ppf/swpkfppf`: Dynare itself timed out in the reference run.
-- `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error.
+- `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error. (Since 29 December only `filter_decomposition`, and a diffuse phase together with correlated measurement errors: `OPTIONS_REFUSED.md`.)
 
 Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, or leave); (2) `deltaM` is stored as a row here and as a column in Dynare (pre-existing); (3) `load_results_after_load_mh` recomputes and restores; (4) the v7.3 reader's limits.
 

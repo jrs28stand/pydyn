@@ -44,7 +44,7 @@ def test_tables_are_disjoint_and_cover_the_grammar():
     import options_audit
     gt = options_audit.statements(SRC)
     for st, s in P.SPECS.items():
-        assert s["honoured"] | s["harmless"] | s["refused"] == set(gt[st]), st
+        assert (s["honoured"] | s["harmless"] | s["refused"]) - P.PYDYN_OWN.get(st, frozenset()) == set(gt[st]), st
 
 
 @pytest.fixture
@@ -65,9 +65,10 @@ def test_classify(refused_simul_replic):
     assert P.classify("stoch_simul", "simul_replic") == "refused"
     assert P.classify("stoch_simul", "an_option_of_a_later_dynare") == "refused"      # unknown options are refused
     assert P.classify("plot_shock_decomposition", "plot_shock_decomp.colormap") == "harmless"
-    assert P.classify("sensitivity", "rmse") is None                                   # not a statement pydyn runs
-    why = P.check_statement("estimation", {"skewed_kalman.prune_tol": 1, "order": 1})
-    assert "skewed_kalman.prune_tol" in why and "skewed Kalman" in why and "order" not in why.split(";")[0]
+    assert P.classify("sensitivity", "rmse") == "honoured"
+    assert P.classify("a_statement_of_no_dynare", "rmse") is None                      # not a statement pydyn runs
+    why = P.check_statement("estimation", {"posterior_sampler_options.posterior_sampling_method.proposal_distribution": "x", "order": 1})
+    assert "proposal_distribution" in why and "order" not in why.split(";")[0]
 
 
 def test_refused_option_stops_the_statement(tmp_path, refused_simul_replic):

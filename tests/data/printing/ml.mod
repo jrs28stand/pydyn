@@ -1,0 +1,16 @@
+var y pi r u; varexo e_u e_r; parameters bet kap sig phi rho;
+bet=0.99; kap=0.1; sig=1; phi=1.5; rho=0.7;
+model(linear);
+y = y(+1) - (r - pi(+1))/sig;
+pi = bet*pi(+1) + kap*y + u;
+r = phi*pi + e_r;
+u = rho*u(-1) + e_u;
+end;
+shocks; var e_u; stderr 0.01; var e_r; stderr 0.005; end;
+varobs y pi;
+estimated_params;
+stderr e_u, 0.01;
+stderr e_r, 0.005;
+corr e_u, e_r, 0.0;
+end;
+estimation(datafile='simdata', mode_compute=4) y pi;

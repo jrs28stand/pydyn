@@ -8,7 +8,7 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""The numerical core of Dynare's ``identification`` statement at first order (:mod:`pydyn.params_derivs` supplies the
+"""The numerical core of Dynare's ``identification`` statement at orders 1 to 3 (:mod:`pydyn.params_derivs` supplies the
 derivatives of the perturbation solution with respect to the parameters).
 
 For one parameter point :func:`analysis` computes the Jacobians of the moments (Iskrev), of the spectrum (Qu and
@@ -25,10 +25,16 @@ Not ported (refused with NotImplementedError): orders 2 and 3 and the other case
 from __future__ import annotations
 
 import itertools
+import math
 import warnings
 
 import numpy as np
 from scipy import linalg
+
+from . import identification_display
+from . import matlab as _ml
+from .dynare_bugs import dynare_bug
+from .moments import _dyntable
 
 EPS = np.finfo(float).eps
 
@@ -76,6 +82,20 @@ def vnorm_matlab(A):
     A = np.asarray(A, float)
     if A.shape[0] == 1 and A.shape[1] > 1:
         return np.sqrt(np.sum(np.abs(A) ** 2))
+    return vnorm(A)
+
+
+def prior_mc_norm(A, replicate, run=None):
+    """The ``identification.vnorm(A)`` of the Monte Carlo part of ``identification/run.m`` (norms of the columns of the standardised
+    derivatives).  Where only one derivative row is non-zero, Dynare's norm runs along the row (bug ident-prior-mc-one-row-norm), and with
+    one parameter too it stops (ident-prior-mc-one-row-stop)."""
+    A = np.asarray(A, float)
+    if A.shape == (1, 1):
+        if dynare_bug("ident-prior-mc-one-row-stop", replicate, run):
+            raise ValueError("idx(1): out of bound 0 (dimensions are 1x0)")
+    elif A.shape[0] == 1 and A.shape[1] > 1:
+        if dynare_bug("ident-prior-mc-one-row-norm", replicate, run):
+            return vnorm_matlab(A)
     return vnorm(A)
 
 
@@ -178,12 +198,20 @@ def _find(mask):
 
 
 # ---------------------------------------------------------------------------------------------------- checks.m
-def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
+def _right_vectors(M):
+    """The right singular vectors of ``M`` as columns."""
+    return linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+
+
+def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
     """``identification.checks``: returns a dict with cond, rank, ind0 (1 x p), indno (ixno x p), ino, Mco, Pco, jweak,
     jweak_pair (Dynare's names)."""
     X = np.asarray(X, float)
     if X.size == 0:
         return _empty_checks(param_nbr)
+    K = None
+    if stack is not None:                   # (K, tol): the rank and the null space come from K, the collinearity from the Gram matrix X
+        K, stack_tol = stack
     if tol_rank is None or isinstance(tol_rank, str):
         tol_rank = max(X.shape) * np.spacing(np.linalg.norm(X, 2)) if X.size else 0.0
     if tol_sv is None:
@@ -203,9 +231,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     nonzero = (lambda ind: Xpar[np.ix_(ind, ind)]) if test_flag == 3 else (lambda ind: Xpar[:, ind])
     Xn = nonzero(ind1)
     M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
-    ee1 = linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+    ee1 = _right_vectors(M if K is None else K[:, ind1])
     condX = cond(M)
-    rankX = rank(X, tol_rank)
+    rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
     icheck = False
     if param_nbr > 0 and rankX < rankrequired:
         ee0 = np.arange(rankX, M.shape[1])
@@ -219,9 +247,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     if icheck:
         Xn = nonzero(ind1)
         M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
-        ee1 = linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+        ee1 = _right_vectors(M if K is None else K[:, ind1])
         condX = cond(M)
-        rankX = rank(X, tol_rank)
+        rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
     ind0 = np.zeros(param_nbr)
     ind0[ind1] = 1
     if test_flag in (0, 3):
@@ -503,9 +531,123 @@ class IdentificationWarning(UserWarning):
     pass
 
 
+def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False):
+    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`."""
+    from .pruned_octave import pruned_system
+    indx = nstatic + np.arange(nspred)
+    o = {"qz_criterium": 1 + 1e-6, "lyapunov_complex_threshold": 1e-15, "lyapunov_doubling_tol": 1e-16, "schur_vec_tol": 1e-11}
+    if derivs is not None:
+        derivs = dict(derivs, dYss=np.hstack([np.zeros((derivs["dYss"].shape[0], nsc)), derivs["dYss"]]), n_shock_params=nsc)
+    r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
+                      system=True)
+    out = {**r, "indx": indx, "indy": indy}
+    out["Var_yi"] = np.stack(r["Var_yi"], axis=2) if nlags else np.zeros((*r["Var_y"].shape, 0))
+    sd = np.sqrt(np.diag(r["Var_y"]))
+    sy = np.outer(sd, sd)
+    if useautocorr:
+        out["Corr_yi"] = out["Var_yi"] / sy[:, :, None]
+    if derivs is not None:
+        out["dVar_yi"] = np.stack(r["dVar_yi"], axis=2)
+        if useautocorr:
+            dsd = 0.5 / sd[:, None] * np.einsum("iij->ij", r["dVar_y"])
+            dsy = dsd[:, None, :] * sd[None, :, None] + sd[:, None, None] * dsd[None, :, :]
+            out["dCorr_yi"] = (out["dVar_yi"] * sy[:, :, None, None] - dsy[:, :, None, :] * out["Var_yi"][:, :, :, None]) / (sy * sy)[:, :, None, None]
+    return out
+
+
+def _legacy_second_derivatives(model_derivatives, cols, n, nm):
+    """``vec(g2)`` and ``dg2`` (one column per model parameter) in Dynare's old layout: ``n x nz^2``, every symmetric entry."""
+    g, dvals = model_derivatives
+    rows, c, v = g[1]
+    nz = len(cols)
+    pos = np.full(max(cols) + 1, -1)
+    pos[cols] = np.arange(nz)
+    a, b = pos[c[:, 0]], pos[c[:, 1]]
+    out = []
+    for vals in [v] + [d[1] for d in dvals]:
+        m = np.zeros(n * nz * nz)
+        m[rows + n * (a * nz + b)] = vals
+        m[rows + n * (b * nz + a)] = vals
+        out.append(m)
+    return out[0], np.stack(out[1:], axis=1) if nm else np.zeros((n * nz * nz, 0))
+
+
+def _legacy_third_derivatives(model_derivatives, cols, n, derivatives=False):
+    """``vec(g3)`` of ``legacy_dynamic_g3.m``: ``n x nz^3``, each symmetric entry once; with ``derivatives`` one column per model parameter."""
+    g, dvals = model_derivatives
+    rows, c, v = g[2]
+    nz = len(cols)
+    pos = np.full(max(cols) + 1, -1)
+    pos[cols] = np.arange(nz)
+    at = rows + n * ((pos[c[:, 0]] * nz + pos[c[:, 1]]) * nz + pos[c[:, 2]])
+    m = np.zeros((n * nz**3, len(dvals) if derivatives else 1))
+    for j, vals in enumerate([d[2] for d in dvals] if derivatives else [v]):
+        m[at, j] = vals
+    return m if derivatives else m[:, 0]
+
+
+class _SpectrumStack:
+    """The derivatives of the spectrum at all the frequencies stacked, ``K``, with ``K'K`` equal to Dynare's ``dSPECTRUM``: the rank is
+    taken from ``K``, whose rounding errors are those of the derivatives, not from their summed product (bug
+    ident-spectrum-rank-rounding).  Only the triangular factor of the QR decomposition of ``K`` is kept."""
+
+    def __init__(self, tot, nf):
+        self.nf, self.rows, self.R, self.parts, self.pending = nf, 0, np.zeros((0, tot)), [], 0
+
+    def add(self, dO, ig):
+        """``dOmega`` at frequency ``ig`` of the half grid: (elements, parameters); the other half of the circle is its conjugate."""
+        w = 1.0 if ig == 0 else math.sqrt(2.0)
+        part = np.concatenate([w * np.real(dO), w * np.imag(dO)])
+        self.rows += len(part)
+        self.pending += len(part)
+        self.parts.append(part)
+        if self.pending > 4000:
+            self._fold()
+
+    def _fold(self):
+        self.R = np.linalg.qr(np.vstack([self.R] + self.parts), mode="r")
+        self.parts, self.pending = [], 0
+
+    def result(self, dE_y=None):
+        """``(K, rows)`` of ``dSPECTRUM_NO_MEAN``, or with ``dE_y`` of ``dSPECTRUM`` (the derivatives of the mean added)."""
+        self._fold()
+        K, rows = self.R * math.sqrt(2 * np.pi / (2 * self.nf - 1)), self.rows
+        if dE_y is not None:
+            K, rows = np.linalg.qr(np.vstack([K, dE_y]), mode="r"), rows + len(dE_y)
+        return K, rows
+
+
+def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
+    """``dSPECTRUM_NO_MEAN`` of get_jacobians.m for the pruned state space of order 2 or 3: the sum over the frequencies of
+    ``dOmega'*dOmega``.  With ``analytic_derivation_mode`` 0 and -2 Dynare lets the standard deviations and correlations move the covariance
+    of the innovations only; at order 3 the rules move as well (``ghxss``, ``ghuss``, ``ghs2``), which mode 1 (``all_moves``) and -1 have."""
+    A, B, C, D, Sig = (pr[k] for k in ("A", "B", "C", "D", "Varinov"))
+    dA, dB, dC, dD, dS = (np.moveaxis(pr[k], -1, 0) for k in ("dA", "dB", "dC", "dD", "dVarinov"))
+    tot, ny, nx = len(dS), C.shape[0], A.shape[0]
+    nf = grid_nbr // 2 + 1
+    first = 0 if all_moves else nsc
+    IA = np.eye(nx)
+    S = np.zeros((tot, tot), complex)
+    for ig in range(nf):
+        z = np.exp(1j * (ig * (np.pi / (grid_nbr / 2))))
+        inv = np.linalg.solve(z * IA - A, IA)
+        CI, IB = C @ inv, inv @ B
+        T = D + CI @ B
+        Th = T.conj().T
+        t = T @ (dS @ Th)
+        dT = dD[first:] + dC[first:] @ IB + (CI @ dA[first:]) @ IB + CI @ dB[first:]
+        m = dT @ (Sig @ Th)
+        t[first:] += m + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
+        dO = np.swapaxes(t, 1, 2).reshape(tot, ny * ny).T / (2 * np.pi)
+        S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+        if stack is not None:
+            stack.add(dO, ig)
+    return np.real(2 * np.pi * S / (2 * nf - 1))
+
+
 def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspred, nsc, opts, fd=None):
-    """``identification.get_jacobians`` at order 1.  ``derivs`` is :func:`pydyn.params_derivs.perturbation_params_derivs`'s
-    result; ``indvobs`` the 0-based positions of the observables in decision-rule order.  Returns a dict."""
+    """``identification.get_jacobians``.  ``derivs`` is the result of :func:`pydyn.params_derivs.perturbation_params_derivs` (order 1) or
+    :func:`pydyn.perturbation_params_derivs.solution_derivatives` (orders 2 and 3, with the rules ``dr``); ``indvobs`` the 0-based positions of the observables in decision-rule order.  Returns a dict."""
     from .perturbation import dr_ordering
     order_var = derivs["order_var"]
     n, nexo = model.n_endo, model.n_exo
@@ -516,20 +658,40 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
     Yss = ys[order_var]
     lli = model.lead_lag_incidence
     cols = [p * n + i for p in range(3) for i in range(n) if lli[i, p]] + list(3 * n + np.arange(nexo))
+    order = int(opts.get("order", 1))
     J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), pp, ys)
     g1 = J[:, cols]
     dg1 = derivs["dg1"][:, cols, :]
     r = {}
-    r["DYNAMIC"] = np.concatenate([Yss, vec(g1)])
-    r["dDYNAMIC"] = np.vstack([derivs["dYss"], dg1.reshape(dg1.shape[0] * dg1.shape[1], nm, order="F")])
+    dyn, ddyn = [Yss, vec(g1)], [derivs["dYss"], dg1.reshape(dg1.shape[0] * dg1.shape[1], nm, order="F")]
     ghxx = derivs["ghx"]
-    r["REDUCEDFORM"] = np.concatenate([Yss, vec(ghxx), vech_dyn(ghu @ Sigma @ ghu.T)])
-    dRF = np.zeros((n * nspred + n * (n + 1) // 2, totparam))
+    red, dred = [vec(ghxx), vech_dyn(ghu @ Sigma @ ghu.T)], [("dghx", vec), ("dOm", vech_dyn)]
+    if order > 1:
+        from .perturbation_params_derivs import RULES
+        dr = derivs["dr"]
+        g2, dg2 = _legacy_second_derivatives(derivs["model_derivatives"], cols, n, nm)
+        dyn.append(g2)
+        ddyn.append(dg2)
+        if order == 3:
+            dyn.append(_legacy_third_derivatives(derivs["model_derivatives"], cols, n))
+            replicate = bool(getattr(model, "_replicate_dynare_bugs", False))
+            ddyn.append(dg2 if dynare_bug("ident-dynamic-rank-third-derivatives", replicate) else
+                        _legacy_third_derivatives(derivs["model_derivatives"], cols, n, derivatives=True))
+        for k in [k for q in range(2, order + 1) for k in RULES[q]]:
+            red.append(np.asarray(dr[k], float).ravel(order="F"))
+            dred.append(("d" + k, vec))
+    r["DYNAMIC"], r["dDYNAMIC"] = np.concatenate(dyn), np.vstack(ddyn)
+    r["REDUCEDFORM"] = np.concatenate([Yss] + red)
+    dRF = np.zeros((len(r["REDUCEDFORM"]) - n, totparam))
     for j in range(totparam):
-        dRF[:, j] = np.concatenate([vec(derivs["dghx"][:, :, j]), vech_dyn(derivs["dOm"][:, :, j])])
+        dRF[:, j] = np.concatenate([f(np.asarray(derivs[k][..., j])) for k, f in dred])
     r["dREDUCEDFORM"] = np.vstack([np.hstack([np.zeros((n, nsc)), derivs["dYss"]]), dRF])
-    pr = pruned_first_order(ghxx, ghu, Sigma, Yss, indvobs, nlags, useautocorr, nstatic, nspred,
-                            dict(derivs, nsc=nsc))
+    if order == 1:
+        pr = pruned_first_order(ghxx, ghu, Sigma, Yss, indvobs, nlags, useautocorr, nstatic, nspred,
+                                dict(derivs, nsc=nsc))
+    else:
+        pr = pruned_higher_order(derivs["dr"], Sigma, indvobs, nlags, useautocorr, nstatic, nspred, order, derivs, nsc,
+                                 bool(getattr(model, "_replicate_dynare_bugs", False)))
     r["pruned"] = pr
     r["MEAN"], r["dMEAN"] = pr["E_y"], pr["dE_y"]
     if not opts["no_identification_moments"]:
@@ -550,6 +712,8 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
         r["dMOMENTS"] = d
     else:
         r["MOMENTS"], r["dMOMENTS"] = np.zeros(0), np.zeros((0, totparam))
+    # analytic derivatives only: the rounding of numerical ones (modes -1, -2) is far above what a rank test on them tolerates
+    stack = _SpectrumStack(totparam, grid_nbr // 2 + 1) if opts["analytic_derivation_mode"] in (0, 1) else None
     if not opts["no_identification_spectrum"] and opts["analytic_derivation_mode"] == -1:
         nf = grid_nbr // 2 + 1
         dOm_all = fd(2, nlags, useautocorr, grid_nbr)
@@ -558,6 +722,13 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
             dO = dOm_all[ig * obs_nbr ** 2:(ig + 1) * obs_nbr ** 2, :]
             S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
+        r["dSPECTRUM_NO_MEAN"] = S
+        r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
+    elif not opts["no_identification_spectrum"] and order > 1:
+        all_moves = opts["analytic_derivation_mode"] == 1
+        if not all_moves and order == 3 and nsc:
+            all_moves = not dynare_bug("ident-spectrum-shock-parameters", bool(getattr(model, "_replicate_dynare_bugs", False)))
+        S = _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack)
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     elif not opts["no_identification_spectrum"] and opts["analytic_derivation_mode"] == 1 and \
@@ -589,6 +760,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
             dTf_conjt = K_obs_exo @ np.conj(dTf)
             dO = (1 / (2 * np.pi)) * deriv_abcd(Tf, dTf, Sig, dVarinov, Tf.conj().T, dTf_conjt)
             S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+            stack.add(dO, ig)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
@@ -625,11 +797,17 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
                 dOm[:, :, j] = (1 / (2 * np.pi)) * np.swapaxes(t, 1, 2).reshape(len(z), -1)   # vec(), column-major
             wc = w[a:a + chunk]
             S += np.einsum("f,fpi,fpj->ij", wc, np.conj(dOm), dOm)
+            if stack is not None:
+                for k in range(len(z)):
+                    stack.add(dOm[k], a + k)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     else:
         r["dSPECTRUM_NO_MEAN"] = r["dSPECTRUM"] = np.zeros((0, 0))
+    r["SPECTRUM_STACK"] = None
+    if stack is not None and not opts["no_identification_spectrum"]:
+        r["SPECTRUM_STACK"] = stack.result(pr["dE_y"])
     r["dMINIMAL"] = None
     r["minimal_message"] = ""
     if not opts["no_identification_minimal"]:
@@ -902,7 +1080,8 @@ def identification_options(raw, totparam_nbr, prior_exist, default_mode=0):
         o["no_identification_reducedform"] = 0
         o["no_identification_moments"] = 0
     if o["gsa_sample_file"] or o["load_ident_files"]:
-        raise NotImplementedError("identification: gsa_sample_file and load_ident_files are not supported")
+        raise NotImplementedError("identification: load_ident_files is not supported" if o["load_ident_files"] else
+                                  "identification: gsa_sample_file needs a sensitivity command run by pydyn.dynare()")
     if "diffuse_filter" in raw:                    # run.m: options_ident.lik_init = 3 overwrites any other lik_init
         o["lik_init"] = 3
     o.setdefault("lik_init", 1)
@@ -911,6 +1090,8 @@ def identification_options(raw, totparam_nbr, prior_exist, default_mode=0):
     o.setdefault("analytic_derivation", 1)
     o.setdefault("order", 1)
     o["order"] = int(o["order"])
+    if o["order"] > 1:
+        o["analytic_derivation"] = 0               # run.m: not compatible with the analytic derivatives of the likelihood
     o.setdefault("analytic_derivation_mode", default_mode)
     o["analytic_derivation_mode"] = int(o["analytic_derivation_mode"])
     if not prior_exist:
@@ -1021,8 +1202,16 @@ class Identification:
     model parameters), the solution and the Jacobians at a point (:meth:`analysis`) and the statement itself
     (:meth:`run_point`)."""
 
-    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None):
+    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None, sample=None):
         self.rng = rng
+        #: the parameter names of the printed text, or None (nothing is printed); ``noprint`` silences dyntable's tables
+        self.printer, self.noprint = None, False
+        #: identification.run's argument pdraws0 (the sensitivity analysis) or the sample of gsa_sample_file: the draws of the Monte
+        #: Carlo part, one per row
+        self.sample = None if sample is None else np.atleast_2d(np.asarray(sample, float))
+        if self.sample is not None:
+            raw_options = {**dict(raw_options or {}), "prior_mc": self.sample.shape[0], "load_ident_files": 0, "gsa_sample_file": 0}
+        self.max_bytes = 1e8                               # options_.MaxNumberOfBytes
         self.posterior_getter = posterior_getter           # get_posterior_parameters(type, est) of the running .mod file
         from .estimation import Estimation
         self.model = model
@@ -1062,6 +1251,7 @@ class Identification:
         self.indvobs = inv[[model._ie[v] for v in self.varobs]]
         self.nstatic, self.nspred = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist)
+        self._check_skewed_shocks()
         self.tex_sink = None          # set by pydyn.dynare() when options_.TeX is on: called as tex_sink(ident, pars, cosnJ)
         self.tittxt = ""              # options_ident.tittxt: the title text of the analysis at hand
         self._pers = {}
@@ -1074,10 +1264,28 @@ class Identification:
                 "identification.run: discretionary_policy and ramsey_policy require analytic_derivation_mode=-1. Resetting the option."]
         if self.prior_exist and not self.est.prior.is_bayesian:
             self.opts["prior_mc"] = 1                 # only bounds in estimated_params: one single point
-        if self.opts["order"] != 1:
-            raise NotImplementedError("identification: orders 2 and 3 are not ported (order=1 only)")
+        if self.opts["order"] not in (1, 2, 3):
+            raise NotImplementedError("identification: order must be 1, 2 or 3 (Dynare's pruned state space goes up to order 3)")
         if self.opts["analytic_derivation_mode"] not in (0, 1, -1, -2):
             raise NotImplementedError("identification: analytic_derivation_mode must be 0, 1, -1 or -2")
+
+    def _check_skewed_shocks(self):
+        """The checks of ``dynare_estimation_init.m``, which +identification/run.m calls, for skewed shocks."""
+        from .skewed_kalman import SkewedFilterError, check_options
+        algo = self.raw.get("kalman_algo", getattr(self.model, "_kalman_algo", 0))
+        estimated = self.prior_exist and bool(self.est._groups["sx"])
+        try:
+            check_options({"kalman_algo": algo}.get, len(self.model.Skew_e) > 0, estimated)
+        except SkewedFilterError as exc:
+            raise ValueError(str(exc)) from None
+        if int(np.ravel(algo)[0] or 0) == 5 and self.opts["analytic_derivation"]:
+            raise ValueError("analytic derivation is incompatible with pruned skewed Kalman filter")
+        if self.opts["order"] > 1:
+            from .skewed_kalman import warn_ignored
+            warn_ignored(self.model, "identification at order > 1")
+        if estimated:
+            raise NotImplementedError("the skewness of a shock is not among the parameters that can be analysed (Dynare 7.2 stops with "
+                                      "nonconformant arguments): take the skew lines out of estimated_params")
 
     def tex_names(self):
         """``options_ident.name_tex`` (run.m, get_the_name.m): the TeX names of the parameters studied."""
@@ -1192,9 +1400,16 @@ class Identification:
                     raise NotImplementedError("identification: the steady-state file changes parameter values although "
                                               "analytic_derivation_mode is 0 or 1 (Dynare's analytic derivatives are then "
                                               "wrong); use analytic_derivation_mode=-2")
-                d = perturbation_params_derivs(m, self.indpmodel, self.indpstderr, self.indpcorr, ys=ys, params=pp,
-                                               numerical=numerical,
-                                               kron=self.opts["analytic_derivation_mode"] == 1)
+                if self.opts["order"] > 1:
+                    from .perturbation_params_derivs import solution_derivatives
+                    dr = self._higher_rules(ys, pp, Sigma)
+                    d = solution_derivatives(m, dr, Sigma, self.indpmodel, self.indpstderr, self.indpcorr, order=self.opts["order"], params=pp,
+                                             mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))
+                    d["dr"], d["ghx"], d["ghu"] = dr, np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+                else:
+                    d = perturbation_params_derivs(m, self.indpmodel, self.indpstderr, self.indpcorr, ys=ys, params=pp,
+                                                   numerical=numerical,
+                                                   kron=self.opts["analytic_derivation_mode"] == 1)
             except (SteadyStateError, BlanchardKahnError) as exc:
                 from .dynare_errors import info_from_exception
                 stop = IdentificationStop(str(exc))
@@ -1205,6 +1420,21 @@ class Identification:
         finally:
             m.Sigma_e = old_sigma
         return {"ys": ys, "pp": pp, "Sigma": Sigma, "derivs": d}
+
+    def _higher_rules(self, ys, pp, Sigma):
+        """``compute_decision_rules`` at order 2 (dyn_second_order_solver.m) or 3 (the k-order library)."""
+        from .korder import KOrderError, k_order
+        from .perturbation import BlanchardKahnError
+        kw = dict(ys=np.asarray(ys, float), params=np.asarray(pp, float), pruning=True, loglinear=False, Sigma_e=Sigma)
+        if self.opts["order"] == 2 and not self.model.options.get("stoch_simul", {}).get("k_order_solver"):
+            from .second_order import second_order
+            return second_order(self.model, **kw)
+        try:
+            return k_order(self.model, order=self.opts["order"], **kw)
+        except KOrderError as exc:
+            err = BlanchardKahnError(str(exc))
+            err.info = getattr(exc, "info", None) or (9,)
+            raise err from None
 
     # ---------------------------------------------------------------------------------------- analytic_derivation_mode = -1
     def _fd_point(self, theta):
@@ -1238,6 +1468,10 @@ class Identification:
                 ys, pp = np.asarray(ys, float), np.asarray(pp, float)
                 if not (np.all(np.isfinite(ys)) and np.all(np.isfinite(pp))):
                     raise SteadyStateError("steady state or parameters are not finite")
+                if self.opts["order"] > 1:
+                    dr = self._higher_rules(ys, pp, Sigma)
+                    return {"ys": ys, "pp": pp, "Sigma": np.asarray(Sigma, float), "ghx": np.asarray(dr["ghx"], float),
+                            "ghu": np.asarray(dr["ghu"], float), "dr": dr}
                 sol = first_order(m, ys=ys, params=pp, loglinear=False)
             except (SteadyStateError, BlanchardKahnError) as exc:
                 raise _FDFailure(str(exc)) from None
@@ -1285,14 +1519,23 @@ class Identification:
         ghx, ghu = base["ghx"], base["ghu"]
         Sigma = base["Sigma"]
 
+        order = self.opts["order"]
+        higher = []
+        if order > 1:
+            from .perturbation_params_derivs import RULES, _finite_differences
+            higher = [k for q in range(2, order + 1) for k in RULES[q]]
+
         def f_sol(x):
             r = self._fd_point(x)
-            return np.concatenate([r["Sigma"].ravel(order="F"), r["ghx"].ravel(order="F"), r["ghu"].ravel(order="F")])
+            return np.concatenate([r["Sigma"].ravel(order="F"), r["ghx"].ravel(order="F"), r["ghu"].ravel(order="F")]
+                                  + [np.asarray(r["dr"][k], float).ravel(order="F") for k in higher])
         dSG = self._fjaco(f_sol, x0)
         a = nexo * nexo
         dSigma = dSG[:a].reshape((nexo, nexo, tot), order="F")
         dghx = dSG[a:a + n * nspred].reshape((n, nspred, tot), order="F")
-        dghu = dSG[a + n * nspred:].reshape((n, nexo, tot), order="F")
+        a += n * nspred
+        dghu = dSG[a:a + n * nexo].reshape((n, nexo, tot), order="F")
+        a += n * nexo
         dOm = np.zeros((n, n, tot))
         dCorr = np.zeros((nexo, nexo, tot))
         for jp in range(ns + nc):
@@ -1310,6 +1553,14 @@ class Identification:
              "dYss": dys[np.ix_(order_var, self.indpmodel)], "dSigma_e": dSigma, "dCorrelation_matrix": dCorr,
              "dghx": dghx, "dghu": dghu, "dOm": dOm, "dg1": np.moveaxis(dJ, 0, 2), "ghx": ghx, "ghu": ghu,
              "order_var": order_var}
+        if order > 1:
+            for k in higher:
+                size = np.asarray(base["dr"][k]).size
+                d["d" + k] = dSG[a:a + size].reshape((n, tot) if k == "ghs2" else (n, size // n, tot), order="F")
+                a += size
+            xs = np.asarray(m.exo_steady(), float)
+            g = [m.dynamic_sparse_derivs(k, np.tile(base["ys"], 3), xs, pp, base["ys"]) for k in range(1, order + 1)]
+            d.update(dr=base["dr"], model_derivatives=(g, _finite_differences(m, self.indpmodel, pp, xs, 1e-5, order)[1]))
         return {"ys": base["ys"], "pp": base["pp"], "Sigma": Sigma, "derivs": d, "x0": x0}
 
     def _fd_for(self, sol):
@@ -1323,8 +1574,12 @@ class Identification:
         def f(x):
             r = self._fd_point(x)
             Yss = r["ys"][self.order_var]
-            pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
-                                    self.nspred)
+            if self.opts["order"] > 1:
+                pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"],
+                                         replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+            else:
+                pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
+                                        self.nspred)
             if flag == 1:
                 E = pr["Corr_yi"] if useautocorr else pr["Var_yi"]
                 return np.concatenate([vech_dyn(pr["Var_y"])] + [vec(E[:, :, i]) for i in range(nlags)])
@@ -1364,6 +1619,17 @@ class Identification:
                                                             ("moments", "reducedform", "dynamic"))
             if not o["no_identification_moments"] and ind_dMOMENTS is None:
                 raise ValueError("identification: no stored indices of the first analysis")
+            beyond = [] if ind_dMOMENTS is None or o["no_identification_moments"] else ind_dMOMENTS[ind_dMOMENTS >= len(MOMENTS)]
+            if len(beyond):
+                # the first analysis raised ar until there were as many moments as parameters; the draws are computed with the
+                # ar of the options, and the stored indices point beyond their moments
+                if dynare_bug("ident-prior-mc-one-observable", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    raise ValueError(f"MOMENTS({beyond[0] + 1}): out of bound {len(MOMENTS)} (dimensions are {len(MOMENTS)}x1)")
+                nlags = self._pers["nlags"]
+                Jl = get_jacobians(self.model, ghx, ghu, sol["ys"], sol["pp"], sol["Sigma"], sol["derivs"], self.indvobs, self.nstatic,
+                                   self.nspred, self.nsc, dict(o, ar=nlags, no_identification_minimal=1, no_identification_spectrum=1),
+                                   fd=self._fd_for(sol))
+                MOMENTS, dMOMENTS = Jl["MOMENTS"], Jl["dMOMENTS"]
         if init:
             if not o["no_identification_moments"]:
                 if np.any(np.isnan(MOMENTS)):
@@ -1426,7 +1692,7 @@ class Identification:
                 ide_moments["si_dMOMENTSnorm"] = st["si_dMOMENTSnorm"]
                 ide_reducedform["si_dREDUCEDFORMnorm"] = st["si_dREDUCEDFORMnorm"]
         if init:
-            self._pers = {"moments": ind_dMOMENTS, "reducedform": ind_dREDUCEDFORM, "dynamic": ind_dDYNAMIC}
+            self._pers = {"moments": ind_dMOMENTS, "reducedform": ind_dREDUCEDFORM, "dynamic": ind_dDYNAMIC, "nlags": nlags}
         norm = o["normalize_jacobians"]
         norm_dDYNAMIC = _norm_rows(si_dDYNAMIC) if norm else 1
         ide_dynamic.update(ind_dDYNAMIC=ind_dDYNAMIC + 1, norm_dDYNAMIC=norm_dDYNAMIC, si_dDYNAMIC=si_dDYNAMIC,
@@ -1467,8 +1733,11 @@ class Identification:
             ide_spectrum.update(ind_dSPECTRUM=ind_dSPECTRUM + 1, norm_dSPECTRUM=norm_dSPEC, tilda_dSPECTRUM=tilda,
                                 dSPECTRUM=dSPECTRUM, dSPECTRUM_NO_MEAN=J["dSPECTRUM_NO_MEAN"])
         nd = lambda a: a / norm_dDYNAMIC if norm else a  # noqa: E731
+        stack = None
+        if J["SPECTRUM_STACK"] is not None and ide_spectrum:
+            stack = self._spectrum_stack(J["SPECTRUM_STACK"], ide_spectrum, norm)
         if o["checks_via_subsets"]:
-            self._checks_via_subsets(dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err)
+            self._checks_via_subsets(dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err, stack)
             ide_minimal["minimal_state_space"] = 0.0 if err["identification_minimal"] else 1.0
         else:
             ide_dynamic.update(checks(nd(dDYNAMIC[ind_dDYNAMIC, :]), 1, tol_rank, tol_sv, modn))
@@ -1485,7 +1754,7 @@ class Identification:
                 else:
                     ide_minimal["minimal_state_space"] = 0.0
             if not o["no_identification_spectrum"] and not err["identification_spectrum"]:
-                ide_spectrum.update(checks(ide_spectrum["tilda_dSPECTRUM"], 3, tol_rank, tol_sv, tot))
+                ide_spectrum.update(checks(ide_spectrum["tilda_dSPECTRUM"], 3, tol_rank, tol_sv, tot, stack=stack))
         return {"ide_moments": ide_moments, "ide_spectrum": ide_spectrum, "ide_minimal": ide_minimal, "ide_hess": ide_hess,
                 "ide_reducedform": ide_reducedform, "ide_dynamic": ide_dynamic, "error_indicator": err,
                 "messages": messages, "ar": nlags}
@@ -1623,8 +1892,11 @@ class Identification:
             normaliz_prior_std = np.array(self.est.prior.p2, float)
         else:
             normaliz_prior_std = np.full(tot, np.nan)
-        data = self._simulate_data(sol, o["periods"])
-        AHess = self._try_asymptotic_hessian(theta, sol, J, data)
+        if o["order"] > 1:                # analysis.m: the asymptotic Hessian is for order 1 only; the moments' uncertainty is simulated at order 1
+            AHess = None
+        else:
+            data = self._simulate_data(sol, o["periods"])
+            AHess = self._try_asymptotic_hessian(theta, sol, J, data)
         ide_hess = {}
         if AHess is not None and not isinstance(tol_rank, str) and np.min(np.linalg.eigvalsh((AHess + AHess.T) / 2)) < -tol_rank:
             AHess = None                  # error('Analytic Hessian is not positive semi-definite!') -> catch
@@ -1736,6 +2008,18 @@ class Identification:
         return prior_draw(pr, lb, ub, self.rng, self._gen)
 
     # ---------------------------------------------------------------------------------------- the statement
+    def _say(self, *lines):
+        if self.printer is not None:
+            identification_display.say(*lines)
+
+    def _display(self, sample_size, ides):
+        if self.printer is not None:
+            identification_display.display(sample_size, ides, self.printer, self.opts)
+
+    @staticmethod
+    def _ides(res):
+        return {k: res[f"ide_{k}"] for k in ("reducedform", "moments", "spectrum", "minimal")}
+
     def run(self):
         """``identification.run`` for the statement: the point analysis (with up to 50 prior draws where the model does not
         solve there) and, for ``prior_mc > 1``, the Monte Carlo analysis over prior draws.  Returns None where the model does
@@ -1747,6 +2031,15 @@ class Identification:
         messages = []
         res = None
         self.tittxt = label
+        self._say("", "======== Identification Analysis ========")
+        if o["order"] > 1:
+            self._say(f"Based on Pruned State Space System (order={o['order']})")
+        self._say("")
+        if self.totparam_nbr < 2:
+            self._say("There is only one parameter to study for identitification. The advanced option is re-set to 0.")
+        self._say("Testing " + {"ML_Starting_value": "ML Starting value", "calibration": "calibration",
+                                "Current_params": "all current stderr and model parameter values"}.get(label,
+                                                                                                      label.replace("_", " ")))
         try:
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
@@ -1758,7 +2051,9 @@ class Identification:
                                 f"{get_error_message(info, None, list(self.model.param_names))})")
             else:
                 messages.append(f"The model does not solve for {label}: {exc}")
+            self._say("-----------", messages[-1], "-----------")
             if self.prior_exist and self.est.prior.is_bayesian:
+                self._say("Try sampling up to 50 parameter sets from the prior.")
                 self.tittxt = "Random_prior_params"
                 for _ in range(50):
                     theta = self.prior_draw()
@@ -1769,8 +2064,19 @@ class Identification:
                         continue
                 if res is not None:
                     label = "Random_prior_params"
+                    self._say("Found a random draw from the priors that solves the model:")
+                    if self.printer is not None and not self.noprint:
+                        identification_display.say(_dyntable("Feasible draw", ["Name", "Value"], self.printer,
+                                                             np.asarray(theta, float).reshape(-1, 1),
+                                                             max(map(len, self.printer)) + 2, 10, 6))
+                    _ml._emit("Identification now continues for this draw." if self.printer is not None else "")
         if res is None:
+            self._say("", "-----------", "Identification stopped:",
+                      *(["The model did not solve for any of 50 attempts of random samples from the prior"]
+                        if self.prior_exist and self.est.prior.is_bayesian else []), "-----------")
             return None
+        for msg in res["messages"]:
+            self._say(msg)
         messages += res["messages"]
         res["ide_hess"]["params"] = np.asarray(theta, float)
         store = {k: v for k, v in self.opts.items()}
@@ -1779,8 +2085,11 @@ class Identification:
                  "ide_reducedform_point": res["ide_reducedform"], "ide_dynamic_point": res["ide_dynamic"],
                  "store_options_ident": store}
         out = {"label": label, "point": point, "extra": {}, "sto": [], "clear_sto": False, "messages": messages}
+        self._display(1, self._ides(res))
         if o["prior_mc"] > 1:
+            self._say("", "Monte Carlo Testing")
             self._monte_carlo(out, res)
+        self._say("", "==== Identification analysis completed ====", "")
         return out
 
     def run_point(self):
@@ -1800,8 +2109,6 @@ class Identification:
         if o["no_identification_reducedform"]:
             raise NotImplementedError("identification: prior_mc > 1 with no_identification_reducedform (Dynare's "
                                       "Monte Carlo loop needs the reduced form criterion)")
-        if o["gsa_sample_file"]:
-            raise NotImplementedError("identification: external prior samples are not supported")
         opts_ident = dict(o)
         opts_mc = dict(o, advanced=0)
         no_rf, no_mom = opts_mc["no_identification_reducedform"], opts_mc["no_identification_moments"]
@@ -1811,6 +2118,7 @@ class Identification:
         iteration = run_index = 0
         pdraws = np.zeros((S, tot))
         sto = {}
+        shown = {"spectrum": []}                                   # per draw: what display.m reads
         files = []
         max_runs = None
         n_attempts = 0
@@ -1822,17 +2130,19 @@ class Identification:
                 if n_attempts > max_attempts:
                     raise ValueError("identification: no admissible parameter draw (the model does not solve) in "
                                      f"{max_attempts} attempts")
-                theta = self.prior_draw()
+                theta = self.prior_draw() if self.sample is None else self.sample[iteration]
                 try:
                     res = self.analysis(theta, init=False)
-                except IdentificationStop:
+                except IdentificationStop as exc:
+                    if self.sample is not None:                  # Dynare 7.2 tries the same row again, for ever
+                        raise ValueError(f"identification: draw {iteration + 1} of the external sample does not solve ({exc})") from None
                     continue
                 ide_dyn, ide_rf, ide_mom = res["ide_dynamic"], res["ide_reducedform"], res["ide_moments"]
                 ide_spec, ide_min, err = res["ide_spectrum"], res["ide_minimal"], res["error_indicator"]
                 if iteration == 0:
                     out["clear_sto"] = True
                     rows_rf = ide_rf["si_dREDUCEDFORM"].shape[0]
-                    max_runs = min(S, int(np.ceil(1e7 / (rows_rf * tot) / 8)))
+                    max_runs = min(S, int(np.ceil(self.max_bytes / (rows_rf * tot) / 8)))
                     sto["si_dDYNAMIC"] = np.zeros((ide_dyn["si_dDYNAMIC"].shape[0], modn, max_runs))
                     sto["DYNAMIC"] = np.zeros((len(ide_dyn["DYNAMIC"]), S))
                     sto["IDE_DYNAMIC"] = self._ide_store(ide_dyn, S, modn, ind="ind_dDYNAMIC")
@@ -1861,6 +2171,7 @@ class Identification:
                                                         max_runs))
                 iteration += 1
                 run_index += 1
+                shown["spectrum"].append({k: ide_spec[k] for k in ("ino", "ind0", "jweak", "jweak_pair") if k in ide_spec})
                 pdraws[iteration - 1, :] = theta
                 it = iteration - 1
                 sto["DYNAMIC"][:, it] = ide_dyn["DYNAMIC"]
@@ -1911,6 +2222,7 @@ class Identification:
         nsc = self.nsc
         iter_ = 0
         res_dyn = res_rf = res_mom = None
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         with np.errstate(all="ignore"):
             for f in files:
                 runs = [f["STO_si_dDYNAMIC"].shape[2], f["STO_si_dREDUCEDFORM"].shape[2]]
@@ -1931,13 +2243,13 @@ class Identification:
                     res_rf = _grow(res_rf, iter_)
                     A = f["STO_si_dDYNAMIC"][:, :, irun] if irun < runs[0] else None
                     if A is not None:
-                        res_dyn[iter_ - 1, :] = vnorm_matlab(A / norm_dyn[:, None]) * normaliz1[nsc:]
+                        res_dyn[iter_ - 1, :] = prior_mc_norm(A / norm_dyn[:, None], replicate, self.model) * normaliz1[nsc:]
                     if irun < runs[1]:
-                        res_rf[iter_ - 1, :] = vnorm_matlab(f["STO_si_dREDUCEDFORM"][:, :, irun] / norm_rf[:, None]) * normaliz1
+                        res_rf[iter_ - 1, :] = prior_mc_norm(f["STO_si_dREDUCEDFORM"][:, :, irun] / norm_rf[:, None], replicate, self.model) * normaliz1
                     if not no_mom:
                         res_mom = _grow(res_mom, iter_)
                         if irun < f["STO_si_dMOMENTS"].shape[2]:
-                            res_mom[iter_ - 1, :] = vnorm_matlab(f["STO_si_dMOMENTS"][:, :, irun] / norm_mom[:, None]) * normaliz1
+                            res_mom[iter_ - 1, :] = prior_mc_norm(f["STO_si_dMOMENTS"][:, :, irun] / norm_mom[:, None], replicate, self.model) * normaliz1
         sto["IDE_DYNAMIC"]["si_dDYNAMICnorm"] = res_dyn
         extra = {"pdraws": pdraws, "IDE_DYNAMIC": sto["IDE_DYNAMIC"], "STO_DYNAMIC": sto["DYNAMIC"]}
         sto["IDE_REDUCEDFORM"]["si_dREDUCEDFORMnorm"] = res_rf
@@ -1946,6 +2258,16 @@ class Identification:
             sto["IDE_MOMENTS"]["si_dMOMENTSnorm"] = res_mom
             extra.update(IDE_MOMENTS=sto["IDE_MOMENTS"], STO_MOMENTS=sto["MOMENTS"])
         out["extra"].update(extra)
+        ides = {"reducedform": sto["IDE_REDUCEDFORM"], "moments": sto.get("IDE_MOMENTS")}
+        # IDE_MINIMAL of the sample has no dMINIMAL field, so display.m says nothing about the minimal system
+        full = [d for d in shown["spectrum"] if "ino" in d]
+        if full:
+            ides["spectrum"] = {k: np.vstack([np.ravel(d[k]) for d in full]) for k in ("ino", "ind0", "jweak", "jweak_pair")}
+        self._say("", "Testing MC sample")
+        advanced, self.opts = self.opts["advanced"], dict(self.opts)
+        self.opts["advanced"] = 0
+        self._display(S, ides)
+        self.opts["advanced"] = advanced
         if getattr(self, "_not_replayed", False):
             out["messages"].append("prior draws of gamma, beta, inverse gamma and Weibull priors come from numpy's generator: "
                                    "Octave's gamrnd/betarnd use randg, which Dynare does not seed, so they cannot be replayed")
@@ -1961,7 +2283,9 @@ class Identification:
                     try:
                         for tag, j in (("max", jmax), ("min", jmin)):
                             self.tittxt = f"Draw with {'HIGHEST' if tag == 'max' else 'SMALLEST'} condition number"
+                            self._say("", f"Testing {self.tittxt}.") if tag == "max" else self._say(f"Testing {self.tittxt}.")
                             r = self.analysis(pdraws[j, :], init=True)
+                            self._display(1, self._ides(r))
                             out["extra"].update({f"ide_hess_{tag}": r["ide_hess"], f"ide_moments_{tag}": r["ide_moments"],
                                                  f"ide_spectrum_{tag}": r["ide_spectrum"],
                                                  f"ide_minimal_{tag}": r["ide_minimal"],
@@ -1988,7 +2312,27 @@ class Identification:
         store["jweak_pair"][it, :] = np.ravel(ide["jweak_pair"])
         store["Mco"][it, :] = np.ravel(ide["Mco"])
 
-    def _checks_via_subsets(self, dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err):
+    def _spectrum_stack(self, stacked, ide_spectrum, norm):
+        """The matrix from which the rank of the spectrum criterion is taken, ``(K, tolerance)``, where that rank differs from
+        Dynare's (bug ident-spectrum-rank-rounding); None where Dynare's test stands."""
+        K, rows = stacked
+        tilda, tol_rank = ide_spectrum["tilda_dSPECTRUM"], self.opts["tol_rank"]
+        if norm:                                                  # columns of unit length, as tilda_dSPECTRUM has
+            ind = ide_spectrum["ind_dSPECTRUM"] - 1
+            scale = np.zeros(K.shape[1])
+            scale[ind] = 1 / np.sqrt(np.diag(ide_spectrum["dSPECTRUM"])[ind])
+            K = K * scale
+        if tol_rank is None or isinstance(tol_rank, str):
+            old = rank(tilda, max(tilda.shape) * np.spacing(np.linalg.norm(tilda, 2)))
+            tol = max(rows, K.shape[1]) * np.spacing(np.linalg.norm(K, 2))
+        else:
+            old, tol = rank(tilda, tol_rank), tol_rank
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        if rank(K, tol) == old or dynare_bug("ident-spectrum-rank-rounding", replicate, self.model):
+            return None
+        return K, tol
+
+    def _checks_via_subsets(self, dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err, stack=None):
         """``identification.checks_via_subsets``: ranks of the Jacobians and, by brute force, the parameter subsets (up to
         ``max_dim_subsets_groups`` elements) whose columns are collinear (``problpars``)."""
         o = self.opts
@@ -2036,7 +2380,7 @@ class Identification:
             probl[k][0] = []
         active, indparam, ranks = {}, {}, {}
         for k, D in mats.items():
-            ranks[k] = rk(D)
+            ranks[k] = rk(D) if k != "spectrum" or stack is None else rank(*stack)
             ides[k]["rank"] = float(ranks[k])
             active[k] = ranks[k] != need[k]
             indparam[k] = list(range(1, tot + 1)) if active[k] else []
@@ -2075,7 +2419,7 @@ class Identification:
                 for r, row in enumerate(idx):
                     cols = [c - 1 for c in row]
                     if k == "spectrum":
-                        rj[r] = rk(D[np.ix_(cols, cols)])
+                        rj[r] = rk(D[np.ix_(cols, cols)]) if stack is None else rank(stack[0][:, cols], stack[1])
                     elif k == "minimal":
                         rj[r] = rk(np.hstack([D[:, :tot][:, cols], D[:, tot:]]))
                     else:
@@ -2109,6 +2453,7 @@ from .estimation import Estimation as _Estimation  # noqa: E402
 class _IdentEstimation(_Estimation):
     """The parameter bookkeeping of :class:`pydyn.estimation.Estimation` (estimated_params, priors, calibration) without
     data: ``identification`` needs no datafile."""
+    checks_skewness = False           # Identification._check_skewed_shocks
 
     def _setup_data(self, data):
         self.data = None

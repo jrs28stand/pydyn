@@ -135,6 +135,7 @@ class CommandsMixin:
             self.push_steady()
             self.pull()
         self.compute_steady(command=True)
+        self.print_steady_state()
 
     def _homotopy_plan(self):
         """``hv`` of steady.m: the rows of options_.homotopy_values, with ``from_initval_to_endval`` a row for every other exogenous
@@ -252,7 +253,8 @@ class CommandsMixin:
         """The driver's ``oo_.dr.eigval = check(M_, options_, oo_);``"""
         self._refresh_options(st)
         self.pull()
-        eig, _, _ = self.compute_check()
+        eig, _, info = self.compute_check()
+        self.print_check(eig, info)
         R = _R()
         dr = self.oo_.get("dr")
         self.set_oo("dr", R.struct_set(dr if isinstance(dr, Struct) else Struct(), "eigval", R.col(eig, True)))
@@ -375,7 +377,7 @@ class CommandsMixin:
         from .steady import SteadyStateError, steady_state
         R = _R()
         m = self.model
-        raw = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        raw = np.asarray(farr(self.oo_.get("steady_state", np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         try:
             with warnings.catch_warnings():
@@ -484,6 +486,10 @@ class CommandsMixin:
             else:
                 continue
             raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
+        from .skew_normal import BOUND
+        if (np.abs(self.model.Skew_e[:, 3]) > BOUND).any():
+            msg = f"Skewness parameters are larger than theoretical bound of skew normal distribution of ±{BOUND:f}."
+            raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
 
     @staticmethod
     def _k_order_failure(exc, ys):
@@ -559,7 +565,8 @@ class CommandsMixin:
 
     def stoch_simul_run(self, var_list):
         R = _R()
-        self._undo_logged_steady()
+        if not (self.opt_flag("partial_information") and getattr(self.model, "_replicate_dynare_bugs", False)):   # (stoch_simul.m skips it there)
+            self._undo_logged_steady()
         from .korder import KOrderError, k_order
         from .second_order import second_order
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
@@ -589,8 +596,10 @@ class CommandsMixin:
             replic = 1
         pruning = self.opt_flag("pruning")
         loglinear = self.opt_flag("loglinear")
-        if self.opt_flag("partial_information"):
-            raise R.ResultsError("stoch_simul with partial_information is not supported")
+        partial = self.opt_flag("partial_information")           # stoch_simul.m: PI_PCL_solver
+        if partial and order != 1:
+            warnings.warn("stoch_simul:: forcing order=1 since you are using partial_information")
+            order = 1
         disc = self.opt_flag("discretionary_policy")
         qz = self._qz()
         names = list(var_list) if var_list else list(m.orig_endo_names)
@@ -610,6 +619,9 @@ class CommandsMixin:
         xs = np.asarray(farr(self.oo_["exo_steady_state"]), float).ravel(order="F")
         self.set_oo("exo_simul", R.mat(np.ones((max(periods, 1) + lag + lead, 1)) @ xs.reshape(1, -1)))
         self._check_model()
+        if partial:
+            self._stoch_simul_partial(names, ivar)               # results_pinfo.py
+            return
         # --- the decision rules
         old_dr = self.oo_.get("dr")
         new_dr, dr, sol, exc = self._resol(order)
@@ -631,6 +643,17 @@ class CommandsMixin:
         if loglinear and not disc:
             self._log_steady()
         self.tex_model_summary()                    # stoch_simul.m: the TeX tables of the shocks' covariance (options_.TeX)
+        self.print_model_summary()
+        if order <= 2:
+            self.print_decision_rules(names)
+        if len(m.Skew_e) and order > 1:
+            from .skewed_kalman import warn_ignored
+            if order > 2:
+                warn_ignored(m, "stoch_simul: the constant of the decision rules at order 3 and above")
+            if periods == 0 and not self.opt_flag("nomoments"):
+                warn_ignored(m, f"stoch_simul: theoretical moments at order {order}")
+            if int(self.opt("irf", 40)) > 0:
+                warn_ignored(m, "stoch_simul: the draws of the impulse responses at order > 1")
         # --- simulation
         Sigma = np.array(m.Sigma_e, float)
         ys = np.asarray(dr["ys"], float)
@@ -644,6 +667,7 @@ class CommandsMixin:
             replic_sim = int(self.opt("simul_replic", 1))
             if replic_sim > 1 and self.shocks.get(self._n_simul + 1) is not None:
                 raise R.ResultsError("stoch_simul: simul_replic > 1 with shocks given to pydyn.dynare()")
+            self.update_csn("stoch_simul")
             draws = self._draw_shocks(periods, replic_sim)
             shocks_used = draws[0]
             y0 = ys
@@ -748,6 +772,15 @@ class CommandsMixin:
         Sigma = np.array(m.Sigma_e, float)
         active = np.nonzero(np.diag(Sigma) != 0)[0]
         out = []
+        if len(m.Skew_e) and len(active):                # simult.m: draws from the skew normal distribution
+            from . import skew_normal as _sn
+            csn = _sn.update_specification(Sigma, m.Skew_e)
+            k = np.ix_(active, active)
+            for _ in range(replic):
+                shocks = np.zeros((periods, m.n_exo))
+                shocks[:, active] = _sn.rand(periods, csn.mu[active], csn.Sigma[k], csn.Gamma[k], csn.nu[active], csn.Delta[k], self.rng).T
+                out.append(shocks)
+            return out
         for _ in range(replic):
             shocks = np.zeros((periods, m.n_exo))
             if len(active):
@@ -931,7 +964,7 @@ class CommandsMixin:
             self.refuse("oo_.dr", [f"g_{i}" for i in range(order + 1) if f"g_{i}" not in gk]
                         + ([] if "pruning" in D or not self.opt_flag("pruning") else ["pruning"]),
                         "k_order_perturbation's derivative tensors and pruned state space")
-        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
+        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2:
             D.update(self._exo_det_rules(dr, order))
         return D
 
@@ -1015,7 +1048,8 @@ class CommandsMixin:
                                         rng=self.rng, **kw)
         oo = self.oo_
         theoretical = periods == 0
-        self.tex_moments(mom, names, ivar)           # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
+        self.tex_moments(mom, names, ivar, order)    # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
+        self.print_moments(mom, names, ivar, order)
         self.set_oo("mean", R.col(mom.mean))
         self.set_oo("var", R.mat(mom.var))
         if theoretical:
@@ -1156,6 +1190,7 @@ class CommandsMixin:
         return dict(ss=ss, xss=xss, ss0=ss0, xss0=xss0)
 
     def st_perfect_foresight_setup(self, st):
+        self._datafile_initval_series(st)
         self._stmt_keys.setdefault("perfect_foresight", set()).update(st.get("options", {}) or {})
         self._refresh_options(st)
         self._pf_options()
@@ -1276,6 +1311,7 @@ class CommandsMixin:
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
         self.set_oo("gui.ran_perfect_foresight", np.bool_(bool(out["status"])))
+        self.print_perfect_foresight(out["status"])
         if set_series:              # only the statement asks for [oo_, Simulated_time_series]
             self._set_simulated_time_series(first_date)
         return out
@@ -1338,6 +1374,8 @@ class CommandsMixin:
         R = _R()
         m = self.model
         init = self.oo_.get("initval_series")
+        if isinstance(init, _ds.DSeries) and not init.nobs:
+            init = None
         if init is not None and not (isinstance(init, np.ndarray) and init.size == 0):
             raise R.ResultsError("perfect_foresight_with_expectation_errors_setup: cannot be used in conjunction with "
                                  "initval_file")
@@ -1423,6 +1461,7 @@ class CommandsMixin:
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
         self.set_oo("gui.ran_perfect_foresight", np.bool_(bool(out["status"])))
+        self.print_perfect_foresight(out["status"])
         self._set_simulated_time_series(first_date)
 
     @staticmethod
@@ -1502,6 +1541,8 @@ class CommandsMixin:
         result is then merged with oo_.initval_series, whose values fill the dates before and after the simulation)."""
         m = self.model
         init_series = self.oo_.get("initval_series")
+        if isinstance(init_series, _ds.DSeries) and not init_series.nobs:
+            init_series = None
         if init_series is not None and not isinstance(init_series, _ds.DSeries) and not (
                 isinstance(init_series, np.ndarray) and init_series.size == 0):
             self.I.base.vars["Simulated_time_series"] = _ml.Tainted("oo_.initval_series is not a dseries of pydyn")

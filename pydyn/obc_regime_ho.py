@@ -18,8 +18,8 @@ import warnings
 import numpy as np
 
 from .obc import OBCError, RegimeOBC, _functional_rows, _solve_checked, check_selection, constraint_objects
-from .obc_ho import RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, resolve_period_tolerance
-from .occbin import Occbin
+from .obc_ho import (RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, reference_rules,
+                     resolve_period_tolerance)
 
 __all__ = ["HigherOrderRegime"]
 
@@ -32,12 +32,11 @@ class HigherOrderRegime(HigherOrderNews):
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic=False,
                  obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
                  cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state", pruning="dynare"):
-        from .korder import k_order
         self.model = model
         self.order = int(order)
         if self.order not in (1, 2, 3):
             raise NotImplementedError("the news-shock method has orders 1, 2 and 3")
-        self.ob = ob = Occbin(model, params)
+        self.ob = ob = self._occbin(model, params)
         ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.rb = rb = RegimeOBC(ob, horizon=horizon, check_ahead=check_ahead)
         if milp_time_limit is not None:
@@ -46,7 +45,7 @@ class HigherOrderRegime(HigherOrderNews):
         self.T, self.N, self.n = rb.T, rb.N, ob.n
         self.Sigma = np.array(model.Sigma_e if Sigma_e is None else Sigma_e, float)
         if dr is None:
-            dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
+            dr = reference_rules(model, ob, self.order, self.Sigma)
         self.dr = dr
         self.ov, self.sv = np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
         pos = {v: i for i, v in enumerate(self.ov)}
@@ -104,8 +103,8 @@ class HigherOrderRegime(HigherOrderNews):
                 continue
             blocks = [b for b, (jj, _r) in enumerate(rb.cols) if jj == j]
             pb = blocks[0]
-            if rb.n_c == 1 and rb._tie is not None:
-                pb = rb._tie["primary"]
+            if rb.n_c == 1 and rb._tied_blocks() is not None:
+                pb = rb._tied_blocks()[0]
             r = np.array(rb.alt_rows[pb], float)
             rows.append(r if r[-1] >= 0 else -r)
         return np.array(rows)
@@ -269,6 +268,30 @@ class HigherOrderRegime(HigherOrderNews):
 
         z, w, info, _ = rb._search(Ycv, a, maxit, "news", z0, selection, lcp_fn, base_fn)
         return z, w, info
+
+    def hopeless(self, a, A, beyond):
+        """True if ``solve_inputs`` is known to end in an error for a point that the compiled iteration left open (``beyond``: because it wants a
+        regime change after the horizon): what remains after the iteration needs the integer programme, which ``milp_time_limit = 0`` rules
+        out.  The linear programme that tells whether the point has no solution at all is then of interest for the message only."""
+        rb = self.rb
+        if beyond:
+            return True
+        if rb.milp_time_limit > 0:
+            return False
+        tied = rb._tied_blocks()
+        if tied is None:
+            return True
+        # the offsets of the tied wedges over the first T periods: not zero, so either the structure is absent (no other way than the integer
+        # programme) or the problem needs it
+        pb, sec, _C, Coi = tied
+        T = self.T
+        f = -Coi @ np.reshape(a, (self.nb, T))[sec]
+        G = sum(rb.R[pb * T:(pb + 1) * T, b * T:(b + 1) * T] * f[i] for i, b in enumerate(sec))
+        if np.abs(G).max() > 1.01e-8 * max(np.abs(A[pb]).max(), 1e-300):
+            return True
+        if rb._tie is None or not rb._tie.get("mirror"):
+            return True
+        return rb.lcp_from(a, A[rb._tie["primary"]])[2] is not None
 
     # ----------------------------------------------------------------------------------------- simulation
     def simulate(self, shocks, init=None, selection="occbin"):
@@ -464,12 +487,14 @@ class HigherOrderRegime(HigherOrderNews):
         wants a regime change beyond the horizon, or has a singular block): the caller runs the full search on it."""
         rb, T, N, nc, k = self.rb, self.T, self.N, self.n_c, len(self.rb._cv)
         P = pa.shape[0]
+        self._beyond = None                                # the points that want a regime change beyond the horizon, if the kernel tells
         if maxit == 60 and P:
             from . import obc_kernel as _ok
             kernel = _ok.regime(rb)
             if kernel is not None:                         # (vb0 is the first step of the same iteration)
                 w, ok = kernel.solve(np.vstack([pa.T, pY.reshape(P, N * k).T]))
                 w[:, ~ok] = 0.0
+                self._beyond = kernel.beyond
                 return w.T, ok
         Z = np.zeros((P, N, nc), bool)
         W = np.zeros((P, self.nws))

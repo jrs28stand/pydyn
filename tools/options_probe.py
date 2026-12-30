@@ -43,7 +43,7 @@ def run(stmt, tail=""):
     mod=MOD.replace("SHOCKSLINE","" if "shocks;" in stmt else "shocks; var e; stderr 0.01; var u; stderr 0.007; end;")
     open(d+"/m.mod","w").write(mod+stmt+"\n"+tail+"\n")
     try:
-        r=pydyn.dynare(d+"/m.mod",nosave=True)
+        r=pydyn.dynare(d+"/m.mod",nosave=True,quiet=True)
     except Exception as e:
         return ("ERR",str(e)[:100])
     finally: pass

@@ -1,0 +1,76 @@
+% Graph Object written DATE
+\begin{tikzpicture}[baseline]\begin{axis}[%
+xminorticks=true,
+yminorticks=true,
+xticklabels={2014q3,2024q2,},
+xtick={1,40},
+y tick label style={
+/pgf/number format/.cd,
+fixed,
+precision=2,
+/tikz/.cd
+},
+x tick label style={rotate=0.000000},
+width=6.000000in,
+height=4.500000in,
+scale only axis,
+unbounded coords=jump,
+axis lines=box,
+title style={align=center},
+title=y,
+enlarge x limits=false,
+enlarge y limits=true,
+xmin = 1,
+xmax = 40,
+tick label style={font=\normalsize},
+]
+\pgfplotsset{every axis title/.append style={}}=[font=\normalsize]
+%zeroline
+\addplot[red,line width=.5,forget plot] coordinates {(1,0)(40,0)};
+%series y
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 0.007479\\
+2 0.007576\\
+3 0.007675\\
+4 0.007764\\
+5 0.007835\\
+6 0.007868\\
+7 0.007897\\
+8 0.007869\\
+9 0.007861\\
+10 0.007833\\
+11 0.007780\\
+12 0.007741\\
+13 0.007727\\
+14 0.007652\\
+15 0.007591\\
+16 0.007506\\
+17 0.007368\\
+18 0.007277\\
+19 0.007174\\
+20 0.007118\\
+21 0.007001\\
+22 0.006899\\
+23 0.006787\\
+24 0.006699\\
+25 0.006592\\
+26 0.006491\\
+27 0.006360\\
+28 0.006269\\
+29 0.006158\\
+30 0.006057\\
+31 0.005969\\
+32 0.005871\\
+33 0.005719\\
+34 0.005618\\
+35 0.005517\\
+36 0.005395\\
+37 0.005293\\
+38 0.005197\\
+39 0.005077\\
+40 0.004940\\
+};
+\end{axis}
+\end{tikzpicture}%

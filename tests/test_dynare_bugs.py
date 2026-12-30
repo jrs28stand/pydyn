@@ -1,4 +1,4 @@
-"""The Dynare-bug registry, its README anchors, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
+"""The Dynare-bug registry, its anchors in docs/DYNARE_BUGS.md, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
 import ast
 import io
 import re
@@ -19,6 +19,24 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # hand the flag on to the report object, whose write and compile call dynare_bug
+    ("sur.py", "rep = report if report is not None else Report(replicate_dynare_bugs=replicate_dynare_bugs)"),
+    ("sur.py", "replicate = replicate_dynare_bugs or rep._replicate"),
+    ("host.py", "create_sur_report(sur, Report(files=ModFiles(ws), replicate_dynare_bugs=replicates(ws)) if sur else None)"),
+    # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
+    # dseries: the model in the workspace carries the flag
+    ("dseries.py", 'return bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),
+    # periodic solutions (noted bug pkf-cycle-two-states, no corrected path): pydyn's warning and option are not under replicate
+    ("occbin_estimation.py", 'if getattr(self.model, "_replicate_dynare_bugs", False):'),
+    ("occbin_filter.py", 'if v != "dynare" and getattr(model, "_replicate_dynare_bugs", False):'),
+    ("occbin_filter.py", 'if not len(periods) or getattr(model, "_replicate_dynare_bugs", False) or model.__dict__.get(key):'),
+    # partial information: Dynare's filter algorithm goes with the flag, the cases where results differ call dynare_bug; the warning about
+    # loglinear is given by _pcl_resol
+    ("results_pinfo.py", "dynare = replicate and (added is None or bool(np.all(added > 0)))"),
+    ("results_pinfo.py", "if added is None and not declared and (replicate or not all_observed):"),
+    ("results_oo.py", 'if not (self.opt_flag("partial_information") and getattr(self.model, "_replicate_dynare_bugs", False)):   # (stoch_simul.m skips it there)'),
+    ("perturbation.py", 'if so.get("partial_information") and "_replicate_dynare_bugs" not in model.__dict__:                 # (set by pydyn.dynare())'),
+    ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     # corrected without a warning (owner's ruling): stale cells of oo_.autocorr, noprint left on by prior irfs
@@ -32,13 +50,23 @@ PLUMBING = {
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
+    # hands the flag to the derivatives of the decision rules, which call dynare_bug
+    ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
+    # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
+    ("nonlinear_options.py", "if replicate and stop:"),
+    ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
+    ("nonlinear_options.py", "on[name] = not replicate"),
+    # the same for the endogenous prior at order 1 (EndogenousPriorNote)
+    ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
+    ("estimation.py", '+ ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),'),
+    ("estimation.py", '"" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))'),
 }
 
 
 def _calls():
     """(file, bug id) of every ``dynare_bug("<id>", ...)`` call in the package."""
     out = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         for n in ast.walk(ast.parse(f.read_text())):
@@ -48,7 +76,7 @@ def _calls():
 
 
 def test_registry_has_a_readme_anchor_each():
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "docs" / "DYNARE_BUGS.md").read_text()
     assert "Dynare bugs pydyn corrects" in readme
     for b in DB.BUGS.values():
         assert b.id in b.anchor and b.title and "\n" not in b.title
@@ -66,7 +94,7 @@ def test_every_registered_bug_has_a_call_site_and_every_call_site_is_registered(
 
 def test_every_replicate_branch_point_goes_through_the_helper():
     bad = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         src = f.read_text()
@@ -101,7 +129,8 @@ def test_every_replicate_branch_point_goes_through_the_helper():
 
 def test_the_plumbing_allowlist_has_no_stale_entry():
     for fname, text in PLUMBING:
-        assert any(l.strip() == text for l in (PKG / fname).read_text().splitlines()), (fname, text)
+        files = list(PKG.rglob(fname))                              # the optional parts have files of the same name (bugs.py)
+        assert files and any(l.strip() == text for f in files for l in f.read_text().splitlines()), (fname, text)
 
 
 def test_warning_is_exported_and_filterable():
@@ -152,7 +181,7 @@ def _bug_warnings(w):
 
 def _check_text(msg, bug_id, replicate):
     b = DB.BUGS[bug_id]
-    assert b.title in msg and f"#{b.anchor}" in msg and "README" in msg and "believed Dynare 7.2 bug" in msg
+    assert b.title in msg and f"#{b.anchor}" in msg and "docs/DYNARE_BUGS.md" in msg and "believed Dynare 7.2 bug" in msg
     if replicate:
         assert "REPRODUCING" in msg and "leave replicate_dynare_bugs out" in msg
     else:

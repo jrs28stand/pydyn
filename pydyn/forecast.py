@@ -33,6 +33,7 @@ the default is a numpy generator).
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -529,10 +530,11 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     measurement error, ``HPDinf_ME``/``HPDsup_ME``). Observed variables get their ``observation_trends`` trend
     (moved to the forecast periods) and, with ``prefilter``, the data mean instead of the steady state in the mean
     forecast, and the bands are shifted by the same amount. Dynare 7.2 adds them to the mean only, so its bands stay
-    around the untrended forecast (a believed bug, ``forecast-hpd-bands-trend`` in the README): ``replicate_dynare_bugs=True``
+    around the untrended forecast (a believed bug, ``forecast-hpd-bands-trend`` in docs/DYNARE_BUGS.md): ``replicate_dynare_bugs=True``
     (or ``pydyn.dynare(..., replicate_dynare_bugs=True)``) reproduces that, with a :class:`pydyn.DynareBugWarning`.
     ``shift_bands=True``/``False`` chooses explicitly, without the warning.
-    With ``varexo_det`` variables the path follows ``simult_varexo_det.m`` (not with ``loglinear``)."""
+    With ``varexo_det`` variables the path follows ``simult_varexo_det.m``; with ``loglinear`` everything is in logs (Dynare 7.2
+    keeps the steady state and ``ghud`` in levels: ``loglinear-varexo-det-levels``)."""
     from . import smoother as _sm
     _opt.refuse_occbin(model, "forecast_at")
     if smoothed is None:
@@ -567,17 +569,21 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     obs_in_list = [(int(np.nonzero(ivar == mf[k])[0][0]), k) for k in range(len(varobs)) if mf[k] in ivar]
     ex_det = exo_dr = None
     if model.n_exo_det:
-        if res.loglinear:
-            raise NotImplementedError("forecast with varexo_det and loglinear is not supported")
         from . import varexo_det as xd
         X, _ = exo_det_paths(model, 0, horizon)
         ex_det = X
         saved = model.params
         try:
             model.params = np.asarray(res.params, float)       # varexo_det.decision_rules reads model.params
-            exo_dr = xd.decision_rules(model, dict(dr, ys=np.asarray(res.SteadyState, float)))
+            replicate = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
+            exo_dr = xd.decision_rules(model, dict(dr, ys=np.asarray(res.SteadyState, float)), loglinear=res.loglinear,
+                                       replicate_dynare_bugs=replicate)
         finally:
             model.params = saved
+        # simult_varexo_det.m takes oo_.dr.ys, which estimation does not log, while the smoothed state is in logs
+        if res.loglinear and np.any(ys_c != np.asarray(res.SteadyState, float)):
+            if not dynare_bug("loglinear-varexo-det-levels", replicate, model):
+                exo_dr = dict(exo_dr, ys=ys_c)
     yf, ci, ci_me, method = _forecast_core(model, dr, G, Hr, y0, horizon, ivar, Sigma, Hme, varobs, conf_sig, 1, False,
                                            0, None, ex_det, exo_dr)
     # trend and prefilter: added to the mean forecast of the observed variables (forecasts.run)

@@ -74,6 +74,7 @@ import keyword
 import math
 import os
 import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -81,6 +82,9 @@ from contextlib import contextmanager
 
 import numpy as np
 from scipy import special
+
+from .dynare_bugs import dynare_bug
+from . import mldisp
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
            "SteadyStateFile", "translate_steady_state", "parse", "ISOCTAVE", "TranslationError"]
@@ -196,6 +200,14 @@ class Struct(dict):
         c = type(self)(self)
         c.__dict__.update(self.__dict__)
         return c
+
+
+class ReadHooks(Struct):
+    """A struct that calls ``hooks[name]()`` when MATLAB code reads the field ``name``."""
+
+    def __init__(self, fields=(), hooks=()):
+        super().__init__(fields)
+        self.hooks = dict(hooks)
 
 
 class Snapshot(Struct):
@@ -468,6 +480,8 @@ def arrn(v):
         raise Unsupported("arithmetic or numeric use of a char array")
     if isinstance(v, Tainted):
         raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else getattr(v, "unsupported_kind", "tainted"))
+    if isinstance(v, SparseMatrix):
+        return v.dense()
     if isinstance(v, _Obj):
         raise Unsupported(f"this operation on a {v.obj_kind} object", "function")
     raise _Lacks(f"a {_class(v)} was used where a number is required")
@@ -1120,10 +1134,40 @@ def index(v, args):
     return ret(_index_arr(arrn(v), args))
 
 
+def _slices(args, dims):
+    """Three or more subscripts that are ``:``, scalars or logical vectors with one true element, all inside the array, as slices with
+    the number of elements of each; None for anything else (loops over the pages of an array use these)."""
+    out, lens = [], []
+    for ix, n in zip(args, dims):
+        t = type(ix)
+        if ix is COLON:
+            out.append(slice(None))
+            lens.append(n)
+            continue
+        if t is np.float64 or t is float or t is int:
+            if not (1 <= ix <= n and ix == int(ix)):
+                return None
+            k = int(ix) - 1
+        elif t is np.ndarray and ix.dtype == bool and ix.size == n:
+            k = np.flatnonzero(ix.ravel(order="F"))
+            if k.size != 1:
+                return None
+            k = int(k[0])
+        else:
+            return None
+        out.append(slice(k, k + 1))
+        lens.append(1)
+    return tuple(out), lens
+
+
 def _index_arr(a, args, keep=False):
     n = len(args)
     if n == 0:
         return a
+    if n > 2 and a.ndim == n:
+        s = _slices(args, a.shape)
+        if s is not None:
+            return a[s[0]].copy().reshape(canon_shape(s[1]))
     if n == 1:
         ix = args[0]
         if type(ix) in (np.float64, float, int):      # fast path: scalar linear index
@@ -1250,6 +1294,13 @@ def _assign_nd(a, args, r):
     array has dimensions, an error in both, is reported the same way).  ``a`` and ``r`` have the same
     class already."""
     n = len(args)
+    if n > 2 and a.ndim == n and a.size:
+        s = _slices(args, a.shape)
+        # one ':' and a vector or scalar for it (the general rules below come to the same)
+        if s is not None and sum(x != 1 for x in s[1]) <= 1 and (r.size == 1 or (r.ndim == 2 and 1 in r.shape and r.size == max(s[1]))):
+            b = np.array(a, order="K")
+            b[s[0]] = r.flat[0] if r.size == 1 else r.reshape(s[1], order="F")
+            return ret(b)
     if n == 1:                                       # linear index into an N-d array: no growth
         k, nx, _ = _idx_info(args[0], a.size)
         if nx != a.size:
@@ -1494,6 +1545,39 @@ class _Obj:
         raise Unsupported(f"{self.obj_kind}: member or method '{name}' is not supported", "function")
 
 
+class SparseMatrix(_Obj):
+    """A sparse matrix that Dynare's functions return or ``speye`` makes (a scipy matrix in compressed columns, ``.value``).  Everything but
+    ``size`` and ``issparse``-like questions works on its full copy, which is refused where it would be very large."""
+    obj_kind = "sparse matrix"
+
+    def __init__(self, value):
+        self.value = value
+
+    def ml_shape(self):
+        return tuple(int(x) for x in self.value.shape)
+
+    def dense(self):
+        n = self.value.shape
+        if n[0] * n[1] > 5e7:
+            raise Unsupported(f"this operation on a sparse {n[0]} x {n[1]} matrix (pydyn works on its full copy, which is too large)")
+        return np.asfortranarray(self.value.toarray())
+
+    def as_mat_array(self, convert):
+        from scipy import sparse
+        return sparse.csc_matrix(self.value)
+
+
+class Int32(_Obj):
+    """``int32(x)``: indices handed to ``sparse``, ``double`` or ``size``; no integer arithmetic."""
+    obj_kind = "int32"
+
+    def __init__(self, value):
+        self.value = value
+
+    def ml_shape(self):
+        return shape_of(self.value)
+
+
 def _int_vector(p, what):
     a = np.asarray(arrn(p), float)
     if a.size == 0 or not np.all(np.isfinite(a)) or np.any(a != np.round(a)):
@@ -1728,7 +1812,8 @@ COMMAND_WORDS = {"close", "clear", "clc", "hold", "format", "warning", "more", "
                  "addpath", "rmpath", "diary", "echo", "pause", "disp", "dbstop", "profile", "delete",
                  "cd", "clearvars", "pkg", "graphics_toolkit", "drawnow", "grid", "box", "axis", "clf",
                  "dynare", "type", "which", "mex", "import", "syms", "tic", "toc", "legend", "colormap",
-                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values", "prior"}
+                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values", "prior",
+                 "plot_contributions"}
 _CMD_RE = re.compile(r"^\s*([A-Za-z_]\w*)[ \t]+(?![=(;,]|[-+*/^<>~&|.:]?=|[-+*/^<>&|:](?:\s|$)|\.[*/^\\'])(\S[^;,%]*)(.*)$")
 _NUM_RE = re.compile(r"(?:\d+(?:\.(?![*/^\\'])\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?")
 _ID_RE = re.compile(r"[A-Za-z]\w*")      # MATLAB identifiers start with a letter
@@ -1865,13 +1950,14 @@ def tokenize(lines):
 
 # ====================================================================== syntax tree
 class Node:
-    __slots__ = ("line",)
+    __slots__ = ("line", "echo")
     _fields = ()
 
     def __init__(self, *a):
         for k, v in zip(self._fields, a):
             setattr(self, k, v)
         self.line = None
+        self.echo = False            # an assignment or expression with no semicolon after it: MATLAB shows the value
 
     def __repr__(self):
         return f"{type(self).__name__}({', '.join(repr(getattr(self, f)) for f in self._fields)})"
@@ -1914,6 +2000,98 @@ Dyn = _node("Dyn", "k text")
 Unparsed = _node("Unparsed", "text why")
 FuncDef = _node("FuncDef", "name ins outs body text")
 
+
+class HostFunc(FuncDef):
+    """A function with nested functions.  It and they run in the interpreter only: the translators take plain FuncDef."""
+    __slots__ = ()
+
+
+class NestedFunc(HostFunc):
+    """A function written inside another: ``parent``, and ``shared``, the variables that are the parent's (those the parent's
+    own code or header names, but for the nested function's inputs and outputs)."""
+    __slots__ = ("parent", "shared")
+
+
+class _SharedVars(dict):
+    """The workspace of a nested function: the names in ``shared`` are read and written in the parent's ``outer``."""
+
+    def __init__(self, outer, shared):
+        super().__init__()
+        self.outer, self.shared = outer, shared
+
+    def __getitem__(self, k):
+        return self.outer[k] if k in self.shared else dict.__getitem__(self, k)
+
+    def __setitem__(self, k, v):
+        if k in self.shared:
+            self.outer[k] = v
+        else:
+            dict.__setitem__(self, k, v)
+
+    def __delitem__(self, k):
+        if k in self.shared:
+            del self.outer[k]
+        else:
+            dict.__delitem__(self, k)
+
+    def __contains__(self, k):
+        return k in self.outer if k in self.shared else dict.__contains__(self, k)
+
+    def __iter__(self):
+        yield from dict.__iter__(self)
+        yield from (k for k in self.shared if k in self.outer)
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+    def pop(self, k, *default):
+        if k in self:
+            v = self[k]
+            del self[k]
+            return v
+        return dict.pop(self, k, *default)
+
+    def setdefault(self, k, v=None):
+        if k not in self:
+            self[k] = v
+        return self[k]
+
+    def update(self, *a, **kw):
+        for k, v in dict(*a, **kw).items():
+            self[k] = v
+
+    def keys(self):
+        return list(self)
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def copy(self):
+        return dict(self.items())
+
+    def clear(self):
+        for k in list(self):
+            del self[k]
+
+
+def _own_names(f):
+    """The variables a function's header and own code name (nested functions are not in ``f.body``)."""
+    names = set(f.ins) | set(f.outs)
+    for n in walk(f.body):
+        if isinstance(n, Id):
+            names.add(n.name)
+        elif isinstance(n, For):
+            names.add(n.var)
+        elif isinstance(n, Global):
+            names.update(n.names)
+    return names
+
 _BLOCK_END = {"end", "else", "elseif", "case", "otherwise", "catch", "function"}
 
 
@@ -1925,6 +2103,7 @@ class Parser:
         self.idx_depth = 0
         self.in_mat = [False]
         self.end_functions = self._functions_use_end()
+        self.nested = []             # the nested functions found, in file order
 
     # ---- helpers
     @property
@@ -2235,6 +2414,9 @@ class Parser:
             if self.is_kw("function"):
                 f = self.funcdef()
                 funcs.setdefault(f.name, f)
+                for g in self.nested:
+                    funcs.setdefault(g.name, g)
+                self.nested = []
                 continue
             if self.is_kw("end", "else", "elseif", "case", "otherwise", "catch"):
                 raise ParseError(f"'{self.t.v}' without a matching block opener (line: {self.src(self.t.line)!r})")
@@ -2315,7 +2497,9 @@ class Parser:
         idx_depth, in_mat = self.idx_depth, list(self.in_mat)
         try:
             s = self.simple()
+            after = self.t
             self._end_stmt()
+            s.echo = not (after.k == "op" and after.v == ";")
             s.text = self.src(line0, self.toks[self.i - 1].line)
             s.line = line0
             return s
@@ -2554,7 +2738,7 @@ class Parser:
                 continue
             raise ParseError("invalid target of an assignment")
 
-    def funcdef(self):
+    def funcdef(self, nested=False):
         line0 = self.t.line
         self.i += 1
         outs, ins = [], []
@@ -2587,10 +2771,15 @@ class Parser:
                     raise ParseError("bad function declaration")
                 self.i += 1
             self.i += 1
-        body = []
+        body, children = [], []
         while True:
             t = self.t
+            if t.k == "kw" and t.v == "function" and self.end_functions:
+                children.append(self.funcdef(nested=True))           # its own ``end`` closes it
+                continue
             if t.k == "eof" or (t.k == "kw" and t.v == "function"):
+                if nested:
+                    raise ParseError(f"nested function '{name}' without 'end'")
                 break
             if t.k == "kw" and t.v == "end":
                 if not self.end_functions:
@@ -2602,7 +2791,13 @@ class Parser:
             s = self.statement()
             if s is not None:
                 body.append(s)
-        return FuncDef(name, ins, outs, body, self.src(line0))
+        cls = NestedFunc if nested else HostFunc if children else FuncDef
+        f = cls(name, ins, outs, body, self.src(line0))
+        for g in children:
+            g.parent = f
+            g.shared = frozenset(_own_names(f) - set(g.ins) - set(g.outs))
+            self.nested.append(g)
+        return f
 
 
 def parse(text_or_lines):
@@ -3258,6 +3453,156 @@ _reducer("mean", np.mean, np.nan)
 _reducer("median", np.median, np.nan)
 
 
+# ---------------------------------------------------------------------- NaN-aware and descriptive statistics
+# What these names are in a Dynare 7.2 run under Octave 8.4 (checked with which()): nanmean is dseries'
+# utilities/missing/nanmean, demean/ndim/isint are Dynare's utilities/general, nansum/nanmax/nanmin are the statistics
+# package 1.6.3, skewness/kurtosis are Octave's.
+def _mean_seq(v):
+    """Octave's mean of a vector: the sum added in order, over the count (NaN for an empty vector)."""
+    return float(np.cumsum(v)[-1]) / v.size if v.size else np.nan
+
+
+@bi("nanmean")
+def _nanmean(I, a, nout):
+    """matlab/dseries/src/utilities/missing/nanmean/nanmean.m.  As written, without ``dim`` it takes dim = 1 for every
+    non-scalar, so a row vector comes back unchanged (``nanmean-row-vector``); any ``dim`` other than 1 means along the rows."""
+    _nargs(a, 1, 2, "nanmean")
+    if isinstance(a[0], str):
+        raise Unsupported("nanmean of text")
+    x = farrn(a[0])
+    if len(a) < 2:
+        dim1 = True if any(n > 1 for n in x.shape) else None
+        if x.ndim == 2 and x.shape[0] == 1 and x.shape[1] > 1:            # a row vector: along it, unless Dynare's fault is asked for
+            model = getattr(I.host, "model", None)
+            if not dynare_bug("nanmean-row-vector", getattr(model, "_replicate_dynare_bugs", False), model):
+                dim1 = False
+    else:
+        d = farrn(a[1])
+        dim1 = None if d.size == 1 and np.isnan(d).all() else bool(d.size == 1 and d.flat[0] == 1)
+    if x.ndim > 2:
+        raise MatlabError("This function is not implemented for arrays with dimension greater than two!")
+    if dim1 is None:
+        return ret(x)
+    lines = x.T if dim1 else x
+    m = np.array([_mean_seq(v[~np.isnan(v)]) for v in lines], float)
+    return ret(m.reshape((1, -1) if dim1 else (-1, 1)))
+
+
+@bi("nansum")
+def _nansum(I, a, nout):
+    _nargs(a, 1, 2, "nansum")
+    x = np.array(farrn(a[0]))
+    x[np.isnan(x)] = 0
+    return BUILTINS["sum"](I, [ret(x), *a[1:]], nout)
+
+
+def _nanext(name, ext, fill):
+    def f(I, a, nout):
+        _nargs(a, 1, 3, name)
+        x = farrn(a[0])
+        empty = len(a) > 1 and 0 in shape_of(a[1])
+        if len(a) == 1 or empty:
+            nan = np.isnan(x)
+            x = ret(np.where(nan, fill, x))
+            args = [x] if len(a) < 3 else [x, np.zeros((0, 0)), a[2]]
+            out = BUILTINS[ext](I, args, 2)
+            v = np.array(farrn(out[0]))
+            if v.size:
+                if len(a) < 3:
+                    allnan = BUILTINS["all"](I, [ret(nan)], 1)
+                else:
+                    allnan = BUILTINS["all"](I, [ret(nan), a[2]], 1)
+                allnan = allnan[0] if type(allnan) is list else allnan
+                v[np.broadcast_to(np.asarray(arrn(allnan), bool), v.shape)] = np.nan
+            return [ret(v), out[1]][:max(nout, 1)]
+        # with a second matrix the package's code asks max(X, Y) for two outputs, which Octave refuses
+        raise MatlabError("element number 2 undefined in return list")
+    BUILTINS[name] = f
+
+
+_nanext("nanmax", "max", -np.inf)
+_nanext("nanmin", "min", np.inf)
+
+
+@bi("ndim")
+def _ndim(I, a, nout):
+    _nargs(a, 1, 1, "ndim")
+    return _F(sum(n > 1 for n in shape_of(a[0])))
+
+
+@bi("isint")
+def _isint(I, a, nout):
+    _nargs(a, 1, 1, "isint")
+    if _class(a[0]) != "double":
+        flag = np.bool_(False)
+        return [flag, np.zeros((0, 0)), np.zeros((0, 0))][:max(nout, 1)]
+    x = farrn(a[0])
+    with np.errstate(invalid="ignore"):
+        flag = np.abs(np.trunc(x) - x) < 1e-15
+    out = [ret(flag)]
+    if nout > 1:
+        out += [BUILTINS["find"](I, [ret(f)], 1) for f in (flag, ~flag)]
+        out = [o[0] if type(o) is list else o for o in out]
+    return out
+
+
+@bi("demean")
+def _demean(I, a, nout):
+    """matlab/utilities/general/demean.m: ``bsxfun(@minus, x, nanmean(x))``."""
+    _nargs(a, 1, 1, "demean")
+    if sum(n > 1 for n in shape_of(a[0])) > 2:
+        raise MatlabError("This function is not implemented for arrays with dimension greater than two!")
+    return minus(a[0], _nanmean(I, a, 1))
+
+
+def _shape_stat(name, power, least):
+    """Octave 8.4's skewness.m / kurtosis.m."""
+    def f(I, a, nout):
+        _nargs(a, 1, 3, name)
+        if _class(a[0]) not in ("double", "logical"):
+            raise MatlabError(f"{name}: X must be a numeric vector or matrix")
+        x = farrn(a[0])
+        flag = 1.0
+        if len(a) > 1 and 0 not in shape_of(a[1]):
+            flag = farrn(a[1])
+            if flag.size != 1 or flag.flat[0] not in (0, 1):
+                raise MatlabError(f"{name}: FLAG must be 0 or 1")
+            flag = float(flag.flat[0])
+        if len(a) > 2:
+            dim = as_index_int(a[2], "dimension")
+            if dim < 1:
+                raise MatlabError(f"{name}: DIM must be an integer and a valid dimension")
+        else:
+            dim = next((i + 1 for i, n in enumerate(x.shape) if n > 1), 1)
+        if x.size == 0 or dim > x.ndim:
+            raise Unsupported(f"{name} of an empty array or along a singleton dimension beyond the array's")
+        ax, n = dim - 1, x.shape[dim - 1]
+
+        def total(v):
+            return np.take(np.cumsum(v, axis=ax), [-1], axis=ax)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            c = x - total(x) / n                        # center
+            d = c - total(c) / n                        # std/var center their argument again
+            spread = total(d * d) / n
+            if name == "skewness":
+                spread = np.sqrt(spread)
+            y = total(_pow(c, float(power))) / (n * _pow(spread, float(power if name == "skewness" else 2)))
+            y = np.where(spread != 0, y, np.nan)
+            if flag == 0:
+                if n <= least:
+                    y = np.full_like(y, np.nan)
+                elif name == "skewness":
+                    y = y * (math.sqrt(n * (n - 1)) / (n - 2))
+                else:
+                    y = 3 + (n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * y - 3 * (n - 1))
+        return ret(y)
+    BUILTINS[name] = f
+
+
+_shape_stat("skewness", 3, 2)
+_shape_stat("kurtosis", 4, 3)
+
+
 @bi("std", "var")
 def _std(I, a, nout, _which=None):
     x = farrn(a[0])
@@ -3356,8 +3701,23 @@ _anyall("all", np.all)
 @bi("find")
 def _find(I, a, nout):
     _nargs(a, 1, 3, "find")
-    if nout > 1:
-        raise Unsupported("find with several outputs")
+    if nout > 1:                                     # [i, j] and [i, j, v]: column-major subscripts, shapes as Octave's find.m
+        if len(a) > 1 or nout > 3:
+            raise Unsupported("find with several outputs and a limit, or more than three outputs")
+        x = arrn(a[0])
+        if x.ndim > 2:
+            raise Unsupported("find with several outputs of an array with more than two dimensions")
+        x = np.atleast_2d(x)
+        nz = (x != 0) | (np.isnan(x) if x.dtype.kind == "f" else False)
+        j, i = np.nonzero(nz.T)
+        row_ = x.shape[0] == 1 and x.shape[1] != 1
+
+        def out(v):
+            return v.reshape(1, -1) if row_ else v.reshape(-1, 1)
+        res = [ret(out((i + 1).astype(float))), ret(out((j + 1).astype(float)))]
+        if nout == 3:
+            res.append(ret(out(x[i, j])))
+        return res
     x = arrn(a[0])
     if x.dtype != bool and np.isnan(x).any():
         x = np.where(np.isnan(x), 1.0, x)               # NaN is non-zero
@@ -3625,6 +3985,33 @@ def _flip_cell(c, axis):
     return Cell([c.items[k] for k in at.ravel(order="F")], c.shape)
 
 
+@bi("iszero")
+def _iszero(I, a, nout):
+    """Dynare's matlab/utilities: ``all(~A(:))``."""
+    _nargs(a, 1, 1, "iszero")
+    return np.bool_(not np.any(arrn(a[0]) != 0))
+
+
+@bi("sortrows")
+def _sortrows(I, a, nout):
+    """``[s, i] = sortrows(A[, c])``: rows of a numeric matrix sorted by the columns ``c`` (negative: descending), stable, NaN last
+    (first in descending order)."""
+    _nargs(a, 1, 2, "sortrows")
+    if not is_num(a[0]) or np.iscomplexobj(farr(a[0])):
+        raise Unsupported("sortrows of other than a real matrix")
+    A = arrn(a[0])
+    cols = np.arange(1, A.shape[1] + 1) if len(a) == 1 else arr(a[1]).ravel(order="F")
+    if any(c != int(c) or c == 0 or abs(c) > A.shape[1] for c in cols):
+        raise MatlabError("sortrows: index vector C must be a vector of valid column numbers")
+    ix = np.arange(A.shape[0])
+    for c in cols[::-1]:
+        v = np.asarray(A[ix, int(abs(c)) - 1], float)
+        # (descending order: the ascending order of the reversed rows, reversed, keeps ties in place)
+        ix = ix[np.argsort(v, kind="stable")] if c > 0 else ix[::-1][np.argsort(v[::-1], kind="stable")][::-1]
+    out = [ret(A[ix]), ret((ix + 1.0).reshape(-1, 1))]
+    return out[:nout] if nout > 1 else out[0]
+
+
 @bi("fliplr")
 def _fliplr(I, a, nout):
     _nargs(a, 1, 1, "fliplr")
@@ -3721,7 +4108,24 @@ BUILTINS["iscellstr"] = lambda I, a, nout: np.bool_(isinstance(a[0], Cell) and a
 BUILTINS["isstruct"] = lambda I, a, nout: np.bool_(_class(a[0]) == "struct")
 BUILTINS["islogical"] = lambda I, a, nout: np.bool_(_class(a[0]) == "logical")
 BUILTINS["is_function_handle"] = lambda I, a, nout: np.bool_(isinstance(a[0], Handle))
-BUILTINS["full"] = lambda I, a, nout: a[0]
+BUILTINS["full"] = lambda I, a, nout: ret(a[0].dense()) if isinstance(a[0], SparseMatrix) else a[0]
+
+
+@bi("speye")
+def _speye(I, a, nout):
+    from scipy import sparse
+    _nargs(a, 1, 2, "speye")
+    d = [as_index_int(x) for x in a] if len(a) == 2 else ([as_index_int(a[0])] * 2 if np.size(a[0]) == 1 else [int(x) for x in np.ravel(farr(a[0]))])
+    return SparseMatrix(sparse.eye_array(max(d[0], 0), max(d[1], 0), format="csc"))
+
+
+@bi("int32")
+def _int32(I, a, nout):
+    _nargs(a, 1, 1, "int32")
+    if isinstance(a[0], Int32):
+        return a[0]
+    x = np.nan_to_num(farrn(a[0]), nan=0.0, posinf=2.0 ** 31 - 1, neginf=-2.0 ** 31)
+    return Int32(ret(np.clip(np.sign(x) * np.floor(np.abs(x) + 0.5), -2.0 ** 31, 2.0 ** 31 - 1)))
 
 
 @bi("squeeze")
@@ -3827,6 +4231,9 @@ def _isequal_core(a, who, nan_equal):
                 all(same(p[k], q[k]) for p, q in zip(px[1], py[1]) for k in px[2])
         if isinstance(x, Struct) or isinstance(y, Struct):
             return isinstance(x, Struct) and isinstance(y, Struct) and set(x) == set(y) and all(same(x[k], y[k]) for k in x)
+        if getattr(x, "obj_kind", None) == "dseries" or getattr(y, "obj_kind", None) == "dseries":   # oo_.initval_series
+            return getattr(x, "obj_kind", None) == getattr(y, "obj_kind", None) and list(x.names) == list(y.names) \
+                and (x.nobs == 0 or x.init == y.init) and same(x.data, y.data)
         if not (is_num(x) and is_num(y)):
             raise Unsupported(f"{who} on this kind of value")
         p, q = arrn(x), arrn(y)
@@ -3846,15 +4253,35 @@ def _linspace(I, a, nout):
     lo, hi = scalar(a[0]), scalar(a[1])
     if n < 2:
         return ret(np.array([[hi]])) if n == 1 else np.zeros((1, 0))
-    out = lo + (hi - lo) * np.arange(n) / (n - 1)
-    out[-1] = hi
+    # liboctave's linspace (Octave 8.4): from both ends towards the middle
+    delta = (hi - lo) / (n - 1)
+    out = np.empty(n)
+    half = n // 2
+    i = np.arange(1, half)
+    out[i] = lo + i * delta
+    out[n - 1 - i] = hi - i * delta
+    if n % 2 and n > 2:
+        out[half] = 0.0 if lo == -hi else (lo + hi) / 2
+    out[0], out[-1] = lo, hi
     return out.reshape(1, n)
 
 
 @bi("logspace")
 def _logspace(I, a, nout):
     n = as_index_int(a[2]) if len(a) == 3 else 50
-    return ret(10.0 ** farr(_linspace(I, [a[0], a[1], _F(n)], 1)))
+    return ret(_libm_pow(_F(10.0), farr(_linspace(I, [a[0], a[1], _F(n)], 1))))
+
+
+@bi("num2cell")
+def _num2cell(I, a, nout):
+    if len(a) != 1:
+        raise Unsupported("num2cell with a dimension argument", "function")
+    if isinstance(a[0], Cell):
+        return a[0]
+    if isinstance(a[0], str):
+        return Cell(list(a[0]), (1, len(a[0])))
+    v = farr(a[0]) if not isinstance(a[0], np.ndarray) else a[0]
+    return Cell([x for x in v.ravel(order="F")], v.shape)
 
 
 @bi("repmat")
@@ -3867,7 +4294,14 @@ def _repmat(I, a, nout):
             raise Unsupported("char matrices")
         return a[0] * reps[1]
     if isinstance(a[0], Cell):
-        raise Unsupported("repmat of a cell array")
+        if len(reps) != 2 or len(a[0].shape) != 2:
+            raise Unsupported("repmat of a cell array with more than two dimensions")
+        items = np.empty(len(a[0].items), dtype=object)
+        items[:] = a[0].items
+        if reps[0] * reps[1] * items.size > MAX_ELEMENTS:
+            raise Unsupported(f"repmat of a cell array with more than {MAX_ELEMENTS} elements")
+        out = np.tile(items.reshape(a[0].shape, order="F"), (int(reps[0]), int(reps[1])))
+        return Cell(list(out.ravel(order="F")), out.shape)
     if type(a[0]) in (Struct, StructArray):
         if len(reps) > 2:
             raise Unsupported("repmat of a struct with more than two dimensions")
@@ -4031,6 +4465,7 @@ def _sparse(I, a, nout):
         return ret(np.zeros((m, n)))
     if len(a) not in (3, 5, 6):
         raise Unsupported("sparse with this number of arguments")
+    a = [x.value if isinstance(x, Int32) else x for x in a]
     ii, jj, sv = farr(a[0]).ravel(order="F"), farr(a[1]).ravel(order="F"), farr(a[2]).ravel(order="F")
     for nm, v, pos in (("i", ii, "(%s,_)"), ("j", jj, "(_,%s)")):
         bad = v[(v != np.floor(v)) | (v < 1)]
@@ -4098,6 +4533,22 @@ def _normcdf(I, a, nout):
     sg = a[2] if len(a) > 2 else _F(1)
     z = rdivide(minus(a[0], mu), sg)
     return ret(0.5 * special.erfc(-farr(z) / math.sqrt(2)))
+
+
+@bi("chi2cdf")
+def _chi2cdf(I, a, nout):
+    """``chi2cdf(x, df)`` of Octave's statistics package: ``gammainc(x/2, df/2)``."""
+    if len(a) == 3:
+        raise Unsupported("chi2cdf with 'upper' (Octave's statistics package 1.6.3 ignores it)")
+    _nargs(a, 2, 2, "chi2cdf")
+    from .octave_specfun import gammainc
+    x, df = _bcast(farrn(a[0]), farrn(a[1]))
+
+    def one(v, d):
+        if math.isnan(v) or not 0 < d < math.inf:
+            return math.nan
+        return float(v == math.inf) if v <= 0 or v == math.inf else gammainc(v / 2, d / 2)
+    return ret(np.array([one(float(v), float(d)) for v, d in zip(np.ravel(x), np.ravel(df))]).reshape(x.shape))
 
 
 @bi("logncdf")
@@ -4450,7 +4901,7 @@ def _pad(body, flags, width, zero_ok, lead=""):
     return (lead + body).rjust(width)
 
 
-def _fmt_num(flags, width, prec, conv, x):
+def _fmt_num(flags, width, prec, conv, x, octave=False):
     """One numeric value under a C conversion, with the C semantics Python's % lacks (precision of
     integer conversions, the alternate form of %o, Inf/NaN) and MATLAB's rules for values that do
     not fit the conversion."""
@@ -4461,6 +4912,14 @@ def _fmt_num(flags, width, prec, conv, x):
         elif x > 0 and " " in flags:
             body = " " + body
         return _pad(body, flags, width, False)
+    if octave:
+        # Octave 8.4 (libinterp/corefcn/oct-stream.cc, do_numeric_printf_conv): a value that does not fit an integer
+        # conversion is printed with %g (flags, width and precision kept); %s of such a number prints nothing
+        whole = x == math.trunc(x) and abs(x) < 2.0 ** 63
+        if conv == "s" and not (whole and 0 <= x < 256):
+            return ""
+        if conv in "dic" and not whole or conv in "ouxX" and not (whole and x >= 0):
+            conv = "g"
     if conv in "cs":
         if x != int(x):
             conv = "e"                      # MATLAB: a non-integer under a text conversion is printed with %e
@@ -4502,7 +4961,7 @@ _ESC = {"n": "\n", "t": "\t", "\\": "\\", "r": "\r", "a": "\a", "b": "\b", "f": 
 _EMPTY = object()
 
 
-def _sprintf(fmt, args):
+def _sprintf(fmt, args, octave=False):
     """sprintf with MATLAB's (and Octave's) rules: the format is reused while data remain; output stops
     at the first conversion that has no data left (the text before it is still printed); a char
     argument is consumed whole by %s and one character at a time by the other conversions; an empty
@@ -4547,6 +5006,16 @@ def _sprintf(fmt, args):
             v = it[ei]
         else:
             v = it[ei]
+            if conv == "s" and octave:          # the run of character codes from here is consumed by one %s
+                stop = ei
+                while stop < len(it) and it[stop] == np.floor(it[stop]) and 0 <= it[stop] <= 255:
+                    stop += 1
+                if stop > ei:
+                    v = "".join(chr(int(c)) for c in it[ei:stop])
+                    ei = stop
+                    if ei >= len(it):
+                        ai, ei = ai + 1, 0
+                    return v
             if conv == "s" and not only_s and it.size - ei > 1 and v == int(v) and 0 <= v < 256 \
                     and it[ei + 1] == int(it[ei + 1]) and 0 <= it[ei + 1] < 256:
                 raise Unsupported("sprintf: %s of a numeric array (MATLAB formats one element per %s, Octave a run of characters)")
@@ -4576,9 +5045,9 @@ def _sprintf(fmt, args):
                     t = v if prec is None or conv == "c" else v[:prec]
                     out.append(_pad(t, flags, width, False))
                 else:
-                    out.append(_fmt_num(flags, width, prec, conv, float(ord(v))))
+                    out.append(_fmt_num(flags, width, prec, conv, float(ord(v)), octave))
             else:
-                out.append(_fmt_num(flags, width, prec, conv, float(v)))
+                out.append(_fmt_num(flags, width, prec, conv, float(v), octave))
         if ai >= len(items):
             return "".join(out)
 
@@ -4598,7 +5067,7 @@ def _b_num2str(I, a, nout):
 def _b_sprintf(I, a, nout):
     if not a:
         raise MatlabError("sprintf: format missing")
-    return _sprintf(_str(a[0], "sprintf"), a[1:])
+    return _sprintf(_str(a[0], "sprintf"), a[1:], octave=getattr(I, "isoctave", ISOCTAVE))
 
 
 @bi("mat2str")
@@ -4712,9 +5181,14 @@ def _ismember(I, a, nout):
         return [np.bool_(bool(hit)), _F(hit[0] if hit else 0)][:max(nout, 1)] if nout > 1 else np.bool_(bool(hit))
     if isinstance(x, str) and isinstance(s, str):
         return np.bool_(x == s) if len(x) != 1 else np.bool_(x in s)
+    if isinstance(x, Cell) and isinstance(s, str):           # validsetinputs.m: a char set is the cell {s}
+        s = Cell([s], (1, 1))
     if isinstance(x, Cell) and isinstance(s, Cell):
         if nout > 1:
-            raise Unsupported("ismember with two outputs on cell arrays")
+            if len(set(s.items)) != len(s.items):
+                raise Unsupported("ismember with two outputs and repeated names in the set")
+            ix = np.array([s.items.index(c) + 1.0 if c in s.items else 0.0 for c in x.items]).reshape(x.shape, order="F")
+            return [ret(ix > 0), ret(ix)]
         return ret(np.array([c in s.items for c in x.items], bool).reshape(x.shape, order="F"))
     if is_num(x) and is_num(s):
         if nout > 1:
@@ -4879,23 +5353,154 @@ def _deal(I, a, nout):
     return list(a)
 
 
+# ---------------------------------------------------------------------- printing
+#: the functions that print while pydyn.dynare() runs a file (:attr:`Interpreter.printing`); while loading and in
+#: steady-state files and the helper functions the solvers call, nothing is printed (their calls are not Dynare's)
+PRINT_FUNCS = frozenset(("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "format"))
+
+
+def _emit(text, fid=1, I=None):
+    if fid > 2:                          # a file of the .mod file's fopen
+        ent = I.res._open_files()[fid]
+        ent["text"] += text
+        I.res._flush_file(ent)
+    elif fid == 2:
+        sys.stdout.flush()
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    else:
+        sys.stdout.write(text)
+
+
+def _stream(I, v, who):
+    n = scalar(v, "stream number")
+    if n not in (1, 2) and n not in getattr(getattr(I, "res", None), "_open_files", dict)():
+        raise MatlabError(f"{who}: invalid stream number = {n:g}")
+    return int(n)
+
+
+def _disp_text(I, v):
+    """What ``disp(v)`` prints (pydyn.mldisp: Octave 8.4's formats)."""
+    if hasattr(v, "snapshot"):
+        v = v.snapshot()
+    if isinstance(v, str):
+        return v + "\n"
+    if isinstance(v, Cell):
+        if len(v.shape) == 2 and all(isinstance(x, str) for x in v.items):
+            return mldisp.disp_cellstr(v.items, v.shape)
+        raise Unsupported("disp of a cell array that holds other than text (pydyn prints cell arrays of text only)", "display")
+    if isinstance(v, Tainted):
+        arr(v)
+    if is_num(v) and len(shape_of(v)) == 2:
+        a = np.asarray(v if isinstance(v, np.ndarray) else arrn(v))
+        if a.dtype.kind in "fb" or a.dtype.kind in "iu":
+            return mldisp.disp_numeric(a, long=I.format_long)
+    raise Unsupported(f"disp of a {_class(v)} value of this kind (pydyn prints real matrices, logicals, text and cell "
+                      "arrays of text)", "display")
+
+
+def assigns_options(s):
+    """Does the assignment ``s`` write into a variable called options_?"""
+    for x in s.targets:
+        while x is not None and type(x) is not Id:
+            x = getattr(x, "base", None)
+        if x is not None and x.name == "options_":
+            return True
+    return False
+
+
+def echo_text(I, name, v):
+    """What Octave shows for ``name = ...`` with no semicolon: a real 2-D number, logical or row of text; None for any other value."""
+    if hasattr(v, "snapshot"):
+        v = v.snapshot()
+    if isinstance(v, str):
+        return None if "\n" in v else f"{name} = {v}\n"
+    if isinstance(v, (Tainted, Cell)) or not is_num(v) or len(shape_of(v)) != 2:
+        return None
+    a = np.asarray(v if isinstance(v, np.ndarray) else arrn(v))
+    if a.dtype != np.float64 and a.dtype != bool:
+        return None
+    text = mldisp.disp_numeric(a, long=I.format_long)
+    return f"{name} = {text}" if a.size <= 1 or 0 in a.shape else f"{name} =\n\n{text}\n"
+
+
+def _warning(I, vals):
+    """warning(...): state ('off'/'on', for all or one identifier) and the message on the error stream, as Octave."""
+    if not vals or not isinstance(vals[0], str):
+        raise Unsupported("warning with other than text first (e.g. a warning-state struct)", "display")
+    first = vals[0]
+    if first in ("off", "on", "error", "query"):
+        if first in ("error", "query") or len(vals) > 2 or not all(isinstance(x, str) for x in vals):
+            raise Unsupported(f"warning('{first}', ...): only switching warnings off and on is supported", "display")
+        ident = vals[1] if len(vals) > 1 else "all"
+        if ident == "all":
+            I.warn_all, I.warn_ids = first == "on", {}
+        else:
+            I.warn_ids[ident] = first == "on"
+        return
+    ident = ""
+    if _ERR_ID_RE.fullmatch(first):
+        if len(vals) == 1:
+            msg = f"call to warning with message identifier '{first}' requires message"
+        else:
+            ident = first
+            if not isinstance(vals[1], str):
+                raise Unsupported("warning with a non-char message", "display")
+            msg = _sprintf(vals[1], vals[2:], True)
+    else:
+        msg = first if len(vals) == 1 else _sprintf(first, vals[1:], True)
+    if msg and I.warn_ids.get(ident, I.warn_all):
+        _emit("warning: " + (msg[:-1] if msg.endswith("\n") else msg) + "\n", 2)
+
+
+def dq_value(text):
+    """The value of a double-quoted string of Octave: its backslash escapes are processed."""
+    return re.sub(r"\\(.)", lambda m: _ESC.get(m.group(1), m.group(0)), text)
+
+
+BUILTINS["stdout"] = lambda I, a, nout: (_nargs(a, 0, 0, "stdout"), _F(1))[1]
+BUILTINS["stderr"] = lambda I, a, nout: (_nargs(a, 0, 0, "stderr"), _F(2))[1]
+
+
+def print_call(I, name, vals):
+    """One call of a printing function with the values of its arguments."""
+    if any(isinstance(v, Clock) for v in vals):
+        warnings.warn(f"MATLAB code in the .mod file: {name} of an elapsed time (toc) is not printed by pydyn")
+        return
+    if name == "disp":
+        _nargs(vals, 1, 1, "disp")
+        _emit(_disp_text(I, vals[0]))
+    elif name == "fdisp":
+        _nargs(vals, 2, 2, "fdisp")
+        _emit(_disp_text(I, vals[1]), _stream(I, vals[0], "fdisp"), I)
+    elif name in ("fprintf", "printf"):
+        fid = 1
+        if name == "fprintf" and vals and not isinstance(vals[0], str):
+            if len(vals) == 1:
+                raise MatlabError("Invalid call to fprintf")
+            fid, vals = _stream(I, vals[0], "fprintf"), vals[1:]
+        if not vals or not isinstance(vals[0], str):
+            raise MatlabError(f"{name}: format TEMPLATE must be a string")
+        _emit(_sprintf(vals[0], vals[1:], True), fid, I)
+    elif name == "dprintf":
+        if not vals or not isinstance(vals[0], str):
+            raise MatlabError("dprintf: the format must be a string")
+        _emit(_sprintf(vals[0], vals[1:], True) + "\n")
+    elif name == "skipline":
+        _nargs(vals, 0, 2, "skipline")
+        n = int(scalar(vals[0])) if vals else 1
+        _emit("\n" * max(n, 0), _stream(I, vals[1], "skipline") if len(vals) > 1 else 1, I)
+    elif name == "warning":
+        _warning(I, vals)
+    elif name == "format":
+        if vals and vals[0] not in ("short", "long") or len(vals) > 1:
+            raise Unsupported(f"format {' '.join(map(str, vals))}: only format short and format long are supported", "display")
+        I.format_long = bool(vals) and vals[0] == "long"
+    else:
+        raise Unsupported(f"{name} is not supported (use disp or fprintf)", "display")
+
+
 # ---------------------------------------------------------------------- display, errors, misc
-@lazy("occbin_plot_regimes")
-def _occbin_plot_regimes(I, argnodes, sc, nout):
-    """occbin.plot_regimes(regime_history, M_, options_): a figure, which pydyn does not draw.  The arguments are evaluated; a
-    result field that pydyn does not fill (the regime history is a struct array) is not an error here, since nothing is drawn."""
-    for a in argnodes:
-        if type(a) not in (Str, Num, ColonAll):
-            try:
-                I.ev_multi(a, sc, 1)
-            except Unsupported as e:
-                if getattr(e, "kind", None) not in ("clock", "results"):
-                    raise
-    if nout > 0:
-        raise Unsupported("output of a graphics function", "display")
-    return []
-
-
 @lazy("tic")
 def _tic(I, argnodes, sc, nout):
     """``t = tic`` is a timer id (the value of the clock): like toc, an elapsed time that a reproducible run cannot know."""
@@ -4906,7 +5511,7 @@ def _tic(I, argnodes, sc, nout):
 
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "dyntable", "occbin_make_chart")
+      "close", "hold", "drawnow", "pause", "fclose", "dyntable")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
@@ -5235,6 +5840,82 @@ def _optget(o, name, default=None):
     return v
 
 
+@bi("conv")
+def _conv(I, a, nout):
+    """``conv (a, b, shape)`` of Octave 8.4 (conv.m over conv2): the sum runs over the second vector, adding the first times one
+    element of the second at a time, which gives Octave's bits."""
+    _nargs(a, 2, 3, "conv")
+    shape = _str(a[2], "conv").lower() if len(a) > 2 else "full"
+    u, v = farr(a[0]), farr(a[1])
+    if not all(x.ndim == 2 and min(x.shape) == 1 for x in (u, v)):
+        raise MatlabError("conv: both arguments A and B must be vectors")
+    if shape not in ("full", "same", "valid"):
+        raise MatlabError('conv: SHAPE argument must be "full", "same", or "valid"')
+    if np.iscomplexobj(u) or np.iscomplexobj(v):
+        raise Unsupported("conv of complex vectors", "function")
+    row_u, row_v = u.shape[0] == 1, v.shape[0] == 1
+    u, v = u.ravel(order="F").astype(float), v.ravel(order="F").astype(float)
+    n, m = u.size, v.size
+    y = np.zeros(n + m - 1)
+    for j in range(m):
+        y[j:j + n] += u * v[j]
+    if shape == "full":
+        as_row = (n > m and row_u) or (n <= m and row_v)
+    else:
+        as_row = row_u
+        start = (m - 1 + 1) // 2 if shape == "same" else m - 1
+        y = y[start:start + (n if shape == "same" else max(n - m + 1, 0))]
+    return [ret(y.reshape((1, -1) if as_row else (-1, 1)))]
+
+
+@bi("fminsearch")
+def _fminsearch(I, a, nout):
+    """``[x, fval, exitflag, output] = fminsearch (fcn, x0, options, ...)`` of Octave 8.4 (:func:`pydyn.fminsearch.fminsearch`,
+    the port mode_compute=7 uses).  Options ``TolX``, ``TolFun``, ``MaxIter``, ``MaxFunEvals``; ``Display`` is accepted and
+    nothing is printed; ``FunValCheck`` on and ``OutputFcn`` are refused; other fields are not read, as Octave."""
+    from .fminsearch import fminsearch
+    if len(a) < 2:
+        raise Unsupported("fminsearch with a problem structure", "function")
+    f = _callable(I, a[0])
+    o = a[2] if len(a) > 2 else Struct()
+    if isinstance(o, np.ndarray) and o.size == 0:
+        o = Struct()
+    if not isinstance(o, Struct):
+        raise MatlabError("Invalid call to optimget", "Octave:invalid-fun-call")
+    o = Struct((_opt_key(k), v) for k, v in o.items())
+    if str(_optget(o, "FunValCheck", "off")).lower() == "on":
+        raise Unsupported("fminsearch: FunValCheck = 'on'", "function")
+    if _optget(o, "OutputFcn") is not None:
+        raise Unsupported("fminsearch: OutputFcn", "function")
+
+    def num(name, default):
+        v = _optget(o, name, default)
+        return None if v is None else float(scalar(v))
+    x0 = farr(a[1])
+    shape, extra = x0.shape, list(a[3:])
+    if extra and nout > 1:                   # fminsearch.m: fval = feval (fcn, x), without the extra arguments
+        raise MatlabError("fminsearch: Octave's fminsearch does not pass the extra arguments to fcn when it computes fval "
+                          "(its second output); put them into an anonymous function")
+
+    def fcn(x):
+        v = arr(f(ret(np.asarray(x, float).reshape(shape, order="F")), *extra))
+        if v.size != 1:
+            raise Unsupported("fminsearch of a function whose value is not a scalar", "function")
+        return np.real(v.ravel()[0])
+    x, fval, flag, out = fminsearch(fcn, x0.ravel(order="F"), tol_x=num("TolX", 1e-4), tol_f=num("TolFun", 1e-4),
+                                    max_fun_evals=num("MaxFunEvals", None), max_iter=num("MaxIter", None))
+    output = Struct(iterations=_F(out["iterations"]), funcCount=_F(out["funcCount"]), algorithm=out["algorithm"],
+                    message=out["message"])
+    return [ret(x.reshape(shape, order="F")), _F(fval), _F(flag), output][:max(nout, 1)]
+
+
+@bi("integral", "quadcc", "quad", "quadgk", "quadl", "quadv")
+def _integral(I, a, nout):
+    raise Unsupported("numerical integration (integral, quad*) is not ported: Octave's integral runs its adaptive rule quadcc. "
+                      "For a steady state, write the file's function in Python (steady_state_fn=..., with scipy.integrate)",
+                      "function")
+
+
 @bi("fzero")
 def _fzero(I, a, nout):
     """``[x, fval, info, output] = fzero (fcn, x0, options)`` of Octave 8.4: :func:`pydyn.fzero.fzero`, the port of its
@@ -5385,6 +6066,10 @@ def _fsolve(I, a, nout):
             raise Unsupported("fsolve: the function returned a complex or undefined value") from None
         except Unsupported as exc:
             if exc.kind == "complex":
+                norm = getattr(getattr(I.host, "res", None), "complex_trial_norm", None) if I is not None and not jac else None
+                out = norm(a[0], v) if norm is not None else None
+                if out is not None:
+                    return out
                 raise Unsupported("fsolve: the function returned a complex value (ComplexEqn is not supported)") from None
             raise
         ref.setdefault("fshape", out.shape)
@@ -5705,7 +6390,7 @@ def _dotted(n):
         return None
     return ".".join([n.name] + parts[::-1])
 #: Dynare functions whose M_/M_.params output only reflects what the steady-state file changed
-SOLVE_FUNCS = {"resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
+SOLVE_FUNCS = {"resol", "PCL_resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
                "evaluate_steady_state_file", "dyn_first_order_solver", "stochastic_solvers", "compute_decision_rules"}
 
 
@@ -5727,7 +6412,7 @@ _HOST_GLOBALS = ("M_", "options_", "oo_")
 
 
 class Scope:
-    __slots__ = ("vars", "global_names", "funcs", "is_base", "nargin", "nargout")
+    __slots__ = ("vars", "global_names", "funcs", "is_base", "nargin", "nargout", "func")
 
     def __init__(self, vars=None, funcs=None, is_base=False):
         self.vars = {} if vars is None else vars
@@ -5735,6 +6420,7 @@ class Scope:
         self.funcs = funcs or {}
         self.is_base = is_base
         self.nargin = self.nargout = None
+        self.func = None                 # the FuncDef that runs in this scope
 
 
 class Unit:
@@ -5797,6 +6483,11 @@ def _loops():
 class Interpreter:
     """Evaluates syntax trees.  ``host`` gives access to the model (``M_``, ``options_``, ``oo_``)."""
 
+    #: True in the interpreter that runs a file for pydyn.dynare(): disp, fprintf, warning ... print
+    printing = False
+    format_long = False
+    warn_all = True
+
     def __init__(self, directory=None, host=None):
         self.dir = Path(directory) if directory is not None else None
         self.host = host
@@ -5819,6 +6510,7 @@ class Interpreter:
         self._dir_files = None
         self._foreign_names = set()
         self.path_dirs = []         # folders added by addpath, highest priority first (function files only)
+        self.warn_ids = {}          # warning('off', id) / warning('on', id)
 
     # ---- files
     def reserved(self, name):
@@ -6118,6 +6810,8 @@ class Interpreter:
         return Handle(self, params=n.params, body=n.body, env=env, files=sc.funcs)
 
     def _fhandle(self, n, sc):
+        if "." in n.name and self.package_function(n.name, sc) is not None:      # @nk.bgpfun: a function of a package
+            return Handle(self, name=n.name, files=sc.funcs)
         if not re.fullmatch(r"[A-Za-z_]\w*", n.name):
             raise Unsupported(f"handle to {n.name}", "function")
         return Handle(self, name=n.name, files=sc.funcs)
@@ -6165,7 +6859,9 @@ class Interpreter:
             self.scope_stack.pop()
         return r if type(r) is list else ([] if r is None else [r])
 
-    def _index(self, n, sc):
+    def _index(self, n, sc, evaluated=_MISSING):
+        """``evaluated``: the value of the base when the caller has it already (a base such as ``r.addPage().addSection``
+        must not be evaluated twice: it runs ``addPage``)."""
         base = n.base
         if type(base) is Field and not n.brace:
             r = self.package_call(n, sc, 1)
@@ -6185,7 +6881,7 @@ class Interpreter:
             if type(v) is Tainted:
                 raise Unsupported(f"'{base.name}' is unknown: {v.why}", "tainted")
         else:
-            v = self.ev(base, sc)
+            v = self.ev(base, sc) if evaluated is _MISSING else evaluated
         if isinstance(v, Handle) and not n.brace:
             r = self.call_handle(v, [self.ev(a, sc) for a in n.args], 1)
             if not r:
@@ -6220,6 +6916,8 @@ class Interpreter:
                 if isinstance(v, Snapshot):
                     v.has_field(name)
                 raise MatlabError(f"reference to non-existent field '{name}'")
+            if type(v) is ReadHooks and name in v.hooks:
+                v.hooks[name]()
             return v[name]
         if isinstance(v, Tainted):
             arr(v)
@@ -6277,6 +6975,8 @@ class Interpreter:
                 v = self.ev(base, sc)
                 if isinstance(v, Handle):
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
+                if type(base) is not Id:
+                    return [self._index(n, sc, v)]
         elif t is Id and self.getvar(sc, n.name) is _MISSING and n.name not in ("nargin", "nargout"):
             return self.call(n.name, [], nargout, sc)
         elif t is Field or (t is Index and n.brace):
@@ -6319,6 +7019,9 @@ class Interpreter:
             raise err from exc
 
     def call(self, name, args, nargout, sc):
+        if "." in name:                                  # a handle to a function of a package (_fhandle)
+            r = self.package_function(name, sc)(args, nargout)
+            return r if type(r) is list else ([] if r is None else [r])
         f = sc.funcs.get(name)
         if f is not None:
             return self.call_user(f, sc.funcs, args, nargout)
@@ -6365,12 +7068,13 @@ class Interpreter:
     compile_loops = True
 
     def call_user(self, f, funcs, args, nargout):
-        if self.compile_straight:
+        plain = type(f) is FuncDef               # no nested functions: the translators may take it
+        if plain and self.compile_straight:
             from . import matlab_compile
             r = matlab_compile.try_call(self, f, funcs, args, nargout)
             if r is not None:
                 return r
-        r = _loops().try_function(self, f, funcs, args, nargout) if self.compile_loops else None
+        r = _loops().try_function(self, f, funcs, args, nargout) if plain and self.compile_loops else None
         if r is not None:
             return r
         varargin = bool(f.ins) and f.ins[-1] == "varargin"
@@ -6382,6 +7086,14 @@ class Interpreter:
         if f.outs and f.outs[-1] == "varargout":
             raise Unsupported("varargout")
         sc = Scope(funcs=funcs)
+        sc.func = f
+        if type(f) is NestedFunc:
+            outer = next((s for s in reversed(self.scope_stack) if s.func is f.parent), None)
+            if outer is None:
+                raise Unsupported(f"the nested function {f.name} called after {f.parent.name}, which holds its variables, "
+                                  "has returned", "function")
+            sc.vars = _SharedVars(outer.vars, f.shared)
+            sc.global_names |= outer.global_names & f.shared
         for nm, v in zip(f.ins[:nfixed], args):
             if nm != "~":
                 sc.vars[nm] = v
@@ -6657,6 +7369,8 @@ class Interpreter:
                 vals = self.ev_multi(rhs, sc, 1)
                 if not vals:
                     raise MatlabError("the right-hand side of the assignment returns no value")
+                if getattr(vals[0], "ml_property", False):          # ``x = ts.cumsum``: a method without parentheses
+                    vals = [vals[0].ml_index([])]
                 return self.assign_to(tg[0], vals[0], sc)
             vals = self.ev_multi(s.rhs, sc, len(tg))
             last = max((i for i, x in enumerate(tg) if x is not None), default=-1)
@@ -6669,6 +7383,8 @@ class Interpreter:
         if t is ExprStmt:
             e = s.e
             vals = self.ev_multi(e, sc, 0)
+            if vals and getattr(vals[0], "ml_autocall", False):       # ``r.write;``: a method called without parentheses
+                vals = [vals[0].ml_index([])]
             if vals and type(e) is not Id:
                 sc.vars["ans"] = vals[0]
             return None
@@ -6897,11 +7613,25 @@ def _obj_builtins():
             if len(a) == 1 and getattr(a[0], "obj_kind", None) == "dseries":
                 from .dseries import DSeries
                 with np.errstate(all="ignore"):
-                    return DSeries(f(a[0].data), a[0].names, a[0].init)
+                    return a[0]._with(f(a[0].data))
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
+
+    def _ds_method(nm):
+        def g(I, a, nout):
+            if getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            from .dseries import _Method
+            with np.errstate(all="ignore"):
+                return _Method(a[0], nm).ml_index(a[1:])
+        wrap(nm, g)
+    _ds_method("tag")
+    from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
+    for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
+        if nm not in ("log", "exp", "abs", "isempty", "exist"):
+            _ds_method(nm)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
                    ("strings", strings), ("min", mn), ("max", mx)):
@@ -6914,6 +7644,11 @@ def _obj_builtins():
         from . import dseries as _d
         return _d.make(a)
     BUILTINS["dseries"] = dseries
+
+    def report(I, a, nout):
+        from .reporting.mod import ml_report                 # the report builder, an optional part
+        return ml_report(getattr(I.host, "res", I.host), a)                   # the workspace of the run
+    BUILTINS["report"] = report
 
 
 _obj_builtins()
@@ -8192,6 +8927,52 @@ def _warn_interpreted(path, why, python_route):
                f"speed, {python_route} (README, \"Steady states in Python\").", InterpretedCodeWarning, stacklevel=2)
 
 
+_SHOWN_CALLS = frozenset(("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning"))
+
+
+def _shows_output(unit, directory, seen):
+    """Does the code of ``unit``, or of an .m file of ``directory`` that it names, print: a display function, or an assignment
+    with no semicolon?  A static look: steady-state files and the helpers that solvers call run silently."""
+    todo = [unit.body] + [f.body for f in unit.funcs.values()]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (list, tuple)):
+            todo.extend(n)
+            continue
+        if not isinstance(n, Node):
+            continue
+        if type(n) is Assign and n.echo:
+            return True
+        if type(n) is Command and n.name in _SHOWN_CALLS - {"warning"}:
+            return True
+        name = None
+        if type(n) is Id:
+            name = n.name
+        elif type(n) is ExprStmt:
+            e = n.e
+            head = e.base.name if type(e) is Index and type(e.base) is Id else (e.name if type(e) is Id else None)
+            switch = head == "warning" and type(e) is Index and e.args and type(e.args[0]) is Str and e.args[0].v in ("off", "on")
+            if head in _SHOWN_CALLS and not switch:
+                return True
+        if name and name not in seen:
+            seen.add(name)
+            other = directory / f"{name}.m"
+            if other.is_file():
+                try:
+                    body, funcs = parse(other.read_text(errors="replace"))
+                except ParseError:
+                    continue
+                todo.append(body)
+                todo.extend(f.body for f in funcs.values())
+        todo.extend(getattr(n, f) for f in n._fields)
+
+
+def _warn_silent(path):
+    from .dynare_bugs import warn_outer
+    warn_outer(f"{Path(path).name} prints in MATLAB (disp, fprintf, warning, or a statement with no semicolon); pydyn does not "
+               "show the output of steady-state files and of the functions that solvers call", UserWarning, stacklevel=2)
+
+
 class MatlabFunction:
     """A MATLAB function file as a Python callable (numbers in, numbers out).
 
@@ -8212,6 +8993,8 @@ class MatlabFunction:
         self._unit = Unit(self.path, body, funcs)
         if self._unit.is_script:
             raise Unsupported(f"{self.path.name} is a script, not a function", "function")
+        if _shows_output(self._unit, self.path.parent, {self.name}):
+            _warn_silent(self.path)
         self._interp = Interpreter(self.path.parent)
         self._interp.random_ok = False
         try:
@@ -8315,6 +9098,8 @@ class SteadyStateFile:
         main = self._unit.main
         if main is None:
             raise Unsupported(f"{self.path.name} is not a function file", "function")
+        if _shows_output(self._unit, self.path.parent, {self.path.stem}):
+            _warn_silent(self.path)
         try:
             self.source = _Translator(self._unit, self.path.name).steady_state_module()
             self._fn = _compile(self.source, self.path)["steady_state"]
@@ -8512,6 +9297,8 @@ class _Translator:
         self.funcs = unit.funcs
         if unit.is_script or unit.body:
             raise TranslationError("not a pure function file")
+        if any(type(x) is not FuncDef for x in self.funcs.values()):
+            raise TranslationError("nested functions")
         for f in self.funcs:
             _pyname(f)
 
@@ -9729,6 +10516,11 @@ def _sample_hp_filter(I, a, nout):
         raise MatlabError("sample_hp_filter: y must be a matrix with at least 4 rows")
     T = y.shape[0]
     s = 1600.0 if len(a) < 2 or (isinstance(a[1], np.ndarray) and a[1].size == 0) else scalar(a[1], "s")
+    from . import _ckernel
+    if _ckernel.lib() is not None and np.isrealobj(y) and s > 0 and np.isfinite(y).all():
+        from .moments import hp_filter
+        trend, cycle = hp_filter(y, s)
+        return [ret(trend), ret(cycle)][:max(nout, 1)]
     last = getattr(I, "_hp_factor", None)                 # the factors of the last length and s: a script filters its variables one by one
     if last is None or last[0] != (T, s):
         last = I._hp_factor = ((T, s), splu(hp_matrix(T, s)))

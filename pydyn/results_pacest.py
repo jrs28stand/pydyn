@@ -196,6 +196,17 @@ class PacEstimateMixin:
         s["covariance"] = R.mat(C)
         s["student"] = R.col(student)
         self.set_oo(f"pac.{name}", self._pe_merge(name, s))
+        if not noprint:                                          # nls.m
+            from .semistructural.context import table
+            # dLHS: the expression that the auxiliary variable on the left stands for, diff(x)
+            dlhs = next((a.get("orig_expr") for a in m.raw.get("aux_vars", [])
+                         if m.endo_names[int(a.get("endo_index", 0)) - 1] == prep.lhs.strip()), prep.lhs)
+            table(f"NLS Estimation of equation '{eqname}'",
+                  [f"Dependent Variable: {dlhs}",
+                   f"Observations: {T} from {prep.range[0]} to {prep.range[-1]}\n"],
+                  [f"R^2: {float(s['R2']):f}", f"s^2: {float(s['s2']):f}"], [nm for nm, _ in prep.params],
+                  ["Estimates", "t-statistic", "Std. Error"], 4,
+                  np.column_stack([x1, student, np.sqrt(np.diag(C))]))
         return []
 
     def _pe_merge(self, name, s):

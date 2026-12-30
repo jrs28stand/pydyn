@@ -106,6 +106,7 @@ SPECS = {
     ),
     'calib_smoother': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'filter_covariance', 'filter_decomposition',
             'filter_step_ahead', 'filtered_vars', 'first_obs', 'heteroskedastic_filter', 'kalman_algo',
             'kalman_tol', 'lik_init', 'loglinear', 'nobs', 'parameter_set', 'prefilter',
@@ -115,12 +116,12 @@ SPECS = {
         }),
         harmless=frozenset(),
         refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'updated_covariance'
         }),
     ),
     'estimation': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'load_results_after_load_mh',
             'MCMC_jumping_covariance', 'additional_optimizer_steps', 'aim_solver', 'analytic_derivation', 'ar', 'bayesian_irf', 'conditional_variance_decomposition', 'contemporaneous_correlation', 'convergence.brooksgelman.plotrows', 'convergence.geweke.geweke_interval', 'convergence.geweke.taper_steps', 'convergence.rafterylewis.indicator', 'convergence.rafterylewis.qrs', 'cova_compute', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'dirname', 'dsge_var', 'dsge_varlag', 'endo_vars_for_moment_computations_in_estimation', 'endogenous_prior', 'estimate_initial_states_endogenous_prior', 'estimation.moments_posterior_density.indicator', 'filter_covariance', 'filter_decomposition', 'filter_step_ahead', 'filtered_vars', 'first_obs', 'forecast', 'forecasts.conf_sig', 'frequentist_smoother', 'hessian.use_penalized_objective', 'heteroskedastic_filter', 'huge_number', 'irf', 'irf_shocks', 'kalman_algo', 'kalman_tol', 'lik_init', 'load_mh_file', 'logdata', 'loglinear', 'lyapunov_doubling_tol', 'mh_conf_sig', 'mh_drop', 'mh_initialize_from_previous_mcmc.directory', 'mh_initialize_from_previous_mcmc.prior', 'mh_initialize_from_previous_mcmc.record', 'mh_initialize_from_previous_mcmc.status', 'mh_init_scale', 'mh_init_scale_factor', 'mh_jscale', 'mh_nblck', 'mh_posterior_mode_estimation', 'mh_recover', 'mh_replic', 'mh_tune_jscale.guess', 'mh_tune_jscale.status', 'mh_tune_jscale.target', 'mode_check.neighbourhood_size', 'mode_check.number_of_points', 'mode_check.status', 'mode_check.symmetric_plots', 'mode_compute', 'mode_file', 'moments_varendo', 'no_init_estimation_check_first_obs', 'nobs', 'noconstant', 'nodecomposition', 'nodiagnostic', 'optim_opt', 'order', 'partial_information', 'posterior_max_subsample_draws', 'posterior_sampler_options.posterior_sampling_method', 'posterior_sampler_options.sampling_opt', 'prefilter', 'presample', 'prior_trunc', 'pruning', 'qz_zero_threshold', 'relative_irf', 'rescale_prediction_error_covariance', 'smoothed_state_uncertainty', 'smoother', 'smoother_redux', 'solve_algo', 'sub_draws', 'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'xls_range', 'xls_sheet'
         }),
@@ -128,7 +129,7 @@ SPECS = {
             'TeX', 'dr_cycle_reduction', 'dr_cycle_reduction_maxiter', 'dr_cycle_reduction_tol', 'dr_logarithmic_reduction', 'dr_logarithmic_reduction_maxiter', 'dr_logarithmic_reduction_tol', 'graph_format', 'impulse_responses.plot_threshold', 'irf_opt.EM.drop', 'irf_opt.EM.iter', 'irf_opt.EM.tolf', 'irf_opt.analytical_GIRF', 'irf_opt.diagonal_only', 'irf_opt.ergodic_mean_irf', 'irf_opt.percent', 'irf_opt.stderr_multiples', 'lyapunov_db', 'lyapunov_fixed_point_tol', 'lyapunov_fp', 'lyapunov_srs', 'no_graph.posterior', 'nodisplay', 'nograph', 'parallel_info.use_pct.estimation.', 'plot_priors', 'silent_optimizer'
         }),
         refused=frozenset({
-            'conditional_likelihood.status', 'fast_kalman_filter', 'particle.cpf_weights_method.amisanotristani', 'particle.cpf_weights_method.murrayjonesparslow', 'particle.distribution_approximation.cubature', 'particle.distribution_approximation.montecarlo', 'particle.distribution_approximation.unscented', 'particle.filter_algorithm', 'particle.initialization', 'particle.number_of_particles', 'particle.particle_filter_options', 'particle.proposal_approximation.cubature', 'particle.proposal_approximation.montecarlo', 'particle.proposal_approximation.unscented', 'particle.resampling.method.kitagawa', 'particle.resampling.method.multinomial', 'particle.resampling.method.residual', 'particle.resampling.method.smooth', 'particle.resampling.method.stratified', 'particle.resampling.status.generic', 'particle.resampling.status.none', 'particle.resampling.status.systematic', 'particle.resampling.threshold', 'posterior_sampler_options.posterior_sampling_method.proposal_distribution', 'selected_variables_only', 'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
+            'conditional_likelihood.status', 'fast_kalman_filter', 'particle.cpf_weights_method.amisanotristani', 'particle.cpf_weights_method.murrayjonesparslow', 'particle.distribution_approximation.cubature', 'particle.distribution_approximation.montecarlo', 'particle.distribution_approximation.unscented', 'particle.filter_algorithm', 'particle.initialization', 'particle.number_of_particles', 'particle.particle_filter_options', 'particle.proposal_approximation.cubature', 'particle.proposal_approximation.montecarlo', 'particle.proposal_approximation.unscented', 'particle.resampling.method.kitagawa', 'particle.resampling.method.multinomial', 'particle.resampling.method.residual', 'particle.resampling.method.smooth', 'particle.resampling.method.stratified', 'particle.resampling.status.generic', 'particle.resampling.status.none', 'particle.resampling.status.systematic', 'particle.resampling.threshold', 'posterior_sampler_options.posterior_sampling_method.proposal_distribution', 'selected_variables_only', 'updated_covariance'
         }),
     ),
     'forecast': dict(
@@ -149,6 +150,7 @@ SPECS = {
     ),
     'shock_decomposition': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'filter_covariance', 'filter_decomposition',
             'first_obs', 'heteroskedastic_filter', 'kalman_algo', 'kalman_tol', 'lik_init', 'loglinear',
             'nobs', 'parameter_set', 'plot_shock_decomp.use_shock_groups', 'prefilter',
@@ -161,7 +163,6 @@ SPECS = {
             'no_graph.shock_decomposition', 'plot_shock_decomp.colormap'
         }),
         refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'updated_covariance'
         }),
     ),
@@ -305,6 +306,7 @@ SPECS = {
     ),
     'identification': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'advanced', 'analytic_derivation', 'analytic_derivation_mode', 'ar', 'checks_via_subsets',
             'diffuse_filter', 'diffuse_kalman_tol', 'grid_nbr', 'gsa_sample_file', 'heteroskedastic_filter',
             'kalman_algo', 'kalman_tol', 'lik_init', 'load_ident_files', 'max_dim_cova_group',
@@ -317,9 +319,134 @@ SPECS = {
         harmless=frozenset({
             'TeX', 'graph_format', 'nodisplay', 'nograph'
         }),
-        refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform'
+        refused=frozenset(),
+    ),
+    'sensitivity': dict(                      # pydyn/results_gsa.py
+        honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
+            'Nsam', 'alpha2_redform', 'alpha2_rmse', 'alpha2_stab', 'alpha_rmse', 'ar', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol',
+            'filter_covariance', 'filter_decomposition', 'first_obs', 'heteroskedastic_filter', 'identification', 'ilptau', 'istart_rmse',
+            'kalman_algo', 'kalman_tol', 'ksstat_redform', 'lik_init', 'lik_only', 'load_ident_files', 'load_redform', 'load_rmse', 'load_stab',
+            'loglinear', 'logtrans_redform', 'mode_file', 'morris', 'morris_nliv', 'morris_ntra', 'namendo', 'namexo', 'namlagendo',
+            'neighborhood_width', 'nobs', 'pfilt_rmse', 'ppost', 'pprior', 'prefilter', 'presample', 'prior_range', 'pvalue_corr', 'pvalue_ks',
+            'redform', 'rmse', 'smoothed_state_uncertainty', 'smoother_redux', 'stab', 'threshold_redform',
+            'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'useautocorr', 'var_rmse'
         }),
+        harmless=frozenset({
+            'graph_format', 'nodisplay', 'nograph'
+        }),
+        refused=frozenset({
+            'analytic_derivation', 'analytic_derivation_mode', 'forecasts.conf_sig', 'mh_conf_sig', 'updated_covariance'
+        }),
+    ),
+    'bvar_density': dict(                     # pydyn/results_bvar.py
+        honoured=frozenset({
+            'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau', 'bvar_prior_train',
+            'datafile', 'first_obs', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'bvar_forecast': dict(
+        honoured=frozenset({
+            'bvar.conf_sig', 'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau',
+            'bvar_prior_train', 'bvar_replic', 'datafile', 'first_obs', 'forecast', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range',
+            'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    # heterogeneous agents: pydyn/heterogeneity, docs/HETEROGENEITY.md (the names of the first two are fields of options_.heterogeneity)
+    'heterogeneity_load_steady_state': dict(
+        honoured=frozenset({'steady_state_file_name', 'steady_state_variable_name', 'check.tolf'}), harmless=frozenset(), refused=frozenset(),
+    ),
+    'heterogeneity_compute_steady_state': dict(
+        honoured=frozenset({
+            'steady_state_file_name', 'steady_state_variable_name', 'forward.max_iter', 'forward.tol', 'forward.check_every', 'forward.verbosity',
+            'time_iteration.max_iter', 'time_iteration.tol', 'time_iteration.learning_rate', 'time_iteration.verbosity',
+            'time_iteration.solver_tolf', 'time_iteration.solver_tolx', 'time_iteration.solver_factor', 'time_iteration.solver_max_iter',
+            'time_iteration.solver_stop_on_error', 'time_iteration.early_stopping', 'calibration.tolf', 'calibration.max_iter',
+            'calibration.verbosity', 'calibration.target_equations'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'heterogeneity_solve': dict(honoured=frozenset({'truncation_horizon'}), harmless=frozenset(), refused=frozenset()),
+    'heterogeneity_simulate': dict(
+        honoured=frozenset({'irf', 'periods', 'irf_shocks', 'relative_irf', 'drop', 'irf_shock_alone'}),
+        harmless=frozenset({'nograph', 'nodisplay', 'graph_format', 'TeX', 'impulse_responses.plot_threshold', 'noprint'}), refused=frozenset(),
+    ),
+    # the Markov-switching SBVARs: pydyn/ms_sbvar, docs/MS_SBVAR.md.  In SPECS each option is honoured, or without effect as in Dynare (NO_EFFECT)
+    'markov_switching': dict(
+        honoured=frozenset({'ms.chain', 'ms.duration', 'ms.number_of_lags', 'ms.number_of_regimes', 'ms.parameters', 'ms.restrictions'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'svar': dict(honoured=frozenset({'ms.chain', 'ms.coefficients', 'ms.equations', 'ms.variances'}), harmless=frozenset(), refused=frozenset()),
+    'sbvar': dict(
+        honoured=frozenset({
+            'datafile', 'forecast', 'ms.aband', 'ms.alpha', 'ms.apband', 'ms.bayesian_prior', 'ms.beta', 'ms.cms', 'ms.cnum',
+            'ms.coefficients_prior_hyperparameters', 'ms.contemp_reduced_form', 'ms.cross_restrictions', 'ms.data', 'ms.dummy_obs', 'ms.eq_cms',
+            'ms.eq_ms', 'ms.final_subperiod', 'ms.final_year', 'ms.flat_prior', 'ms.foreband', 'ms.freq', 'ms.gsig2_lmdm', 'ms.indxap',
+            'ms.indxestima', 'ms.indxfore', 'ms.indxgdls', 'ms.indxgforehat', 'ms.indxgimfhat', 'ms.indximf', 'ms.indxovr', 'ms.indxparr',
+            'ms.indxscalesstates', 'ms.initial_subperiod', 'ms.initial_year', 'ms.ncms', 'ms.ncsk', 'ms.ninv', 'ms.nlags', 'ms.nstates', 'ms.nstd',
+            'ms.q_diag', 'ms.real_pseudo_forecast', 'ms.restriction_fname', 'ms.tlindx', 'ms.tlnumber', 'ms.vlist', 'ms.vlistlog', 'ms.vlistper'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_estimation': dict(
+        honoured=frozenset({
+            'datafile', 'ms.alpha', 'ms.bayesian_prior', 'ms.beta', 'ms.coefficients_prior_hyperparameters', 'ms.contemp_reduced_form',
+            'ms.convergence_ending_value', 'ms.convergence_increment_value', 'ms.convergence_starting_value', 'ms.create_init',
+            'ms.cross_restrictions', 'ms.file_tag', 'ms.final_subperiod', 'ms.final_year', 'ms.freq', 'ms.function_convergence_criterion',
+            'ms.gsig2_lmdm', 'ms.initial_subperiod', 'ms.initial_year', 'ms.max_block_iterations', 'ms.max_iterations_increment_value',
+            'ms.max_iterations_starting_value', 'ms.max_number_of_stages', 'ms.max_repeated_optimization_runs', 'ms.nlags',
+            'ms.number_of_large_perturbations', 'ms.number_of_posterior_draws_after_perturbation', 'ms.number_of_small_perturbations',
+            'ms.output_file_tag', 'ms.parameter_convergence_criterion', 'ms.random_function_convergence_criterion',
+            'ms.random_parameter_convergence_criterion', 'ms.specification', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_simulation': dict(
+        honoured=frozenset({'ms.adaptive_mh_draws', 'ms.drop', 'ms.file_tag', 'ms.mh_replic', 'ms.output_file_tag', 'ms.save_draws', 'ms.thinning_factor'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_compute_mdd': dict(
+        honoured=frozenset({
+            'ms.file_tag', 'ms.output_file_tag', 'ms.proposal_draws', 'ms.proposal_lower_bound', 'ms.proposal_type', 'ms.proposal_upper_bound',
+            'ms.simulation_file_tag', 'ms.use_mean_center'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_compute_probabilities': dict(
+        honoured=frozenset({'ms.file_tag', 'ms.filtered_probabilities', 'ms.output_file_tag', 'ms.real_time_smoothed_probabilities'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_irf': dict(
+        honoured=frozenset({
+            'median', 'ms.file_tag', 'ms.filtered_probabilities', 'ms.horizon', 'ms.median', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
+    'ms_sbvar_forecast': dict(
+        honoured=frozenset({
+            'median', 'ms.file_tag', 'ms.forecast_data_obs', 'ms.horizon', 'ms.median', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
+    'ms_sbvar_variance_decomposition': dict(
+        honoured=frozenset({
+            'ms.error_bands', 'ms.file_tag', 'ms.filtered_probabilities', 'ms.horizon', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
+    'irf_calibration': dict(
+        honoured=frozenset({
+            'relative_irf'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
     ),
     'smoother_2_histval': dict(
         honoured=frozenset({
@@ -435,10 +562,7 @@ SPECS = {
 
 #: why a refused option is refused (first matching prefix; the default says it is not implemented)
 REFUSAL_REASONS = (
-    ("filter.particle.", "the OccBin particle filter is not implemented"),
-    ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
-    ("skewed_kalman.", "the pruned skewed Kalman filter (kalman_algo=5) needs the closed skew-normal shock distribution of M_.csn "
-                       "(shocks skewness, set_shock_skew_value, skew in estimated_params), none of which pydyn.dynare() has"),
+    ('ms.free_parameters', 'no code of Dynare 7.2 reads it: Dynare goes on with the estimated parameters without a word'),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
 )
@@ -533,6 +657,10 @@ def _reason(key):
     return "pydyn does not implement it"
 
 
+#: options in SPECS that are pydyn's own: Dynare's grammar does not have them
+PYDYN_OWN = {"heterogeneity_simulate": frozenset({"irf_shock_alone"})}
+
+
 def classify(statement, key):
     """``'honoured'``, ``'harmless'`` or ``'refused'`` for option ``key`` of ``statement`` (None: statement not in SPECS)."""
     spec = SPECS.get(statement)
@@ -563,15 +691,46 @@ def refused_options(statement, options):
 
 #: options that Dynare 7.2's preprocessor writes into options_ and that change nothing there: {(statement, option): reason}
 NO_EFFECT = {
+    ("heterogeneity_simulate", "drop"): "simulate_stochastic_shocks.m starts the path from truncation_horizon - 1 earlier shocks and drops nothing",
     ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("estimation", "updated_covariance"): "only +gsa/run.m names options_.updated_covariance; no filter or smoother reads it",
+    ("shock_decomposition", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
     ("estimation", "noconstant"): "dynare_estimation_init.m sets options_.noconstant = 0 on every path",
+    ("sensitivity", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("sensitivity", "forecasts.conf_sig"): "no code of matlab/+gsa reads options_gsa.forecasts.conf_sig",
+    ("sensitivity", "mh_conf_sig"): "map_calibration.m reads options_.mh_conf_sig, not the option of the command",
+    ("sensitivity", "analytic_derivation"): "no code of matlab/+gsa reads it",
+    ("sensitivity", "analytic_derivation_mode"): "no code of matlab/+gsa reads it",
+    ("markov_switching", "ms.parameters"): "Dynare has no estimation of Markov-switching DSGE models; the preprocessor reads the option and "
+                                           "writes nothing",
+    ("markov_switching", "ms.number_of_lags"): "Dynare has no estimation of Markov-switching DSGE models; the preprocessor reads the option and "
+                                               "writes nothing",
+    ("ms_sbvar_irf", "median"): "median=number goes to options_.median, which no code of matlab/ms-sbvar reads; write median without a value",
+    ("ms_sbvar_forecast", "median"): "median=number goes to options_.median, which no code of matlab/ms-sbvar reads; write median without a value",
+    **{("sbvar", "ms." + k): "no code of matlab/ms-sbvar reads it for this command" for k in (
+        "aband", "alpha", "apband", "beta", "cnum", "data", "flat_prior", "foreband", "gsig2_lmdm", "indxap", "indxfore", "indximf", "indxovr",
+        "indxparr", "indxscalesstates", "ninv", "nstates", "nstd", "q_diag", "vlistper")},
+    ("sbvar", "ms.vlist"): "msstart_setup.m sets it to all observed variables",
+    **{("sbvar", "ms." + k): "msstart2.m sets the number of conditions on the forecasts to 0" for k in ("eq_cms", "eq_ms", "indxgdls", "ncms", "tlindx",
+                                                                                                       "tlnumber")},
 }
 
 
-def no_effect(statement, options):
-    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn)."""
-    return [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
-            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
+#: options that do less in Dynare 7.2 (and in pydyn) than their name says: {(statement, option): message}
+LITTLE_EFFECT = {
+    ("estimation", "partial_information"): "estimation(partial_information): Dynare 7.2 computes the likelihood of the model under full information; "
+                                           "the option only turns the classical smoother off.  pydyn does the same",
+    ("osr", "partial_information"): "osr(partial_information): Dynare 7.2 computes the loss of the model under full information; only the stoch_simul "
+                                    "at the end uses partial information.  pydyn does the same",
+}
+
+
+def no_effect(statement, options, replicate=False):
+    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn), or less than their name says."""
+    on = {k for k, v in (options or {}).items() if str(v).lower() not in ("false", "0")}
+    return [LITTLE_EFFECT[statement, k] for k in sorted(on) if (statement, k) in LITTLE_EFFECT] + [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
+            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")
+            and not (statement == "occbin_setup" and not replicate)]
 
 
 def check_statement(statement, options):
@@ -612,8 +771,81 @@ for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol",       # pydyn.kalman.lyapu
     _spec["harmless"] = _spec["harmless"] - {_k}
     _spec["honoured"] = _spec["honoured"] | {_k}
 _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "conditional_likelihood.status"])
+_promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacobian_singularity"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
+# the OccBin particle filter's options and those of the posterior importance sampling: Dynare's occbin.setup.m does not copy them into
+# options_.occbin (ppf-setup-not-copied), so there the statement changes nothing; pydyn copies them unless the bug is reproduced
+_NOT_COPIED = [k for k in SPECS["occbin_setup"]["refused"]] + ["filter.particle.status", "filter.init_periods_using_particles"]
+NO_EFFECT.update({("occbin_setup", k): "occbin.setup does not copy it into options_.occbin; write the MATLAB line "
+                  f"options_.occbin.{k} = ...; instead" for k in _NOT_COPIED})
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
         _promote(_name, [_k])
+
+
+# ------------------------------------------------------------------------------------------------ method_of_moments
+#: manual names of the options of ``method_of_moments`` -> the fields of options_mom_ the preprocessor writes (DynareBison.yy)
+MOM_OPTION_FIELDS = {
+    **{k: k for k in (
+        "add_tiny_number_to_cholesky", "additional_optimizer_steps", "aim_solver", "cova_compute", "datafile", "dirname",
+        "dr_cycle_reduction_maxiter", "dr_cycle_reduction_tol", "dr_logarithmic_reduction_maxiter", "dr_logarithmic_reduction_tol", "drop",
+        "first_obs", "graph_format", "hp_filter", "huge_number", "k_order_solver", "load_mh_file", "load_results_after_load_mh", "logdata",
+        "lyapunov_complex_threshold", "lyapunov_doubling_tol", "lyapunov_fixed_point_tol", "mh_conf_sig", "mh_drop", "mh_init_scale_factor",
+        "mh_jscale", "mh_posterior_mode_estimation", "mh_recover", "mh_replic", "mode_compute", "mode_file", "nobs", "nodiagnostic",
+        "nodisplay", "nograph", "noprint", "one_sided_hp_filter", "order", "plot_priors", "posterior_max_subsample_draws", "prefilter",
+        "prior_trunc", "pruning", "qz_criterium", "qz_zero_threshold", "relative_irf", "replic", "schur_vec_tol", "silent_optimizer",
+        "sub_draws", "xls_range", "xls_sheet")},
+    **{k: "mom." + k for k in ("analytic_jacobian", "analytic_standard_errors", "bartlett_kernel_lag", "bounded_shock_support", "burnin",
+                               "mom_method", "penalized_estimator", "se_tolx", "seed", "simulation_method", "simulation_multiple", "verbose",
+                               "weighting_matrix", "weighting_matrix_scaling_factor")},
+    "irf_matching_file": "mom.irf_matching_file.name", "bandpass_filter": "bandpass.passband",
+    "brooks_gelman_plotrows": "convergence.brooksgelman.plotrows", "geweke_interval": "convergence.geweke.geweke_interval",
+    "taper_steps": "convergence.geweke.taper_steps", "raftery_lewis_diagnostics": "convergence.rafterylewis.indicator",
+    "raftery_lewis_qrs": "convergence.rafterylewis.qrs", "mcmc_jumping_covariance": "MCMC_jumping_covariance",
+    "mh_initialize_from_previous_mcmc": "mh_initialize_from_previous_mcmc.status",
+    "mh_initialize_from_previous_mcmc_directory": "mh_initialize_from_previous_mcmc.directory",
+    "mh_initialize_from_previous_mcmc_prior": "mh_initialize_from_previous_mcmc.prior",
+    "mh_initialize_from_previous_mcmc_record": "mh_initialize_from_previous_mcmc.record", "mh_nblocks": "mh_nblck",
+    "mh_tune_guess": "mh_tune_jscale.guess", "mh_tune_jscale": "mh_tune_jscale.target", "mode_check": "mode_check.status",
+    "mode_check_neighbourhood_size": "mode_check.neighbourhood_size", "mode_check_number_of_points": "mode_check.number_of_points",
+    "mode_check_symmetric_plots": "mode_check.symmetric_plots", "optim": "optim_opt", "posterior_sampler_options":
+    "posterior_sampler_options.sampling_opt", "posterior_sampling_method": "posterior_sampler_options.posterior_sampling_method", "tex": "TeX",
+    "no_posterior_kernel_density": "estimation.moments_posterior_density.indicator",
+    "use_penalized_objective_for_hessian": "hessian.use_penalized_objective",
+}
+SPECS["method_of_moments"] = dict(
+    honoured=frozenset(MOM_OPTION_FIELDS.values()) | {"mh_tune_jscale.status", "bandpass.indicator", "dr_cycle_reduction",
+                                                      "dr_logarithmic_reduction", "lyapunov_db", "lyapunov_fp", "lyapunov_srs"},
+    harmless=frozenset(), refused=frozenset())
+#: lyapunov= / dr= of the command -> the flag set
+_MOM_CHOICES = {"lyapunov": {"doubling": "lyapunov_db", "fixed_point": "lyapunov_fp", "square_root_solver": "lyapunov_srs", "default": None},
+                "dr": {"cycle_reduction": "dr_cycle_reduction", "logarithmic_reduction": "dr_logarithmic_reduction", "default": None}}
+
+
+def mom_option_names(mom_method, options):
+    """The options of ``method_of_moments`` with the manual's names as the preprocessor's JSON holds them (for
+    ``Results.method_of_moments``)."""
+    out = {"mom.mom_method": str(mom_method).upper()}
+    for k, v in options.items():
+        if k in _MOM_CHOICES:
+            if v not in _MOM_CHOICES[k]:
+                raise ValueError(f"method_of_moments: {k}={v!r} (one of {', '.join(_MOM_CHOICES[k])})")
+            if _MOM_CHOICES[k][v]:
+                out[_MOM_CHOICES[k][v]] = True
+            continue
+        field = MOM_OPTION_FIELDS.get(k, k if k in SPECS["method_of_moments"]["honoured"] else None)
+        if field is None:
+            raise ValueError(f"method_of_moments has no option {k!r}")
+        if k == "bandpass_filter":
+            out["bandpass.indicator"] = True
+        if k == "mh_tune_jscale":
+            out["mh_tune_jscale.status"] = bool(v)
+            if v is True or not v:
+                continue
+        if k == "no_posterior_kernel_density":
+            v = not v
+        if k == "weighting_matrix" and isinstance(v, str):
+            v = [v]
+        out[field] = v
+    return out

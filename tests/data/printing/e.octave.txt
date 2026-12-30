@@ -1,0 +1,165 @@
+OPTIMAL SIMPLE RULE
+
+OSR: Initial value of the objective function: 0.00542853 
+
+-----------------
+f at the beginning of new iteration,         0.0054285262
+Predicted improvement:        0.000000001
+lambda =          1; f =            0.0054285
+lambda =     1.9332; f =            0.0054285
+lambda =     3.7372; f =            0.0054285
+lambda =     7.2247; f =            0.0054285
+lambda =     13.967; f =            0.0054285
+lambda =         27; f =            0.0054285
+lambda =     52.196; f =            0.0054284
+lambda =      100.9; f =            0.0054283
+lambda =     195.07; f =            0.0054282
+lambda =      377.1; f =            0.0054278
+lambda =        729; f =            0.0054272
+lambda =     1409.3; f =            0.0054259
+lambda =     2724.4; f =            0.0054235
+lambda =     5266.8; f =            0.0054189
+lambda =      10182; f =            0.0054098
+lambda =      19683; f =            0.0053924
+lambda =      38051; f =            0.0053587
+lambda =      73559; f =            0.0052934
+lambda =  1.422e+05; f =            0.0051672
+lambda =  2.749e+05; f =            0.0049238
+lambda = 5.3144e+05; f =            0.0044629
+lambda = 1.0274e+06; f =            0.0036991
+lambda = 1.9861e+06; f =            1.3066415
+lambda = 1.3373e+06; f =            1.1009138
+lambda = 1.0548e+06; f =            0.0036667
+lambda = 1.2162e+06; f =            1.0389100
+lambda = 1.1166e+06; f =            0.0035994
+lambda = 1.1754e+06; f =            1.0116116
+lambda = 1.1398e+06; f =            0.0035765
+lambda =  1.161e+06; f =            0.0035567
+lambda = 1.1826e+06; f =            1.0168687
+lambda = 1.1696e+06; f =            1.0072657
+Norm of dx 4.2837e-07
+----
+Improvement on iteration 1 =        0.001871846
+warning: possible inaccuracy in H matrix
+-----------------
+f at the beginning of new iteration,         0.0035566803
+Predicted improvement:        0.000511953
+lambda =          1; f =            1.3769726
+lambda =    0.33333; f =            1.1758991
+lambda =    0.11111; f =            1.0753946
+lambda =   0.037037; f =            1.0286811
+lambda =   0.012346; f =            1.0094365
+lambda =  0.0041152; f =            0.0035525
+lambda =  0.0079555; f =            1.0056968
+lambda =  0.0053568; f =            0.0035512
+lambda =  0.0067914; f =            1.0046856
+lambda =  0.0058901; f =            1.0038966
+lambda =  0.0054079; f =            0.0035512
+lambda =  0.0056923; f =            1.0037227
+lambda =  0.0055199; f =            1.0035710
+lambda =   0.005419; f =            0.0035512
+lambda =  0.0054793; f =            0.0035511
+lambda =  0.0055403; f =            1.0035890
+Norm of dx    0.48442
+Cliff.  Perturbing search direction.
+Predicted improvement:        0.000944257
+lambda =          1; f =            1.5648436
+lambda =    0.33333; f =            1.2710502
+lambda =    0.11111; f =            1.1224561
+lambda =   0.037037; f =            1.0499397
+lambda =   0.012346; f =            1.0178973
+lambda =  0.0041152; f =            1.0053804
+lambda =  0.0013717; f =            0.0035541
+lambda =  0.0026518; f =            0.0035517
+lambda =  0.0051265; f =            1.0069874
+lambda =  0.0034519; f =            1.0043144
+lambda =  0.0027227; f =            0.0035516
+lambda =  0.0031393; f =            1.0038088
+lambda =  0.0028822; f =            0.0035513
+lambda =  0.0030338; f =            1.0036377
+lambda =  0.0029419; f =            0.0035512
+lambda =  0.0029967; f =            1.0035775
+lambda =  0.0029637; f =            0.0035511
+Norm of dx    0.89348
+Cliff again.  Try traversing
+Predicted improvement:        0.000002153
+lambda =          1; f =            0.0035523
+lambda =     1.9332; f =            1.0059773
+lambda =     1.3017; f =            1.0036199
+lambda =     1.0267; f =            0.0035522
+lambda =     1.1838; f =            0.0035515
+lambda =      1.365; f =            1.0038582
+lambda =     1.2532; f =            0.0035512
+lambda =     1.3191; f =            1.0036855
+lambda =     1.2792; f =            0.0035511
+lambda =      1.303; f =            1.0036247
+lambda =     1.2886; f =            1.0035706
+Norm of dx  0.0020749
+----
+Improvement on iteration 2 =        0.000005559
+back and forth on step length never finished
+-----------------
+f at the beginning of new iteration,         0.0035511215
+Predicted improvement:        0.000511953
+lambda =          1; f =            1.3783469
+lambda =    0.33333; f =            1.1779861
+lambda =    0.11111; f =            1.0784221
+lambda =   0.037037; f =            1.0326129
+lambda =   0.012346; f =            1.0139466
+lambda =  0.0041152; f =            1.0071009
+lambda =  0.0013717; f =            1.0047320
+lambda = 0.00045725; f =            1.0039318
+lambda = 0.00015242; f =            1.0036639
+lambda = 5.0805e-05; f =            1.0035744
+lambda = 1.6935e-05; f =            0.0035511
+Norm of dx    0.48442
+----
+Improvement on iteration 3 =        0.000000017
+improvement < crit termination
+normal step
+
+
+OPTIMAL VALUE OF THE PARAMETERS
+Variables       Value
+phi          1.000005
+
+Objective function :        0.0035511
+
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 1
+  Number of state variables:   1
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables         e_u
+e_u          0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   y              pi
+u(-1)                      -1.719922        1.719895
+e_u                        -2.457031        2.456993
+
+
+THEORETICAL MOMENTS
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+y              0.0000     0.0344     0.0012
+pi             0.0000     0.0344     0.0012
+
+
+
+MATRIX OF CORRELATIONS
+Variables          y       pi
+y             1.0000  -1.0000
+pi           -1.0000   1.0000
+
+
+
+COEFFICIENTS OF AUTOCORRELATION
+Order          1       2       3       4       5
+y         0.7000  0.4900  0.3430  0.2401  0.1681
+pi        0.7000  0.4900  0.3430  0.2401  0.1681

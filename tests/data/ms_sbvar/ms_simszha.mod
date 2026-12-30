@@ -1,0 +1,10 @@
+var Y Pie R; varobs Y Pie R;
+svar_identification; exclusion lag 0; equation 1, R; equation 2, R; end;
+markov_switching(chain=1,number_of_regimes=2,duration=3);
+options_.ms.ms_chain(1).regime(2).duration = 5;
+svar(coefficients, equations=3, chain=1);
+set_dynare_seed(3);
+options_.graph_save_formats.eps = 0;
+ms_estimation(datafile=msdata,freq=4,initial_year=1959,final_year=1980,max_repeated_optimization_runs=1,max_number_of_stages=0,number_of_large_perturbations=1,number_of_small_perturbations=1,nlags=2,specification=sims_zha);
+ms_irf(shock_draws=20,horizon=4);
+ms_variance_decomposition(shock_draws=20,horizon=4,no_error_bands);

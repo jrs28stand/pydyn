@@ -20,6 +20,7 @@ from .dates import Date as _Date
 from . import extended_path as _ep
 from . import extended_path_stoch as _sep
 from . import matlab as _ml
+from .dynare_bugs import dynare_bug
 from .matlab import MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -91,6 +92,8 @@ class ExtendedPathMixin:
         if _empty(exogenous):
             if dist != "gaussian":
                 raise Unsupported(f"extended_path: options_.ep.innovation_distribution = '{dist}'", "function")
+            from .skewed_kalman import warn_ignored
+            warn_ignored(m, "extended_path")
             try:
                 shocks = _ep.draw_shocks(self.rng, m.Sigma_e, sample)
             except np.linalg.LinAlgError:
@@ -341,20 +344,27 @@ class ExtendedPathMixin:
         _ds.HOST = self
         m = self.model
         n, nx = m.n_endo, m.n_exo
-        c = self._ep_prepare(initial, samplesize, "extended_path_mc")
+        R = int(_ml.scalar(replic, "extended_path_mc: replic"))
+        given = None
+        if not _empty(initial):              # one column, or one per replication
+            given = np.atleast_2d(np.asarray(farr(initial), float))
+            if given.shape[0] != n:
+                raise MatlabError("extended_path: the initial conditions must have one row per endogenous variable")
+        c = self._ep_prepare(initial if given is None else _R().mat(given[:, :1]),
+                             samplesize, "extended_path_mc")
         sample, order, o, ss, xss, y0 = c["sample"], c["order"], c["o"], c["ss"], c["xss"], c["y0"]
         o_ = c["o_"]
         if order > 0:
             raise Unsupported("extended_path_mc with a stochastic extended path (options_.ep.stochastic.order > 0: Dynare's own "
                               "function does not set up the tree there)", "function")
-        R = int(_ml.scalar(replic, "extended_path_mc: replic"))
-        init = np.asarray(farr(initial), float) if not _empty(initial) else y0.reshape(-1, 1)
-        if init.ndim == 2 and init.shape[1] == 1:
+        init = y0.reshape(-1, 1) if given is None else given
+        if init.shape[1] == 1:
             init = np.tile(init, (1, R))
         elif init.shape[1] != R:
             raise MatlabError("extended_path_mc: Wrong size. Number of columns in first argument should match the value of the third argument!")
-        if init.shape[0] != n:
-            raise MatlabError("extended_path: the initial conditions must be a vector with one value per endogenous variable")
+        # extended_path_mc.m starts every replication from the first column (initialconditions(:,1)), whatever the others hold
+        if np.any(init != init[:, :1]) and dynare_bug("extended-path-mc-initial-column", getattr(m, "_replicate_dynare_bugs", False), m):
+            init = np.tile(init[:, :1], (1, R))
         if _empty(exogenous):
             exo3 = None
         else:

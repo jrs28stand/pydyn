@@ -8,7 +8,7 @@
 
 Every place where pydyn's behaviour depends on ``replicate_dynare_bugs`` is written ``if dynare_bug("<id>", replicate):``.
 :func:`dynare_bug` returns ``replicate`` unchanged and, as a side effect, emits a :class:`DynareBugWarning` that names the
-bug, points to its README section and says which behaviour the run is using and how to get the other one.  The call sits
+bug, points to its section of docs/DYNARE_BUGS.md and says which behaviour the run is using and how to get the other one.  The call sits
 where the buggy and the corrected paths differ for the input at hand, and a bug warns at most once per run (one
 ``pydyn.dynare()`` run, or one top-level call of a function such as ``pydyn.smoother.smooth``).
 
@@ -32,7 +32,7 @@ class DynareBugWarning(UserWarning):
 class Bug(NamedTuple):
     id: str
     title: str          # one line
-    anchor: str         # README anchor (``<a id="...">``)
+    anchor: str         # anchor in docs/DYNARE_BUGS.md (``<a id="...">``)
     api: str = ""       # function-level way to switch, if one exists
     noted: bool = False  # recorded only: no corrected path, no replicate switch, never warns (no call site)
 
@@ -115,9 +115,15 @@ _LIST = [
        "moments_varendo after load_mh_file with mh_replic=0: check_posterior_analysis_data.m compares the dates of the files only, so the "
        "posterior moments are those of the sub-draws an earlier run took, although mh_drop or sub_draws has changed"),
     _b("smoother-uncertainty-corr-me",
-       "smoothed_state_uncertainty with the univariate smoother and correlated measurement errors: DsgeSmoother.m does not cut the "
+       "smoothed_state_uncertainty with the univariate smoother (kalman_algo 2, or 4 in the diffuse case) and correlated "
+       "measurement errors: DsgeSmoother.m does not cut the "
        "measurement errors, added to the state vector, out of state_uncertainty0 and alphahat0, and store_smoother_results.m stops with "
        "a nonconformant-arguments error; pydyn goes on, without a switch", noted=True),
+    _b("slice-modes-rotated-initial-states",
+       "slice sampler with several modes (mode_files) and draw_init_state_with_rotated_slice: slice_sampler.m leaves the modes set "
+       "for the draw of the initial states, so rotated_slice_sampler.m takes the lines between the modes, not the states' "
+       "directions, and Dynare stops (an index out of bound, or else slice-init-state-missing-ys0); pydyn goes on, without a switch",
+       noted=True),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",
@@ -205,6 +211,16 @@ _LIST = [
     _b("posterior-smoother-auxiliary-loglinear",
        "posterior smoother statistics under loglinear add log(steady state) to the auxiliary variables of lagged and led exogenous "
        "variables, which stay in levels with steady state 0: their draws are -Inf"),
+    _b("occbin-k-step-variance-regimes",
+       "OccBin smoother with filter_covariance: the k-step-ahead covariances (k >= 2) of kalman_update_algo_3.m take the shock "
+       "impact matrix R of the next period's regime at every step"),
+    _b("occbin-posterior-duration2",
+       "pm3.m, posterior bands of the binding regimes with two constraints: duration2 is computed as the start of the second "
+       "regime, not its duration"),
+    _b("occbin-posterior-periodic-regimes",
+       "posterior draws whose OccBin smoother cycles: prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the "
+       "bands of the binding regimes (and their figure) take the last regimes tried, not those the draw's smoothed shocks and "
+       "variables belong to"),
     _b("backward-lagged-exogenous-history",
        "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
        "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),
@@ -234,6 +250,28 @@ _LIST = [
     _b("draw-init-state-loglinear-rw-center",
        "draw_init_state_from_smoother.m under loglinear: after an accepted draw (line 314) the random-walk centre is set to a level "
        "deviation, store_endo_initial_state.values - dr.ys, where lines 216-220 treat it as a log deviation"),
+    _b("init-state-draw-no-proposal-density",
+       "draw_init_state_from_smoother.m proposes initial states from the smoother's distribution, independently of the current ones, but "
+       "accepts them with the ratio of the posteriors alone and stops after a given number of acceptances: their posterior is too narrow "
+       "(about 0.76 of the right standard deviation in a linear model)"),
+    _b("smoother-redux-zero-variances",
+       "smoother_redux leaves at zero variances and covariances of variables that are neither states nor observed (DsgeSmoother.m): with "
+       "OccBin all of them (one and several steps ahead, smoothed state uncertainty, also of the initial state), without it those of "
+       "variables that depend on lagged states"),
+    _b("redux-heteroskedastic",
+       "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
+       "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("redux-updated-after-missing-period",
+       "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
+       "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),
+    _b("slice-loglinear-initial-states-in-levels",
+       "loglinear with draw_init_state_with_rotated_slice: slice_sampler.m moves the levels of the initial states along the eigenvectors of "
+       "the covariance of their logs, although their density is one of the logs: their posterior means are off by about one variance, and "
+       "states tied by exact relations leave them"),
+    _b("slice-initial-states-fixed-values",
+       "slice_sampler.m and rotated_slice_sampler.m keep the values of the estimated initial states while a parameter moves: when the states "
+       "obey exact relations, points are evaluated where the states contradict them, or after a projection whose change of variables is not "
+       "accounted for, and the posterior of the parameters is off"),
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
@@ -243,6 +281,10 @@ _LIST = [
     _b("occbin-inversion-smoother-ml",
        "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
        "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("pkf-cycle-two-states",
+       "OccBin's piecewise Kalman filter and smoother after a regime search that cycles: the filtered state is that of the solver run made "
+       "before the last update, the covariance and likelihood those of the last update; noted only (Dynare's behaviour in both modes, "
+       "with a warning; filter.periodic_solution_state = 'last_update' is pydyn's alternative)", noted=True),
     _b("k-order-zero-exogenous",
        "Dynare's k-order solver (order >= 3, or k_order_solver) takes the derivatives of the model at zero exogenous variables, not at "
        "their steady state: the decision rules are wrong where a derivative depends on an exogenous variable with a non-zero steady state"),
@@ -293,6 +335,10 @@ _LIST = [
        "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
        "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "
        "replicate path (pydyn compiles the same code)", noted=True),
+    _b("korder-fortran-memory-leak",
+       "Dynare's Fortran MEX files (k_order_simul, k_order_mean, folded_to_unfolded_dr, local_state_space_iteration_3 and _k) never free the "
+       "memory of their tensors: every call makes the process larger; noted only, results are not affected (pydyn's build frees it)",
+       noted=True),
     _b("pac-evaluate-growth-sign",
        "print_expectations.m prints a negative growth coefficient with its sign and then subtracts it, and drops the sign of a first "
        "coefficient of -1, in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),
@@ -352,6 +398,9 @@ _LIST = [
     _b("dynare-solve-block-columns",
        "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
        "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
+    _b("kernel-density-grid-shift",
+       "kernel_density_estimate.m places the draws on its grid of 512 points as if it had 512 steps, not 511: the posterior densities are "
+       "shifted up by up to one grid step", "pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)"),
     _b("kernel-density-repeated-draws-tolerance",
        "mh_optimal_bandwidth.m counts as repeated draws the sorted values within 2*eps of one another, an ABSOLUTE tolerance: the "
        "bandwidth of a posterior density then depends on the scale of the variable and on last-bit platform noise",
@@ -368,6 +417,69 @@ _LIST = [
     _b("cvd-unsorted-periods",
        "conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than "
        "the one before it, and every period after it, is left unfilled (NaN; 0 with a measurement error)"),
+    _b("pinfo-added-measurement-error",
+       "stoch_simul(partial_information) adds a measurement error of variance 1e-6 to every variable when the model has "
+       "none, whatever the size of the shocks (responses 20 to 40% wrong with shocks of 0.1%); pydyn adds none unless "
+       "options_.partial_information_measurement_error (keyword partial_information_measurement_error=) sets one"),
+    _b("pinfo-singular-block",
+       "the partial information filter divides by the block A22 of the reduced form, which is singular or nearly so in this "
+       "model: Dynare goes on with responses and moments that are meaningless; pydyn stops, or gives the ordinary solution "
+       "where everything is observed without error"),
+    _b("pinfo-responses-correlated-shocks",
+       "with correlated shocks the impulse under partial_information is the diagonal of Sigma_e^0.5, neither one standard "
+       "deviation nor the Cholesky impulse"),
+    _b("pinfo-loglinear",
+       "with partial_information, loglinear takes the log of the steady state only and leaves the responses and moments in "
+       "levels"),
+    _b("pinfo-measurement-error-rows",
+       "under partial_information the measurement errors are added to a matrix with one row for each endogenous variable: "
+       "they go to the wrong places, or the run stops, unless every variable is observed"),
+    _b("pinfo-responses-no-measurement-error",
+       "under partial_information the measurement errors enter the moments but not the responses"),
+    _b("pinfo-unit-root-moments",
+       "under partial_information variables with a unit root get finite variances and correlations"),
+    _b("pinfo-explosive-info",
+       "under partial_information a model without a stable solution is reported as indeterminate (info 4)"),
+    _b("pinfo-steady-state-parameters",
+       "under partial_information the parameters that the steady state file sets are used but not stored in M_.params"),
+    _b("pinfo-varobs-row",
+       "under partial_information only the first name of options_.varobs set as a row cell array counts as observed"),
+    _b("pinfo-near-singular",
+       "the partial information solver takes a badly conditioned but regular matrix for singular, loops 100 times and stops "
+       "('UAVinv' undefined)"),
+    _b("pinfo-noprint",
+       "stoch_simul(partial_information, noprint) stops ('PCL_varobs' undefined)"),
+    _b("pinfo-nocorr",
+       "stoch_simul(partial_information, nocorr) stops unless ar=0 ('DELTA' undefined)"),
+    _b("skew-missing-data",
+       "with missing observations kalman_algo=5 silently ignores the skewness of the shocks in the likelihood, and its smoother returns "
+       "NaN; pydyn differs from Dynare here on purpose: its filter and smoother take account of skewness and missing data together"),
+    _b("skew-filter-initial-state",
+       "filter_initial_state in an estimation with kalman_algo=5 puts the initial state at the positions of the restricted state vector, "
+       "while this filter uses the full one: other variables get the values (estimated initial states too, whose endogenous prior "
+       "then takes the covariance of those other variables)"),
+    _b("skew-lik-init-double-prediction",
+       "with kalman_algo=5 and lik_init=2, 4 or, with unit roots, 5 the initial covariance matrix, which belongs to the first prediction, "
+       "is predicted once more: without any skewness the likelihood is not that of kalman_algo=1"),
+    _b("skew-smoother-rounding",
+       "the pruned skewed Kalman smoother inverts singular values that are rounding errors, so that the smoothed shocks depend on the "
+       "computer (off by up to 0.02 in the Ireland model)"),
+    _b("skew-calib-smoother-stale",
+       "calib_smoother with kalman_algo=5 does not compute M_.csn: it uses the skewness of an earlier command, or stops without one"),
+    _b("skew-overwrite-keeps-skewness",
+       "shocks(overwrite) keeps the skewness coefficients of the earlier shocks blocks (M_.Skew_e)"),
+    _b("skew-mvncdf-columns",
+       "with skewed_kalman_mvnlogcdf='mvncdf' the filter passes columns to mvncdf, which under Octave stops with two and more skewness "
+       "dimensions: every draw is rejected"),
+    _b("skew-mvncdf-scaling",
+       "mvncdf of Octave's package statistics 1.6.3, which Dynare calls, divides the covariance matrix by its trace instead of the "
+       "standard deviations: probabilities with three and more dimensions are wrong"),
+    _b("nanmean-row-vector",
+       "nanmean without a dimension averages down the columns of a row vector too and returns it unchanged (nanmean([1 NaN 3]) is "
+       "not 2)"),
+    _b("get-irf-without-list",
+       "get_irf without a list of variables takes their names from the first fields of oo_.irfs, not from those of the shock asked "
+       "for: it stops, or takes other variables, unless the shock is the first"),
     _b("homotopy-mode-persists",
        "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
        "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),
@@ -390,11 +502,305 @@ _LIST = [
        "analytic_derivation with lik_init=4: the score leaves out the derivative of the initial covariance; noted only, pydyn refuses "
        "the combination", noted=True),
     _b("allow-nonfinite-after-failed-step",
-       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step; noted only, "
-       "pydyn goes on", noted=True),
+       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step, or prints "
+       "wrong names (sim1.m passes the matrix transposed); noted only, pydyn goes on", noted=True),
     _b("tune-jscale-student",
        "mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution='rand_multivariate_student' stops in "
        "calibrate_mh_scale_parameter.m; noted only, pydyn refuses the combination", noted=True),
+    _b("gsa-fit-at-mode-mixes-series",
+       'rmse at the mode or posterior mean (sensitivity) reshapes the one-step-ahead forecasts without the transpose: with two or more observed series the fit mixes series and dates'),
+    _b("gsa-first-likelihood-data",
+       'a later sensitivity command with other data computes the posterior kernel at the draws with the first data set of the run (persistent dataset_ of evaluate_likelihood.m)'),
+    _b("gsa-loglinear-r2-levels",
+       'with loglinear, the R2 of the sensitivity analysis centres the logged series with the steady state in levels'),
+    _b("gsa-screening-tex-names",
+       'the Morris screening charts with TeX names label the bars with the names of other parameters'),
+    _b("gsa-single-series-first-parameter",
+       'with one observed series the RMSE trade-off figure shows the first parameter instead of the significant ones'),
+    _b("gsa-reduced-form-needs-tex",
+       'reduced-form mapping with a threshold, and the screening of reduced-form coefficients, stop unless options_.TeX=1'),
+    _b("gsa-likelihood-only-stops",
+       'sensitivity(rmse=1, lik_only=1) stops with "\'r2_MC\' undefined"'),
+    _b("gsa-screening-prior-file",
+       'Morris screening with neighborhood_width stops: it reads <fname>_prior.mat, the sample is in <fname>_mc.mat'),
+    _b("mom-j-test-includes-penalty",
+       'the J test of method_of_moments includes the prior penalty (penalized_estimator with a last weighting matrix that is not the optimal one)'),
+    _b("mom-smm-variance-factor",
+       "SMM's correction for simulation noise (1+1/tau) is missing from the standard errors, and the J test multiplies by it where the theory divides"),
+    _b("mom-bounded-support-measurement-errors",
+       'bounded_shock_support does not limit the measurement errors of SMM from above'),
+    _b("mom-duplicate-irf-periods",
+       'matched_irfs accepts a period that two entries of one variable and shock give, and the later value silently replaces the earlier'),
+    _b("mom-irf-new-shocks-each-evaluation",
+       'IRF matching above order 1 draws new shocks at every evaluation, so the objective moves by itself'),
+    _b("mom-irf-table-row-names",
+       'the table that compares data and model impulse responses has the row names in another order than the numbers'),
+    _b("mom-jacobian-numerical-switch",
+       'analytic_jacobian alone does not switch to numerical derivatives when the steady state file changes estimated parameters'),
+    _b("mom-prior-restriction-warning",
+       'the warning that endogenous prior restrictions are ignored needs both kinds of restriction (&& for ||)'),
+    _b("mom-order-3-stops",
+       'method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity'),
+    _b("mom-analytic-standard-errors-stop",
+       'analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol'),
+    _b("mom-analytic-se-steady-state-parameters",
+       'analytic_standard_errors and analytic_jacobian hold parameters fixed that the steady state computes from the estimated ones: wrong standard errors without a message'),
+    _b("mom-irf-file-other-folder",
+       'IRF matching with an irf_matching_file in another folder stops after the estimation'),
+    _b("mom-prior-restrictions-file",
+       '<fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results'),
+    _b("mom-linear-higher-order-stops",
+       'method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM'),
+    _b("mom-simplex-penalized",
+       'mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length'),
+    _b("ident-autocovariance-derivative-lag",
+       'the derivatives of the autocovariances at order 3 use the covariance of the wrong lag'),
+    _b("ident-ghuss-derivative-permutation",
+       'the derivative of ghuss at order 3 is put in the wrong order of the shocks'),
+    _b("ident-fourth-moments-last-shock",
+       'at order 3 the derivatives of the fourth moments do not move with the last shock parameter (< for <=)'),
+    _b("ident-spectrum-shock-parameters",
+       'at order 3 the spectrum criterion of identification ignores that the decision rules move with the shock parameters'),
+    _b("ident-dynamic-rank-third-derivatives",
+       'at order 3 the rank test of identification on the dynamic model uses the second derivatives where the third belong'),
+    _b("ident-spectrum-rank-rounding",
+       'the spectrum criterion of identification counts rounding error of its sum over the frequencies as identified parameters'),
+    _b("ident-prior-mc-one-observable",
+       'identification(prior_mc) with one observed variable stops with "MOMENTS(4): out of bound 3"'),
+    _b("ident-one-endogenous",
+       'analytic derivatives (identification, analytic_derivation, analytic standard errors) of a model with one endogenous variable stop with "horizontal dimensions mismatch"'),
+    _b("ident-prior-mc-one-row-stop",
+       'identification(prior_mc) stops in vnorm where only one derivative is non-zero and there is one parameter'),
+    _b("ident-prior-mc-one-row-norm",
+       'identification(prior_mc): with one non-zero row of derivatives, the sensitivity of each parameter is the norm over all parameters'),
+    _b("bvar-irf-impact-not-transposed",
+       "bvar_irf with 'Cholesky' carries the impact matrix forward without transposing it: all responses after the first period are wrong"),
+    _b("bvar-irf-fields-swapped",
+       'oo_.bvar.irf.<stat>.<variable>.<shock> holds the response of the second name to the first'),
+    _b("bvar-prefilter-realized-values",
+       'bvar_forecast with prefilter compares demeaned forecasts with data that are not demeaned'),
+    _b("bvar-one-draw-too-many",
+       'bvar_forecast uses bvar_replic+1 draws'),
+    _b("bvar-explosive-share-percent",
+       'the share of explosive draws of bvar_forecast is printed as a fraction and called a percentage'),
+    _b("bvar-one-period-forecast",
+       'bvar_forecast with forecast=1 returns every draw as the mean, median and variance'),
+    _b("bvar-first-obs-needed",
+       'every BVAR command stops unless first_obs is given'),
+    _b("bvar-one-dummy-block",
+       'a BVAR with one variable, one lag and bvar_prior_omega=0 stops'),
+    _b("surgibbs-wishart-scale",
+       'surgibbs divides the residual cross-product by the sample size before it inverts it for the inverse Wishart draw: posterior standard deviations are too small, by up to sqrt(nobs)'),
+    _b("sur-standard-errors",
+       "sur's standard errors are those of an unweighted regression with one pooled residual variance, not those of the GLS estimator"),
+    _b("sur-durbin-watson",
+       "sur's Durbin-Watson statistic takes the differences of the first equation's residuals only, over the sum of squares of all equations"),
+    _b("ols-term-sign-dropped",
+       "parse_ols_style_equation.m moves a subtracted term without a parameter, such as '- diff(z)', to the left-hand side without its sign"),
+    _b("contributions-parameter-names",
+       'plot_contributions.m overwrites parameters called b, e, i or j with its own variables: the contributions are wrong, with no error'),
+    _b("surgibbs-tags-ignored",
+       'surgibbs drops the equation tags when a model name is given'),
+    _b("surgibbs-sigma-not-stored",
+       'surgibbs computes M_.Sigma_e and does not store it'),
+    _b("dyn-ols-update-params",
+       "dyn_ols changes the model's parameters even with update_params = false"),
+    _b("ols-parameter-named-i",
+       "parse_ols_style_equation.m tests names with str2double: in dyn_ols, sur, the Gibbs samplers and the pooled estimators a parameter "
+       "called i, j or Inf is read as a number, giving complex or infinite estimates without an error, or a stop"),
+    _b("gibbs-density-unsorted",
+       'olsgibbs and surgibbs compute the bandwidth of the posterior densities, with its correction for repeated draws, on unsorted draws'),
+    _b("evaluate-lags-cut",
+       'equation.evaluate takes lags and leads inside the requested range only: NaN at its ends although the data exist'),
+    _b("residual-removed-as-text",
+       'cherrypick and equation.evaluate remove an estimation-only residual by its text, also inside longer names'),
+    _b("aggregate-loses-tags",
+       "aggregate drops an equation's other tags when its name holds a ':' or another non-word character, or is missing"),
+    _b("ols-param-names-unchecked",
+       'with one list of parameter names per equation, an unknown name is accepted if another name of the list is found'),
+    _b("surgibbs-five-arguments",
+       'the documented call of surgibbs with five arguments stops with "\'thin\' undefined"'),
+    _b("pooled-ols-no-common",
+       'pooled_ols without common parameters stops in its call of dyn_ols'),
+    _b("contributions-lead-message",
+       "plot_contributions on an equation with a lead: the error message itself fails ('lineno' undefined); pydyn stops with the message Dynare meant to give"),
+    _b("pruned-order3-autocovariances",
+       "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
+       "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
+       "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("hssmc-final-resampling-log-posterior",
+       "hssmc.m resamples the particles after the last stage when that stage did not, but not their log posteriors and likelihoods, which "
+       "then belong to other particles: the posterior mode and the log posteriors of subdraws are wrong"),
+    _b("smc-estimated-params-bounds",
+       "hssmc, dsmh and dime truncate the posterior at the estimated_params bounds, although the manual says these bounds only act "
+       "during mode-finding: dynare_estimation_1.m resets them to the prior support only if the sampler is not one of these"),
+    _b("occbin-mean-retry-without-steady-state",
+       "prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the "
+       "initial state does not add the steady state to the states"),
+    _b("occbin-smoother-binding-indicator",
+       "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
+    _b("extended-path-mc-initial-column",
+       "extended_path_mc.m starts every replication from the first column of the initial conditions, not from its own"),
+    _b("loglinear-varexo-det-levels",
+       "with loglinear and varexo_det, oo_.dr.ghud stays in levels, and the forecast after estimation(loglinear) goes around the "
+       "steady state in levels while the smoothed state is in logs", "pydyn.varexo_det.decision_rules(..., replicate_dynare_bugs=True)"),
+    _b("ppf-updated-state-is-a-mean",
+       "OccBin particle filter: a particle's updated state is its mean given the data, so what the data leave open about the period's "
+       "shocks is lost from one period to the next"),
+    _b("ppf-harmonic-mean-jacobian",
+       "OccBin particle filter: after the slice sampler the period's -2 log likelihood leaves out the log determinant of the "
+       "state's covariance matrix"),
+    _b("ppf-redraw-keeps-weights",
+       "OccBin particle filter: a particle drawn again after a failed update keeps the weight terms of the first draw"),
+    _b("ppf-setup-not-copied",
+       "occbin.setup does not copy the options of the particle filter and of the posterior importance sampling, so "
+       "occbin_setup(particle_filtering) does nothing"),
+    _b("ppf-two-constraints-stop",
+       "OccBin particle filter with two constraints and pkf_init=true: state_importance_sampling.m stops sorting the particles by "
+       "regime; noted only, pydyn goes on", noted=True),
+    _b("ppf-diagnostics-never-stop",
+       "OccBin particle filter with diagnostics (or empirical_data_density): the particles are not switched off once the data "
+       "determine the state, so that asking for figures changes the likelihood and Dynare can stop later"),
+    _b("ppf-no-state-uncertainty-stops",
+       "OccBin particle filter: with a state known exactly Dynare stops (quasi-random numbers of dimension 0); noted only, pydyn goes "
+       "on", noted=True),
+    _b("ppf-first-period-update",
+       "OccBin particle filter with first_period_occbin_update above 1: 'StateVector' undefined; noted only, pydyn starts the "
+       "particles in that period", noted=True),
+    _b("smc-smoother-overwritten",
+       "estimation with hssmc or dsmh and smoother: the smoother at one parameter vector runs after the posterior one and "
+       "overwrites the averages over the posterior in oo_"),
+    _b("dsmh-no-subsample",
+       "posterior analyses after dsmh (smoother, forecast, bayesian_irf, moments_varendo): get_posterior_subsample.m has no branch "
+       "for it and Dynare stops; noted only, pydyn draws from the particles", noted=True),
+    _b("hssmc-posterior-function-stops",
+       "posterior_function after hssmc or dsmh: execute_prior_posterior_function.m reads Metropolis-Hastings files, which these "
+       "samplers do not write; noted only, pydyn draws from the particles", noted=True),
+    _b("bgp-params-12-decimals",
+       "bgp.write prints the parameters into bgpfun.m with 12 decimals, so the balanced growth check gets them rounded (a "
+       "parameter below 5e-13 as 0)"),
+    _b("dime-posterior-mean-divisor",
+       "DIME: oo_.posterior.metropolis.mean and .Variance, and the posterior mean used afterwards, are divided by the number of "
+       "parameters instead of the number of draws"),
+    _b("dime-initial-log-posterior",
+       "DIME: the chains start with their log likelihood as the log posterior (the log prior is missing until a chain moves)"),
+    _b("dime-logpost-index",
+       "DIME: a subsampled draw is given the log posterior of another draw (get_posterior_subsample.m indexes all iterations "
+       "with the number of a kept draw)"),
+    _b("dime-tune-one-more",
+       "DIME keeps tune+1 iterations instead of the last tune, and stops with tune=niter"),
+    _b("online-pruning-states-stuck",
+       "online sampler at order 2 with pruning: the pruned states are never moved forward"),
+    _b("online-student-weights",
+       "online sampler: the first-stage Student-t weights square the squared Mahalanobis distance again, with the density of one "
+       "variable and the measurement errors alone as scale"),
+    _b("online-percentile-index",
+       "online sampler with second_resampling: stops unless particles is a multiple of 40"),
+    _b("online-subplot-grid",
+       "online sampler: the grid of the trajectory figure is too small for 3, 7, 8, 13, ... parameters and the run stops"),
+    _b("ms-restrictions-variable-order",
+       "svar_identification numbers the variables in the order of the var statement and the data are in the order of varobs: with different orders the wrong coefficients are restricted"),
+    _b("ms-labels-variable-order",
+       "MS-SBVAR figures name the series, which are in the order of varobs, in the order of the var statement"),
+    _b("ms-mdd-negative",
+       "ms_compute_mdd reads a negative log marginal data density as -1"),
+    _b("ms-oo-replaced",
+       "an MS-SBVAR command replaces oo_.ms by the four matrices: stored log densities are lost"),
+    _b("ms-mean-center-ignored",
+       "ms_compute_mdd(use_mean_center) has no effect: the C program knows the flag by another name"),
+    _b("ms-simulation-tag-ignored",
+       "ms_irf, ms_forecast and ms_variance_decomposition with simulation_file_tag read the draws of file_tag"),
+    _b("ms-mdd-output-tag",
+       "ms_compute_mdd(output_file_tag) writes under the simulation tag, over that run's file, and oo_ gets nothing"),
+    _b("ms-forecast-data-rows",
+       "ms_forecast(data_obs_nbr) cuts the percentiles at the wrong rows"),
+    _b("ms-seed-zero",
+       "without set_dynare_seed the MS-SBVAR C programs seed themselves at random: no two runs agree"),
+    _b("ms-regime-figures-overwritten",
+       "MS-SBVAR forecast and variance decomposition figures of all regimes have one file name: only the last stays"),
+    _b("ms-forecast-figure-switch",
+       "sbvar(indxgforehat) is stored under a name that nothing reads: the forecast figure does not follow it"),
+    _b("ms-tex-begin-figure",
+       "the MS-SBVAR .tex files have \\end{figure} without \\begin{figure}"),
+    _b("ms-irf-variable-list",
+       "ms_irf with a list of variables stops ('var_list' undefined)"),
+    _b("ms-check-with-cholesky",
+       "svar_global_identification_check stops after upper_cholesky or lower_cholesky"),
+    _b("ms-transition-restrictions",
+       "markov_switching(restrictions=) never reaches the C programs: the transition matrix is the one without restrictions"),
+    _b("ms-variance-colours",
+       "ms_variance_decomposition(no_error_bands) stops with more than eight variables: it has eight colours"),
+    _b("report-vspace-ends-section",
+       "report: addVspace in a section of several columns drops every later element of the section"),
+    _b("report-compile-errors-ignored",
+       "report: with showOutput (the default) a failed LaTeX run is reported as a success under Octave"),
+    _b("report-fan-chart-renames-series",
+       "report: a fan chart renames the series it draws (the caller's dseries) to 1, 2, ..."),
+    _b("report-data-table-title-dropped",
+       "report: a table filled with addData does not print its title"),
+    _b("report-writecsv-file-name",
+       "report: writeCSV writes into the current folder, as dynare_series.csv when no name is given, not <directory>/<name>.csv"),
+    _b("report-sur-column-names",
+       "create_sur_report always stops: it passes column_names to addTable"),
+    _b("report-graph-without-options",
+       "report: a graph added without any option cannot be written"),
+    _b("report-latex-page-path",
+       "report: a latex page is \\input with the directory in front, so that compiling fails unless the directory is '.'"),
+    _b("realtime-decomp-forecast-params",
+       "realtime_shock_decomposition with forecast_params and a forecast stops: it takes the parameter vector that "
+       "dynare_resolve returns sixth for the decision rules"),
+    _b("realtime-decomp-backward-model",
+       "realtime_shock_decomposition with forecast_params stops in a model without forward-looking variables: "
+       "options_.qz_criterium is empty"),
+    _b("het-irf-correlated-shocks",
+       'heterogeneity_simulate: with correlated shocks a response leaves the shocks correlated with the impulse at zero'),
+    _b("het-news-last-shock-lost",
+       'heterogeneity_simulate: after a known sequence of shocks a model with leads loses the last period'),
+    _b("het-irf-shocks-in-simulation",
+       'heterogeneity_simulate: irf_shocks also removes the other shocks from the random path'),
+    _b("het-top-of-grid-derivative",
+       'heterogeneous agents, two states or more: the derivative of a policy is lost where a choice is at the last grid point'),
+    _b("het-dr-j-overwritten",
+       'oo_.heterogeneity.dr.J keeps one date where a variable has several and misfiles the auxiliary equations'),
+    _b("het-time-iteration-unconverged",
+       'heterogeneity_compute_steady_state: policies that have not converged are accepted without a word'),
+    _b("het-nan-residuals-pass",
+       'heterogeneous agents: a steady state with NaN residuals of the aggregate equations passes the check'),
+    _b("het-lagged-input-stops",
+       "heterogeneity_solve stops when an aggregate variable has a lag in the agents' equations only"),
+    _b("het-steady-state-operator",
+       'heterogeneous agents: STEADY_STATE() in the aggregate equations stops the load'),
+    _b("het-d-grid-row",
+       'heterogeneous agents: grids given as rows stop the run when d.grids is given without that state'),
+    _b("q2a-without-name-stops",
+       'q2a (annual version of the shock decomposition figures) without name, or with type 0 without gname and tex_gname, stops'),
+    _b("q2a-aux-without-realtime-stops",
+       'q2a with an auxiliary variable stops without a realtime decomposition'),
+    _b("q2a-entry-without-aux-stops",
+       'squeeze_shock_decomposition stops when a q2a entry has no aux field'),
+    _b("plot-dates-outside-sample-stop",
+       'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
+    _b("q2a-type-4-complex",
+       'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("initval-decomposition-label",
+       "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
+    _b("initval-decomposition-file-names",
+       'the Excel and .tex files of initial_condition_decomposition have the names of those of the shock decomposition and overwrite them'),
+    _b("dseries-backcast-first-variable", "backcast starts every variable from the first variable's first value"),
+    _b("dseries-horzcat-tags", "[a, b] gives the variables of b the tag values of a"),
+    _b("dseries-merge-tags", "merge gives a tag the values of another tag"),
+    _b("dseries-insert-at-end-stops",
+       "insert stops when it puts after the last variable one without operation history or with an unset tag; pydyn inserts "
+       "in both modes", noted=True),
+    _b("dseries-onesided-hp-parameter-stops", "onesidedhptrend with the 'hpfilter' option stops"),
+    _b("dseries-onesided-hp-start",
+       "onesidedhpcycle with 'hpfilter' starts the filter from the first two values of the HP trend in reverse time order"),
+    _b("dime-missing-jacobian",
+       "DIME moves transformed parameters and leaves the Jacobian of the transformation out: the draws follow the posterior "
+       "divided by the distances to the bounds, not the posterior"),
+    _b("online-resampling-threshold",
+       "online sampler: the variance of the Liu and West kernel is frozen once the effective number of particles is below "
+       "resampling_threshold times the number of periods"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
@@ -445,7 +851,7 @@ def scoped(fn):
 def message(bug, replicate):
     api = f" (or {bug.api})" if bug.api else ""
     head = f"this run reaches a believed Dynare 7.2 bug: {bug.title}."
-    ref = f' See README, section "Dynare bugs pydyn corrects", #{bug.anchor}.'
+    ref = f' See docs/DYNARE_BUGS.md, #{bug.anchor}.'
     if replicate:
         return (f"{head} replicate_dynare_bugs=True: pydyn is REPRODUCING the bug (Dynare's output). For the corrected behaviour "
                 f"(the default) leave replicate_dynare_bugs out or set it False{api.replace('=True', '=False')}.{ref}")
@@ -453,14 +859,14 @@ def message(bug, replicate):
             f"pydyn.dynare(..., replicate_dynare_bugs=True){api}.{ref}")
 
 
-def warn_outer(text, category, stacklevel=2):
+def warn_outer(text, category, stacklevel=2, key=None):
     """Issue a warning that pydyn's internal silencing must not swallow (as :func:`dynare_bug` does): inside a run it obeys the
-    warning filters in force when the run began, once per run and text; outside a run, Python's own once-per-message rule."""
+    warning filters in force when the run began, once per run and text (or ``key``); outside a run, Python's own once-per-message rule."""
     state = _CURRENT.get()
     if state is None:
         warnings.warn(text, category, stacklevel=stacklevel + 1)
         return
-    key = (category.__name__, text)
+    key = (category.__name__, key or text)
     if key in state.seen:
         return
     state.seen.add(key)

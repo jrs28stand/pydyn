@@ -193,9 +193,10 @@ class OccbinMixin:
     def _occbin_setup_options(self, M, options, given):
         """``[M_, options_] = occbin.setup(M_, options_, options_occbin_)``: options_ with the options ``given`` (dotted name: value)
         that setup.m copies, and the shocks of M_.surprise_shocks.  Returns the options_ and the names written."""
-        from .occbin_filter import SETUP_COPIED
+        from .occbin_filter import setup_copied
         R = _R()
-        new = {k: v for k, v in given.items() if k in SETUP_COPIED}
+        copied = setup_copied(self.model, given)
+        new = {k: v for k, v in given.items() if k in copied}
         parts = _ml.sa_parts(M.get("surprise_shocks")) if "surprise_shocks" in M else None
         if parts and parts[1]:
             nx = self.model.n_exo
@@ -232,6 +233,58 @@ class OccbinMixin:
         given = {k: R.option_value(v, k) for k, v in (st.get("options") or {}).items()}
         for k, v in self._occbin_setup_options(self.M_, self.options_, given)[1].items():
             self.leave_options("occbin." + k, v)
+
+    def st_occbin_write_regimes_xls(self, st):
+        """``+occbin/write_regimes_to_xls.m``: the regimes of oo_.occbin.<type>.regime_history in
+        <dname>/Output/<filename>.xlsx, sheet Regimes."""
+        from .xlswrite import write_sheet, XlsWriteError
+        from .occbin_filter import regime_table
+        from .dynare_bugs import dynare_bug
+        R = _R()
+        for k, v in (st.get("options") or {}).items():
+            self.set_options("occbin." + k, R.option_value(v, k))
+        kind = self.opt_raw("occbin.write_regimes.type")
+        kind = "simul" if kind is None else str(kind)
+        if kind.lower() not in ("simul", "smoother"):
+            raise R.ResultsError("write_regimes_to_xls: output type can only be simul or smoother.")
+        occ = self.oo_.get("occbin")
+        part = occ.get(kind) if isinstance(occ, Struct) else None
+        if not (isinstance(part, Struct) and "regime_history" in part):
+            raise R.ResultsError("write_regimes_to_xls: the required field does not exist")
+        history = part["regime_history"]
+        history = [history] if isinstance(history, Struct) else list(history.elems)
+        periods = self.opt_raw("occbin.write_regimes.periods")
+        periods = [] if periods is None else [float(v) for v in np.asarray(farr(periods), float).ravel(order="F")]
+        periods = periods or [float(i + 1) for i in range(len(history))]
+        if len(periods) > len(history):
+            raise R.ResultsError(f"write_regimes_to_xls: {len(periods)} periods asked, the regime history has {len(history)}")
+        sufs = [""] if "regime" in history[0] else ["1", "2"]
+        head = ["time"]
+        for s in sufs:
+            head += ["regime_sequence" + ("_" + s if s else ""), "starting_period_of_regime" + ("_" + s if s else "")]
+
+        rh = [[tuple(np.asarray(farr(h[k + s]), float).ravel().tolist() for k in ("regime", "regimestart")) for s in sufs]
+              for h in history]
+        # write_regimes_to_xls.m labels the rows with ``periods`` but reads regime_history(tp), the tp-th period
+        # (occbin-write-regimes-rows)
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        labels = [int(p) for p in periods]
+        if not all(1 <= t <= len(history) for t in labels):
+            if not dynare_bug("occbin-write-regimes-rows", replicate, self.model):
+                raise R.ResultsError(f"write_regimes_to_xls: periods must lie in 1..{len(history)} (the regime history has one entry "
+                                     "per period with shocks); replicate_dynare_bugs=True labels the first regimes with them, as Dynare does")
+            table = regime_table(rh[:len(labels)], dynare_indexing=True)
+        else:
+            table = regime_table(rh, labels, replicate_dynare_bugs=replicate, run=self.model)
+        rows = [head] + [[time] + [row[k] for k in list(row)[1:]] for time, row in zip(periods, table)]
+        name = self.opt_raw("occbin.write_regimes.filename")
+        name = f"{self.name}_occbin_regimes" if name is None else str(name)
+        path = self.dname_dir() / "Output" / f"{name}.xlsx"
+        try:
+            path.unlink(missing_ok=True)
+            write_sheet(path, "Regimes", rows)
+        except XlsWriteError as exc:
+            raise R.ResultsError(f"occbin_write_regimes_xls: {exc}") from None
 
     def st_occbin_solver(self, st):
         """``[oo_.dr, oo_.occbin.simul] = occbin.solver(M_, options_, oo_.dr, ...)``."""
@@ -467,6 +520,22 @@ class OccbinMixin:
             raise MatlabError("Invalid call to occbin.setup")
         return [args[0], self._occbin_setup_options(args[0], args[1], _R().flatten(args[2]))[0]][:max(nargout, 1)]
 
+    def fn_occbin_plot_regimes(self, args, nargout):
+        """``occbin.plot_regimes(regime_history, M_, options_)``."""
+        if len(args) != 3 or nargout > 0:
+            raise MatlabError("Invalid call to occbin.plot_regimes")
+        self.fig_occbin_regimes(args[0])
+        return []
+
+    def fn_occbin_plot_irfs(self, args, nargout):
+        """``occbin.plot_irfs(M_, irfs, options_, var_list)``."""
+        if len(args) != 4 or nargout > 0:
+            raise MatlabError("Invalid call to occbin.plot_irfs")
+        _M, irfs, options, var_list = args
+        names = [str(x) for x in var_list.items] if isinstance(var_list, Cell) else [str(var_list)] if np.size(var_list) else []
+        self.fig_occbin_irfs(irfs, options, names)
+        return []
+
     def fn_occbin_irf(self, args, nargout):
         """``irfs = occbin.irf(M_, oo_, options_)`` (irf.m)."""
         R = _R()
@@ -487,6 +556,9 @@ class OccbinMixin:
             sm = R.struct_get(oo, "occbin.smoother")
             if not isinstance(sm, Struct):
                 raise MatlabError("occbin.irfs: smoother must be run before requesting GIRFs based on smoothed results")
+            if "etahat" not in sm:
+                raise MatlabError("occbin.irfs: GIRFs based on smoothed results need the smoother's results, which "
+                                  "options_.occbin.smoother.store_results = false left out of oo_")
             base[0] = _num(sm["etahat"])[:, t0]
             init = R.col(_num(sm["alphahat"])[_num(oo["dr"]["inv_order_var"]).ravel(order="F").astype(int) - 1, t0 - 1])
         options = R.struct_set(options, "occbin.simul.endo_init", init)

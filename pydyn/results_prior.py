@@ -21,6 +21,7 @@ Files, under ``<fname>/prior`` (all of them through the sandbox ledger of the ru
 from __future__ import annotations
 
 import math
+import re
 import warnings
 
 import numpy as np
@@ -61,30 +62,89 @@ def _num2str(x):
     return f(x)
 
 
+#: the solutions of the draws of one ``prior`` command are kept for its moments and responses up to this many bytes; the draws
+#: beyond are solved again
+SHARED_RULES_BYTES = 100_000_000
+
+#: a steady-state .m file that may print does so at every solution, as before
+_PRINTS = re.compile(r"\b(disp|display|f?printf|puts|fputs|fdisp|warning)\b")
+
+
+class SharedRules:
+    """The solutions ``prior_sampler`` found, for the moments and responses of the same draws (:func:`posterior_moments._solve_at`).
+
+    ``config`` is everything besides the draw that the solution depends on (:meth:`make_config`): a lookup compares it, so that a
+    change of an option, of a parameter that is not estimated or of an initial value makes the draws be solved again."""
+
+    def __init__(self, est, qz, loglinear):
+        self.est = est
+        self.config = self.make_config(est)
+        o = est.options
+        #: one decomposition may serve the info code (options of the estimation) and the stored rules (options_)
+        self.usable = (self.config is not None and float(o["qz_criterium"]) == float(qz) and bool(o["loglinear"]) == bool(loglinear))
+        self.checked = False
+        self.kept, self.bytes = {}, 0
+
+    @staticmethod
+    def make_config(est):
+        from . import bytecode, optimal_policy, options as _opt, steady
+        from .perturbation import QZ_ZERO_THRESHOLD, SOLVER, aim_solver_set
+        m, o = est.model, est.options
+        if (est._reuse_plan() is None or hasattr(est, "full_order2_rules") or optimal_policy.is_ramsey(m) or bytecode.uses_bytecode(m)
+                or getattr(m, "_reduction_default", None) is not None or aim_solver_set(m) or SOLVER != "reduced" or m._ext_names):
+            return None
+        f = getattr(m, "steady_state_file", None) if m.steady_state_model is None else None
+        if f is not None and any(_PRINTS.search(p.read_text(errors="replace")) for p in f.parent.glob("*.m")):
+            return None
+        zero = [QZ_ZERO_THRESHOLD if z is None else float(z) for z in (o["qz_zero_threshold"], _opt.qz_zero_threshold(m))]
+        if zero[0] != zero[1]:
+            return None
+        return (float(o["qz_criterium"]), zero[0], bool(o["loglinear"]), est._ss_context_key(), np.array(m.params, float).tobytes(),
+                tuple(est.names), repr(sorted(_opt._kept(m, _opt.STEADY_KINDS)[1].items())), repr(getattr(m, "matlab_options_log", None)),
+                steady.DYNARE_CHECKS)
+
+    def put(self, theta, sol):
+        G = sol.G[:, sol.state_var]                      # (the other columns are zero)
+        size = sum(a.nbytes for a in (sol.ys, G, sol.H, sol.params, sol.steady_state)) + 8 * len(theta) + 1000
+        if self.bytes + size > SHARED_RULES_BYTES:
+            return
+        self.bytes += size
+        self.kept[theta.tobytes()] = (sol.ys.copy(), G, sol.H.copy(order="K"), sol.params.copy(), sol.steady_state.copy(), sol.order_var,
+                                      sol.state_var, sol.loglinear)
+
+    def lookup(self, est):
+        """``rules(theta)`` for :func:`posterior_moments.prior_moments_distribution`, or None when something has changed."""
+        if est is not self.est or not self.kept or self.make_config(est) != self.config:
+            return None
+        from .perturbation import FirstOrderSolution
+        n = est.model.n_endo
+
+        def rules(theta):
+            k = self.kept.get(np.asarray(theta, float).tobytes())
+            if k is None:
+                return None
+            ys, Gs, H, params, levels, order_var, state_var, loglinear = k
+            G = np.zeros((n, n))
+            G[:, state_var] = Gs
+            return FirstOrderSolution(ys=ys, G=G, H=H, order_var=order_var, state_var=state_var, eigenvalues=None, jacobian=None,
+                                      params=params, loglinear=loglinear, steady_state=levels)
+        return rules
+
+
 class PriorMixin:
     # ------------------------------------------------------------------ files
     def _prior_base(self):
         from .mh_files import MHStore
         s = MHStore(self)
-        return s, s.base / self.name / "prior"
+        return s, self.dname_dir() / "prior"                # M_.dname (the dirname option), like set_prior.m
 
     def _write_prior_definition(self, est):
         """``set_prior.m``: ``<fname>/prior/definition.mat`` (``bayestopt_``), written when it is absent or the prior has changed
         (``any(bayestopt_.p1 - old.p1)`` ...; Octave's ``any`` does not count a NaN difference, as for the mode of a uniform prior).  A
         file that pydyn did not write is left alone."""
-        from .smoother import prior_mode
         store, d = self._prior_base()
-        p = est.prior
         path = d / "definition.mat"
-        mode = np.asarray(prior_mode(p), float).copy()
-        mode[np.asarray(p.shape) == 0] = 0.0
-        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
-        names = np.empty((len(est.names), 1), dtype=object)
-        for i, nm in enumerate(est.names):
-            names[i, 0] = nm
-        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
-        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
-                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        bayes = self._bayestopt_dict(est)
         if path.exists():
             if not store.ledger.may_write(path):
                 return
@@ -103,6 +163,22 @@ class PriorMixin:
                     return
             store.delete(path)
         store.save(path, {"bayestopt_": bayes})
+
+    @staticmethod
+    def _bayestopt_dict(est):
+        """The prior fields of ``bayestopt_`` as ``set_prior.m`` builds them, for a MAT-file."""
+        from .smoother import prior_mode
+        p = est.prior
+        mode = np.asarray(prior_mode(p), float).copy()
+        mode[np.asarray(p.shape) == 0] = 0.0
+        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
+        names = np.empty((len(est.names), 1), dtype=object)
+        for i, nm in enumerate(est.names):
+            names[i, 0] = nm
+        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
+        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
+                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        return bayes
 
     # ------------------------------------------------------------------ the sampler
     @staticmethod
@@ -126,13 +202,19 @@ class PriorMixin:
                 return 3
         return 20
 
-    def _prior_solve_info(self, est, theta):
+    def _prior_solve_info(self, est, theta, solve=None, restrictions=False):
+        """``info(1)`` of dynare_resolve at ``theta``; with ``restrictions`` then of endogenous_prior_restrictions.m (49)."""
         from .perturbation import BlanchardKahnError
         from .steady import SteadyStateError
         try:
-            est.solve(theta)
+            if solve is not None:
+                solve(theta)
+                return 0
+            ys, G, H, _ = est.solve(theta)
         except (SteadyStateError, BlanchardKahnError, ArithmeticError, np.linalg.LinAlgError, ValueError, FloatingPointError) as exc:
             return self._prior_info_code(est, theta, exc)
+        if restrictions and est.endogenous_restrictions is not None:
+            return int(est.restrictions_info(ys, G, H, est.covariances(theta)[0])[0])
         return 0
 
     def _prior_sampler(self, est, drsave, nsim=None):
@@ -172,13 +254,23 @@ class PriorMixin:
                 return c
             return np.full((n, npar + 1), np.nan)
 
+        shared = SharedRules(est, self._qz(), self.opt_flag("loglinear")) if drsave else None
+        # (the calibration blocks are checked with the solution of est.solve: no sharing then)
+        self._prior_shared = shared if shared is not None and shared.usable and est.endogenous_restrictions is None else None
+        found = [None]
+
+        def solve(theta):
+            found[0] = est.solution_and_rules(theta)
+
         block = new_block(sizes[0])
         line = 0
         fnum = 0
         it = 0
         while it < nsim:
             theta = ps.draw(pr, lb, ub, self.rng)
-            info = self._prior_solve_info(est, theta)
+            sharing = self._prior_shared is not None
+            found[0] = None
+            info = self._prior_solve_info(est, theta, solve if sharing else None, restrictions=True)
             it += 1
             params_all[it - 1] = theta
             info_all[it - 1] = info
@@ -186,7 +278,14 @@ class PriorMixin:
                 block[line, 0] = theta.reshape(-1, 1)
                 block[line, 1] = np.array([[float(info)]])
                 if info == 0:
-                    dr = self._posterior_draw_rules(est, theta.reshape(1, -1))[0]
+                    sol = found[0]
+                    if sol is None or not shared.checked:          # (the first one as before: it warns about options)
+                        dr = self._posterior_draw_rules(est, theta.reshape(1, -1))[0]
+                        shared.checked = True
+                    else:
+                        dr = self._draw_dr(sol, sol.steady_state, self._qz(), self.oo_.get("dr"))
+                    if sol is not None:
+                        shared.put(theta, sol)
                     first = ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns", "ys", "ghx", "ghu", "state_var",
                              "eigval", "sdim", "edim", "gx", "Gy")                        # the order of the fields in Dynare's files
                     dr = {**{k: dr[k] for k in first if k in dr}, **{k: v for k, v in dr.items() if k not in first}}
@@ -217,7 +316,8 @@ class PriorMixin:
         return sorted(p for p in draws.iterdir() if p.is_file() and p.name.startswith("prior_draws"))
 
     def _prior_draws_from_files(self, store, npar, only_solved=True):
-        """The parameter draws (``info == 0``) of the files, in file and row order, and the number of draws read."""
+        """The parameter draws (``info == 0``) of the files, in file and row order, and the number of draws read.  Without
+        ``only_solved`` the other draws are rows of NaN."""
         out = []
         total = 0
         for p in self._prior_draw_files():
@@ -225,13 +325,14 @@ class PriorMixin:
             if pd.dtype == object:
                 for j in range(pd.shape[0]):
                     total += 1
-                    if float(np.ravel(pd[j, 1])[0]) == 0 or not only_solved:
-                        out.append(np.ravel(np.asarray(pd[j, 0], float)))
+                    ok = float(np.ravel(pd[j, 1])[0]) == 0
+                    if ok or not only_solved:
+                        out.append(np.ravel(np.asarray(pd[j, 0], float)) * (1.0 if ok else np.nan))
             else:
                 for j in range(pd.shape[0]):
                     total += 1
                     if pd[j, -1] == 0 or not only_solved:
-                        out.append(pd[j, :-1].copy())
+                        out.append(pd[j, :-1] * (1.0 if pd[j, -1] == 0 else np.nan))
         return (np.array(out) if out else np.zeros((0, npar))), total
 
     # ------------------------------------------------------------------ the estimation object of the prior command
@@ -353,7 +454,15 @@ class PriorMixin:
             if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
                 self.set_options("order", 1.0)
             return None
-        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=cal.get("H"), order=1,
+        if est.endogenous_restrictions is not None:                 # irf_calibration, moment_calibration
+            vec = tuple(est.restrictions_info(np.asarray(sol.ys, float), sol.G, sol.H, cal["Sigma_e"]))
+            if vec[0]:
+                from .dynare_errors import get_error_message
+                print(f"\nCannot solve the model on the prior mode (info = {int(vec[0])}, {get_error_message(vec, self._error_options())})\n")
+                if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    self.set_options("order", 1.0)
+                return None
+        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=np.diag(cal["H"]), order=1,
                                        ar=int(self.opt("ar", 5)))
         if not self.opt_flag("noprint"):
             print("\n" + _mom.format_moments(mom))
@@ -378,6 +487,8 @@ class PriorMixin:
         n = len(m.orig_endo_names)
         nsim = int(float(self.opt("prior_mc", 20000)))
         out = {}
+        shared = self.__dict__.pop("_prior_shared", None)
+        rules = None if shared is None else shared.lookup(est)
         irfs = one_irf = None
         solved = 0                          # the draws 0 .. solved-1 have had their responses computed while their moments were
         if want_irfs:
@@ -406,7 +517,8 @@ class PriorMixin:
             from .posterior_moments import prior_moments_distribution
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                pm = prior_moments_distribution(est, params=params, var_list=list(m.orig_endo_names), each=one_irf) if len(params) else None
+                pm = prior_moments_distribution(est, params=params, var_list=list(m.orig_endo_names), each=one_irf,
+                                                rules=rules) if len(params) else None
             solved = len(params) if one_irf is not None else 0
             F = np.full((n, nsim), np.nan)
             S = np.full((n, n, nsim), np.nan)
@@ -428,8 +540,11 @@ class PriorMixin:
                                      "(Dynare 7.2's irfs(distribution) stores the responses of all the endogenous variables, "
                                      "auxiliary ones included, in arrays of the original ones)", "=: nonconformant arguments")
             for it, th in enumerate(params[solved:], solved):
+                if np.isnan(th).any():                              # the draw did not solve or violates the calibration blocks
+                    continue
                 try:
-                    sol, cal = _solve_at(est, th)
+                    sol = None if rules is None else rules(th)
+                    sol, cal = _solve_at(est, th) if sol is None else (sol, est.calibration(th))
                 except (SteadyStateError, BlanchardKahnError, ArithmeticError, ValueError, np.linalg.LinAlgError):
                     continue
                 one_irf(it, sol, cal)
@@ -569,8 +684,10 @@ class PriorMixin:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                shared = self.__dict__.pop("_prior_shared", None)
+                rules = None if shared is None else shared.lookup(est)
                 pm = prior_theoretical_moments(
-                    est, params=ok, var_list=list(V), ar=int(self.opt("ar", 5)), steps=steps,
+                    est, params=ok, stored_rules=None if rules is None else _RulesAt(rules, ok), var_list=list(V), ar=int(self.opt("ar", 5)), steps=steps,
                     nodecomposition=self.opt_flag("nodecomposition"),
                     contemporaneous_correlation=self.opt_flag("contemporaneous_correlation"),
                     mh_conf_sig=float(self.opt("mh_conf_sig", 0.9)),
@@ -618,6 +735,16 @@ class PriorMixin:
             if "simulate" not in ws:
                 self._prior_sampler(est, 1)
             self._prior_distribution(est, "moments(distribution)" in ws, "irfs(distribution)" in ws)
+
+
+class _RulesAt:
+    """``stored_rules`` of :func:`posterior_moments.posterior_theoretical_moments`: made one at a time."""
+
+    def __init__(self, rules, params):
+        self.rules, self.params = rules, params
+
+    def __getitem__(self, k):
+        return self.rules(self.params[k])
 
 
 class _ListView:

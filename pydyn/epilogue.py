@@ -23,7 +23,7 @@ leaves the series untouched (NaN for a new variable). ``Epilogue.static`` mirror
 Dynare's dseries ``from`` loop writes the assigned series back with ``sprintf('%f')``, which rounds every
 epilogue variable to 6 decimals (and the rounded values feed the later definitions), and, when the
 assigned variable does not appear on the right-hand side, reads a lead as a lag. pydyn corrects this
-(``epilogue-six-decimal-rounding`` in the README, section "Dynare bugs pydyn corrects"):
+(``epilogue-six-decimal-rounding`` in docs/DYNARE_BUGS.md):
 ``pydyn.dynare(..., replicate_dynare_bugs=True)`` reproduces it, with a ``DynareBugWarning`` when the
 rounding or the lead sign changes a value. ``dynare_rounding=True/False`` is an explicit override of the
 model's setting and never warns.
@@ -86,7 +86,8 @@ def macro_expanded_text(mod_file, defines=(), preprocessor=None) -> str:
         res = subprocess.run([exe, mod_file.name, "onlymacro", f"savemacro={tmp}", *defines], cwd=mod_file.parent,
                              capture_output=True, text=True)
         if res.returncode != 0:
-            raise RuntimeError(f"preprocessor failed:\n{res.stdout}\n{res.stderr}")
+            from .preprocessor import failure_message
+            raise RuntimeError(failure_message(mod_file, res))
         return Path(tmp).read_text(errors="replace")
     finally:
         os.unlink(tmp)

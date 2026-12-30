@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.special import gammaln, ndtri
@@ -48,7 +49,8 @@ DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0)
+                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0,
+                guided_start=True)
 
 
 class EnKFError(Exception):
@@ -62,10 +64,11 @@ class EnKFError(Exception):
 def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
     """Validated options from ``{prefix + name: value}``; unknown names and values are errors."""
     out = dict(DEFAULTS)
+    known = [k for k in DEFAULTS if k != "initial_scale" or prefix == "obc_enkf_"]            # (models with a bound only)
     for key, v in given.items():
         name = key[len(prefix):] if key.startswith(prefix) else key
-        if name not in DEFAULTS:
-            raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in DEFAULTS))
+        if name not in known:
+            raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in known))
         if name == "members":
             out[name] = _op.parse_int(v, key, 2)
         elif name == "update":
@@ -76,12 +79,18 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             out[name] = _op.parse_string(v, key, DENSITIES)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
+        elif name == "initial_scale":
+            out[name] = _op.parse_float(v, key, 0.0, 1.0)
+        elif name == "guided_start":
+            out[name] = _op.parse_flag(v, key)
         elif name == "clip":
             out[name] = _op.parse_float(v, key)
         elif name == "max_failures":
             out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
         else:
             out[name] = _op.parse_flag(v, key)
+    if out["density"] != "importance" and any(k in given for k in ("guided_start", prefix + "guided_start")):
+        warnings.warn(f"{prefix}guided_start is used with {prefix}density = 'importance' only", UserWarning, stacklevel=3)
     return out
 
 
@@ -264,6 +273,22 @@ class SecondOrderTransition:
         F[:, self._iu == self._ju] *= 0.5
         self._ghxx = F
 
+    # what ``obc_pf._guided_start`` needs, as in EngineTransition
+    order, blocks, nburn_obc, initial_scale = 2, 3, 0, 1.0
+
+    def start_model(self):
+        gu = self.ghu[self.ist]
+        return SimpleNamespace(ghx=self.ghx, ghu=self.ghu, ghxs=self.ghx[self.ist], ghus=gu, ist=self.ist, ov=self.ov, Sigma=self.Sigma,
+                               SigS=gu @ self.Sigma @ gu.T, order=2)
+
+    def first_periods(self):
+        return max(self.nburn, 1)
+
+    def start_mean(self):
+        m = np.zeros(self.n)
+        m[self.ov] = self.mean2()[1]
+        return m
+
     def _step(self, x1, x2, U):
         R = U.shape[1]
         quad = self._ghxx @ (x1[self._iu] * x1[self._ju])
@@ -273,20 +298,27 @@ class SecondOrderTransition:
         y1 = self.ghx @ x1 + self.ghu @ U
         return y1, y2
 
+    def mean2(self):
+        """Unconditional mean of the second-order component (DR order): (states, all variables)."""
+        ns = len(self.ist)
+        c2 = 0.5 * (self.ghxx.reshape(self.n, ns * ns) @ self.P0s.ravel() + self.ghuu @ self.Sigma.ravel() + self.ghs2)
+        m2s = np.linalg.solve(np.eye(ns) - self.ghx[self.ist], c2[self.ist]) if ns else np.zeros(0)
+        return m2s, self.ghx @ m2s + c2
+
     def initial_components(self, draws: Draws):
         """(y1, y2) from the unconditional distribution of the pruned system: the first-order states from the Lyapunov
         equation, the mean second-order states, then ``burnin`` periods of the pruned recursion."""
         N, ns = draws.N, len(self.ist)
         x1 = sym_root(self.P0s) @ draws.initial(ns)
-        V = self.P0s.ravel()
-        A = self.ghxx.reshape(self.n, ns * ns)
-        c2 = 0.5 * (A @ V + self.ghuu @ self.Sigma.ravel() + self.ghs2)
-        m2s = np.linalg.solve(np.eye(ns) - self.ghx[self.ist], c2[self.ist]) if ns else np.zeros(0)
-        x2 = np.repeat(m2s[:, None], N, axis=1)
+        x2 = np.repeat(self.mean2()[0][:, None], N, axis=1)
         root = sym_root(self.Sigma)
         y1 = y2 = None
         last = max(self.nburn, 1) - 1
-        if _rl.regroup() and last:                      # only the state variables matter before the last period
+        from . import enkf_kernel as _ek
+        got = _ek.burnin(self, x1, x2, root, draws, last) if last else None
+        if got is not None:
+            x1, x2 = got
+        elif _rl.regroup() and last:                    # only the state variables matter before the last period
             G, H, i = self.ghx[self.ist], self.ghu[self.ist], self.ist
             Q = np.hstack([self._ghxx[i], self.ghuu[i], 2 * self.ghxu[i]])
             c, a, b, ne = self.ghs2[i][:, None], self._iu, self._ju, self.n_exo
@@ -324,13 +356,32 @@ class SecondOrderTransition:
 class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
-    last_error = ""
+    _last_error = ""
+
+    @property
+    def last_error(self):
+        """Why the last member without a solution has none (worked out when it is read, see ``obc_irf._Postponed``)."""
+        if callable(self._last_error):
+            self._last_error = self._last_error()
+        return self._last_error
+
+    @last_error.setter
+    def last_error(self, value):
+        self._last_error = value
 
     def _advance(self, X, U):                             # (X_new, binding (N, n_c))
         raise NotImplementedError
 
     def step(self, X, U):
         N = U.shape[1]
+        if isinstance(self, EngineTransition) and self.eng.unsettled is None:
+            from . import enkf_kernel as _ek
+            got = _ek.step(self, X, U)
+            if got is not None:
+                Xn, failed, self.binding, error = got
+                if failed is not None:
+                    self.last_error = error
+                return Xn, failed
         eng = getattr(self, "eng", None) if _rl.regroup() else None      # (the products of the parts of a batch round differently)
         try:
             if eng is not None:                           # the engine names the members without a solution
@@ -341,9 +392,10 @@ class _Batched:
                 return Xn, None
             failed = np.zeros(N, bool)
             failed[list(eng.failures)] = True
-            for err in eng.failures.values():
+            err = eng.failures[max(eng.failures)]
+            if isinstance(err, OBCError):
                 eng.h.annotate_horizon(err)
-            self.last_error = str(err)
+            self.last_error = str(err) if isinstance(err, Exception) else err.error
             Xn[:, failed], flags[failed] = 0.0, False
             return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:
@@ -379,9 +431,10 @@ class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
-    (both declaration order), deviations from the deterministic steady state."""
+    (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
+    starting distribution relative to the unconditional one (its mean stays)."""
 
-    def __init__(self, engine, P0_states=None, burnin=200, constrained_burnin=0):
+    def __init__(self, engine, P0_states=None, burnin=200, constrained_burnin=0, initial_scale=1.0):
         self.eng, h = engine, engine.h
         self.h, self.n, self.order, self.n_c, self.n_exo = h, h.n, h.order, engine.n_c, engine.nx
         self.blocks = 4 if h.order == 2 else 3
@@ -392,8 +445,27 @@ class EngineTransition(_Batched):
             from scipy.linalg import solve_discrete_lyapunov
             P0_states = solve_discrete_lyapunov(h.ghxs, h.SigS) if ns else np.zeros((0, 0))
         self.P0s = (P0_states + P0_states.T) / 2
-        self.nburn, self.nburn_obc = int(burnin), int(constrained_burnin)
+        self.nburn, self.nburn_obc, self.initial_scale = int(burnin), int(constrained_burnin), float(initial_scale)
         self.binding = None
+
+    def start_model(self):
+        """The model's first-order rule and what goes with it, for ``obc_pf._guided_start``."""
+        return self.h
+
+    def first_periods(self):
+        """Number of unconstrained periods that ``initial`` simulates."""
+        return max(self.nburn, 1) if self.order == 2 else 1
+
+    def _second_order(self):
+        h = self.h
+        return SecondOrderTransition(h.ghx, h.ghu, h.ghxx, h.ghxu, h.ghuu, h.ghs2, h.ist, h.ov, h.Sigma, [], self.P0s, self.nburn)
+
+    def start_mean(self):
+        """Mean (n,) of the starting distribution, declaration order."""
+        m = np.zeros(self.n)
+        if self.order == 2:
+            m[self.h.ov] = self._second_order().mean2()[1]
+        return m
 
     def obs_rows_of(self, obs_decl):
         return (self.blocks - 1) * self.n + np.asarray(obs_decl, int)
@@ -432,9 +504,10 @@ class EngineTransition(_Batched):
             y1 = h.ghx @ x1 + h.ghu @ (root @ draws.burnin(0, self.n_exo))
             y2 = np.zeros((n, N))
         else:
-            tr = SecondOrderTransition(h.ghx, h.ghu, h.ghxx, h.ghxu, h.ghuu, h.ghs2, h.ist, h.ov, h.Sigma, [], self.P0s,
-                                       self.nburn)
-            y1, y2 = tr.initial_components(draws)
+            y1, y2 = self._second_order().initial_components(draws)
+        if self.initial_scale != 1:                       # (the second-order component is quadratic in the shocks, around its mean)
+            m2 = self._second_order().mean2()[1][:, None] if h.order == 2 else 0.0
+            y1, y2 = self.initial_scale * y1, m2 + self.initial_scale ** 2 * (y2 - m2)
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))
@@ -450,7 +523,7 @@ class OccbinTransition(_Batched):
     """OccBin's own solver (``obc_method='occbin'``, order 1), one member at a time.  Carried rows: ``total``
     (declaration order, deviations)."""
 
-    def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0):
+    def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0, initial_scale=1.0):
         from .occbin_filter import _Solver
         self.ob, self.sim = ob, sim
         self.solver = _Solver(ob)
@@ -460,7 +533,7 @@ class OccbinTransition(_Batched):
         self.Sigma = np.asarray(Sigma_e, float)
         self.sv = np.asarray(state_var, int)
         self._root0 = sym_root(np.asarray(P0)[np.ix_(self.sv, self.sv)])
-        self.nburn_obc = int(burnin)
+        self.nburn_obc, self.initial_scale = int(burnin), float(initial_scale)
         self.binding = None
 
     def obs_rows_of(self, obs_decl):
@@ -486,6 +559,8 @@ class OccbinTransition(_Batched):
     def initial(self, draws: Draws):
         root = sym_root(self.Sigma)          # the same initial ensemble as the news transition at order 1
         X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
+        if self.initial_scale != 1:
+            X = self.initial_scale * X
         for t in range(self.nburn_obc):
             Xn, failed = self.step(X, root @ draws.burnin(1 + t, self.n_exo))
             X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn
@@ -541,6 +616,31 @@ class EnKFResult:
         return -self.LIK
 
 
+class _Lean(EnKFResult):
+    """The result of a run for the likelihood only: the means of the carried state come from a second run when they are asked for."""
+    _again = _means = None
+
+    def _get(self, k):
+        if self._means is None:
+            res = self._again()
+            self._means = res.predicted, res.filtered
+        return self._means[k]
+
+    predicted = property(lambda self: self._get(0), lambda self, v: None)
+    filtered = property(lambda self: self._get(1), lambda self, v: None)
+
+
+def _error_text(self):
+    if callable(self.__dict__["_error"]):
+        self._error = self._error()
+    return self._error
+
+
+#: a function here is called when the text is read (what a member without a solution lacks is worked out then)
+EnKFResult.last_error = property(_error_text, lambda self, v: setattr(self, "_error", v))
+EnKFResult.__getstate__ = lambda self: dict(self.__dict__, _error=self.last_error)
+
+
 _LOG2PI = float(np.log(2 * np.pi))
 
 
@@ -568,12 +668,14 @@ def _unbiased_logpdf(v, W, N):
 
 
 def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample=0, store=False, injected=None,
-                obs_rows=None, singular_tol=1e-13):
+                obs_rows=None, singular_tol=1e-13, path=None, means=True):
     """The ensemble Kalman filter.
 
     ``Y`` (p, T): data in deviations, NaN = missing.  ``H`` (p, p): measurement-error covariance (may be zero).
     ``s``: :func:`settings`.  ``presample``: periods left out of the likelihood.  ``injected``: dict ``initial``
-    (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests)."""
+    (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests).  ``path``:
+    ``[(trans, Sigma_e)]`` of every period (heteroskedastic_filter); the initial ensemble is that of ``trans``.  ``means=False``: the
+    likelihood is enough (``predicted`` and ``filtered`` are then computed when they are read)."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -582,6 +684,13 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rootQ, rootH = sym_root(Sigma_e), sym_root(H)
     n_exo = rootQ.shape[0]
+    if (isinstance(trans, EngineTransition) and path is None and not injected and singular_tol == 1e-13 and s["update"] == "sqrt"
+            and s["density"] == "gaussian" and not s["clip"] > 0 and not s["unbiased"] and not s["rotation"]):
+        res = _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means)
+        if res is not None:
+            if type(res) is _Lean:
+                res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows)
+            return res
     X = np.array(injected["initial"], float) if "initial" in injected else trans.initial(draws)
     N = X.shape[1]
     max_failed = int(np.floor(s["max_failures"] * N + 1e-9))
@@ -593,8 +702,15 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     share = np.zeros((T, getattr(trans, "n_c", 0)))
     st = dict(initial=X.copy(), prior=np.empty((T, dim, N)), post=np.empty((T, dim, N)),
               shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
+    guide = own = None                               # density='importance': the members whose mean is the first period's density
+    if s["density"] == "importance" and s.get("guided_start", True) and "initial" not in injected:
+        guide, own = _density_start(trans, draws, Y, H, rows)
     Ut = np.zeros((n_exo, N))                          # last period's shocks (updated), for the orthogonal draws
+    current = None
     for t in range(T):
+        if path is not None and path[t] is not current:
+            current = path[t]
+            trans, rootQ = current[0], sym_root(current[1])
         zu, ze = draws.period(t, n_exo, p)
         if s["orthogonal"] and "shocks" not in injected:
             A = trans.state_of(X) if hasattr(trans, "state_of") else X
@@ -610,8 +726,13 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             except np.linalg.LinAlgError:
                 raise EnKFError("obc_enkf_density = 'importance' needs measurement error on every observed series",
                                 "density", t + 1) from None
-            lp_is = _importance_logpdf(trans, X, Y[o, t], rows[o], Ho, rootQ,
-                                       draws.proposal(t, _shock_basis(rootQ).shape[1]))
+            Xd, lwd, total = (X, None, 0.0) if guide is None else guide
+            lp_is = total + _importance_logpdf(trans, Xd, Y[o, t], rows[o], Ho, rootQ,
+                                               draws.proposal(t, _shock_basis(rootQ).shape[1]), logw=lwd)
+            guide = None
+        elif guide is not None:                           # nothing observed yet
+            Xd, lost = trans.step(guide[0], rootQ @ own.period(t, n_exo, 0)[0])
+            guide = Xd, guide[1] if lost is None else np.where(lost, -np.inf, guide[1]), guide[2]
         X, failed = trans.step(X, U)
         if failed is not None and failed.any():
             nf = int(failed.sum())
@@ -621,7 +742,6 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
                                 "solve_failure", t + 1)
             res.failed_members += nf
             res.failed_periods.append((t + 1, nf))
-            res.last_error = trans.last_error
             X = _replace_failed(X, failed)
         if s["clip"] > 0:
             X = _clip_members(X, rows, s["clip"])
@@ -704,11 +824,38 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         if store:
             st["post"][t] = X
             st["shocks"][t] = Ut
+    if res.failed_members:
+        res.last_error = lambda: trans.last_error
     res.LIK = float(lik[presample:].sum())
     if not np.isfinite(res.LIK):
         raise EnKFError("the likelihood is NaN or Inf", "not_finite")
     res.binding_share = share if share.shape[1] else None
     res.store = st
+    return res
+
+
+def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):
+    """``enkf_filter`` through ``enkf_kernel``, or None."""
+    from . import enkf_kernel as _ek
+    first = trans.dim - trans.n                          # the observed rows are rows of the total
+    if not _rl.regroup() or rows.min(initial=first) < first:
+        return None
+    trans.max_failed = int(np.floor(s["max_failures"] * draws.N + 1e-9))
+    got = _ek.run(trans, Y, H, rootQ, s, draws, rows - first, means or store, store)
+    if got is None:
+        return None
+    low, maha = got["stats"].T
+    lik, seen = got["lik"], np.isfinite(low)
+    res = EnKFResult(0.0, lik, got["predicted"], got["filtered"]) if means or store else _Lean(0.0, lik, None, None)
+    res.LIK = float(lik[presample:].sum())
+    if not np.isfinite(res.LIK):
+        raise EnKFError("the likelihood is NaN or Inf", "not_finite")
+    res.failed_periods, res.failed_members, res.last_error = got["failed"], sum(k for _, k in got["failed"]), got["last_error"]
+    res.min_eig, res.max_mahalanobis = float(low[seen].min(initial=np.inf)), float(maha[seen].max(initial=0.0))
+    res.near_singular = (np.flatnonzero(low < 1e-8) + 1).tolist()
+    res.binding_share = got["share"] if got["share"].shape[1] else None
+    if store:
+        res.store = {k: got[k] for k in ("initial", "prior", "post", "shocks_prior", "shocks")}
     return res
 
 
@@ -743,12 +890,14 @@ def enkf_smoother(res: EnKFResult, rcond=1e-9):
 
 # ------------------------------------------------------------------------------------------------ particle filter
 def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
-                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False):
+                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False,
+                    guided_start=True):
     """Particle filter (systematic resampling) on the same transition: the reference of the checks and a
     diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
     filtered means (T, dim), smallest effective sample size).
 
     ``proposal='bootstrap'``: shocks from their distribution (collapses when the measurement error is small).
+    ``guided_start`` (with ``'guided'``): the start of ``obc_pf._guided_start``, chosen with the first data in view.
     ``'guided'``: for each particle, ``newton`` Gauss-Newton steps (finite-difference Jacobian of the observables with
     respect to the shocks) find the shocks that explain the period's data, and shocks are drawn around them, mixed with
     a share ``defensive`` of draws from the shock distribution; the weights correct for the proposal exactly, so the
@@ -762,7 +911,11 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     rootQ = sym_root(Sigma_e)
     s = dict(DEFAULTS, members=particles, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
-    X = trans.initial(draws)
+    start = None
+    if proposal == "guided" and guided_start:
+        from .obc_pf import _guided_start
+        start = _guided_start(trans, draws, Y, H, rows, defensive)
+    X = trans.initial(draws) if start is None else start[0]
     draws._cache.clear()
     N = particles
     if hasattr(trans, "max_failed"):
@@ -793,6 +946,13 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
             e = np.linalg.solve(L, Y[o, t][:, None] - X[rows[o]])
             lw = -0.5 * ((e * e).sum(axis=0) + o.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
         lw[~alive] = -np.inf
+        if start is not None:                              # the weights of the start: kept, without resampling, until there are data
+            lw = lw + start[1] + np.log(N)
+            if not o.size:
+                w = np.exp(start[1])
+                means[t], start = X @ w, (None, lw - np.log(N), start[2])
+                continue
+            lw, start = lw + start[2], None
         mx = lw.max()
         if not np.isfinite(mx):
             return -np.inf, means, 0.0
@@ -882,7 +1042,19 @@ def _shock_basis(rootQ):
     return V[:, -k:] * np.sqrt(w[-k:])
 
 
-def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
+def _density_start(trans, draws, Y, H, rows):
+    """((members, log weights, log of their sum), their draws) for the first period's density, or (None, None).
+    They are drawn with these data in view (``obc_pf._guided_start``), independently of the ensemble, which stays a sample from the
+    unconditional distribution: the Gaussian update needs that, a mean over its few members near the data does not work."""
+    from .obc_pf import _guided_start
+    own = draws.__dict__.get("_density_draws")
+    if own is None:
+        own = draws._density_draws = Draws(dict(draws.s, draws="random", moment_matching=False, seed=draws.s["seed"] + 7919))
+    got = _guided_start(trans, own, Y, H, rows, 0.1)
+    return (None, None) if got is None else (got, own)
+
+
+def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000, logw=None):
     """log of the period's predictive density given the members ``X`` of the previous period, by importance sampling of
     the shocks (one draw per member): mean over members of N(y; h(x_i, u_i), H) p(u_i) / q_i(u_i)."""
     U, lq = _guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 4, chunk, fixed=fixed)
@@ -892,6 +1064,8 @@ def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
     lw = -0.5 * ((e * e).sum(axis=0) + y.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
     if failed is not None:
         lw[failed] = -np.inf
+    if logw is not None:                                       # normalised log weights of the members
+        lw = lw + logw + np.log(lw.size)
     mx = lw.max()
     if not np.isfinite(mx):
         raise EnKFError("the importance-sampling density is zero", "density")

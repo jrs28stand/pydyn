@@ -71,7 +71,7 @@ _DEFAULTS = dict(
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
     use_univariate_smoother_if_singularity_is_detected=False, noprint=False, smoother_redux=False,
     lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
-    lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
+    lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False, skewed_kalman=None,
 )
 #: options the smoother takes from the live options_ in a pydyn.dynare run (results.pull), which Dynare's code reads from options_
 #: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all"; loglinear
@@ -309,6 +309,7 @@ class SmootherResult:
     # --- working arrays (deviations from the constant, declaration order)
     smoothed: np.ndarray = None        # (T, n_endo) smoothed deviations
     updated: np.ndarray = None         # (T, n_endo)
+    aK: np.ndarray = None              # (filter_step_ahead's steps, n_endo, T + max step) the k-step-ahead forecasts, deviations (aK of DsgeSmoother.m)
     init_state: np.ndarray = None      # (n_endo,) smoothed deviation in period 0
     shocks: np.ndarray = None          # (T, n_exo)
     measurement_errors: np.ndarray = None   # (T, n_obs); NaN where the observation is missing
@@ -803,6 +804,77 @@ def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol
                 d=0, alphahat0=alphahat0, decomp=None)
 
 
+def _smoother_univariate_exact(T, Z, R, Q, Hd, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred=None, a_zero=None):
+    """``missing_DiffuseKalmanSmootherH3_Z.m`` without a diffuse phase, OccBin and ``filter_decomposition``, statement for statement
+    with Octave's operators (as :func:`_smoother_stationary_exact`; the same order of the states).  The recursion treats the
+    observables one by one, so with an almost singular forecast-error variance rounding is amplified by many orders of
+    magnitude, and only the same operations in the same order give Dynare's numbers."""
+    from . import reflapack as rl
+    mt = rl.mtimes
+    mm, (pp, smpl) = T.shape[0], Y.shape
+
+    def mv(A, x, ta=False):
+        return mt(A, np.asarray(x, float).reshape(-1, 1), ta=ta).ravel()
+
+    def outer(x, y):
+        return mt(np.asarray(x, float).reshape(-1, 1), np.asarray(y, float).reshape(1, -1))
+    a, a1 = np.zeros((smpl, mm)), np.zeros((smpl + 1, mm))
+    a0 = np.zeros(mm) if a_zero is None else np.asarray(a_zero, float)
+    if a_pred is not None:
+        a1[0] = a_pred
+    v, Fi, Ki = np.zeros((smpl, pp)), np.zeros((smpl, pp)), np.zeros((smpl, pp, mm))
+    aK = np.zeros((nk, mm, smpl + nk))
+    PK = np.zeros((nk, mm, mm, smpl + nk)) if want_PK else None
+    P, P1 = np.zeros((smpl + 1, mm, mm)), np.zeros((smpl + 1, mm, mm))
+    QQ = mt(mt(R, Q), np.ascontiguousarray(R.T))
+    QRt = mt(Q, np.ascontiguousarray(R.T))
+    P[0] = Pstar1
+    for t in range(smpl):
+        x, S = a1[t].copy(), P[t].copy()
+        P1[t] = S
+        for i in di_list[t]:
+            Zi = Z[i:i + 1]
+            v[t, i] = Y[i, t] - mv(Zi, x)[0]
+            Fi[t, i] = mt(mt(Zi, S), Zi, tb=True)[0, 0] + Hd[i]
+            Ki[t, i] = k = mt(S, Zi, tb=True).ravel()
+            if Fi[t, i] > kalman_tol:
+                x = x + k * v[t, i] / Fi[t, i]
+                S = S - outer(k, k) / Fi[t, i]
+                S = (S + S.T) / 2
+        a[t], P[t] = x, S
+        a1[t + 1] = mv(T, x)
+        S = mt(mt(T, S), T, tb=True) + QQ
+        P[t + 1] = Pf = (S + S.T) / 2
+        aK[0, :, t + 1] = a1[t + 1]
+        for j in range(nk):
+            if want_PK:
+                if j > 0:
+                    Pf = mt(mt(T, Pf), T, tb=True) + QQ
+                PK[j, :, :, t + 1 + j] = Pf
+            if j > 0:
+                aK[j, :, t + 1 + j] = mv(T, aK[j - 1, :, t + j])
+    P1[smpl] = P[smpl]
+    alphahat, etahat = np.zeros((smpl, mm)), np.zeros((smpl, Q.shape[0]))
+    V = np.zeros((smpl, mm, mm)) if want_V else None
+    r, N, eye = np.zeros(mm), np.zeros((mm, mm)), np.eye(mm)
+    for t in range(smpl - 1, -1, -1):
+        for i in list(di_list[t])[::-1]:
+            if Fi[t, i] > kalman_tol:
+                Li = eye - outer(Ki[t, i], Z[i]) / Fi[t, i]
+                r = Z[i] / Fi[t, i] * v[t, i] + mv(Li, r, ta=True)
+                if want_V:
+                    N = outer(Z[i] / Fi[t, i], Z[i]) + mt(mt(Li, N, ta=True), Li)
+        alphahat[t] = a1[t] + mv(P1[t], r)
+        etahat[t] = mv(QRt, r)
+        r = mv(T, r, ta=True)
+        if want_V:
+            V[t] = P1[t] - mt(mt(P1[t], N), P1[t])
+            N = mt(mt(T, N, ta=True), T)
+    V0 = Pstar1 - mt(mt(Pstar1, N), Pstar1) if want_V else None
+    return dict(alphahat=alphahat, etahat=etahat, updated=a, P=P1, aK=aK, PK=PK, V=V, V0=V0, d=0,
+                alphahat0=a0 + mv(Pstar1, r), decomp=None)
+
+
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
                          want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False, P0=None):
@@ -1158,6 +1230,94 @@ def parameter_vector(estimation, parameter_set, mode=None, mcmc=None) -> np.ndar
     raise ValueError(f"unknown parameter_set {parameter_set!r}")
 
 
+def _check_skewed_options(model, opts):
+    """dynare_estimation_init.m's checks of skewed shocks against ``kalman_algo``."""
+    from .declared import is_skew
+    from .skewed_kalman import check_options, SkewedFilterError
+    try:
+        check_options(lambda k: opts.get(k), len(getattr(model, "Skew_e", ())) > 0, any(is_skew(e) for e in model.estimated_entries()))
+    except SkewedFilterError as exc:
+        err = SmootherError(str(exc))
+        err.matlab_message = str(exc)
+        raise err from None
+
+
+def _calibrated_csn(model, Q, replicate):
+    """The distribution of the shocks at the calibration.  calib_smoother in Dynare takes ``M_.csn`` as an earlier command left it and
+    stops without one (bug skew-calib-smoother-stale); ``model._csn``, of a run of a .mod file, is that field."""
+    from .skew_normal import CSNError, update_specification
+    try:
+        csn = update_specification(Q, model.Skew_e)
+    except CSNError:
+        if not replicate or not hasattr(model, "_csn"):
+            raise
+        csn = None
+    if not hasattr(model, "_csn"):
+        return csn
+    old = model._csn
+    if old is not None and csn is not None and all(map(np.array_equal, old, csn)):
+        return csn
+    if not dynare_bug("skew-calib-smoother-stale", replicate, model):
+        return csn
+    if old is None:
+        err = SmootherError("M_.csn does not exist: calib_smoother with kalman_algo=5 needs an estimation or a stoch_simul with periods "
+                            "before it (Dynare 7.2 stops too)")
+        err.matlab_message = "structure has no member 'csn'"
+        raise err
+    return old
+
+
+def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init, qz,
+                   init_states=False):
+    """``DsgeSmoother.m`` with ``kalman_algo = 5``: the pruned skewed smoother (:func:`pydyn.skewed_kalman.kalman_smoother`) in
+    decision-rule order, mapped back.  Dynare computes neither updated variables (NaN) nor forecasts.  Missing observations: see
+    :func:`pydyn.skewed_kalman.kalman_smoother`."""
+    from . import reflapack as _rl
+    from . import skewed_kalman as _sk
+    from .kalman import (KalmanSteadyStateError, LyapunovError, kalman_steady_state, lyapunov_solver, unit_root_initial_covariance)
+    from .skew_normal import CSNError, update_specification
+    n, replicate = len(names), bool(opts["replicate_dynare_bugs"])
+    ov = np.asarray(sol.order_var, int)
+    inv = np.empty(n, int)
+    inv[ov] = np.arange(n)
+    T, R, z = G[np.ix_(ov, ov)], Hs[ov], inv[mf]
+    lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]), "lyapunov_srs": _flag(opts["lyapunov_srs"]),
+          "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]), "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]),
+          "qz_criterium": qz, "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+    try:
+        if theta is not None:                          # set_all_parameters.m
+            csn = update_specification(Q, estimation.skewness(theta))
+        else:
+            csn = _calibrated_csn(model, Q, replicate)
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if _rl.exact() else R @ Q @ R.T
+        if lik_init == 1:
+            P = lyapunov_solver(model, T, R, Q, lo)
+        elif lik_init == 2:
+            P = float(opts["Harvey_scale_factor"]) * np.eye(n)
+        elif lik_init == 4:
+            P = kalman_steady_state(T, QQ, z, Hme)
+        else:
+            P = unit_root_initial_covariance(T, R, Q, float(opts["Harvey_scale_factor"]), lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo),
+                                             smoother=True)
+        # set_Kalman_smoother_starting_values.m: the estimated initial states, else a filter_initial_state block
+        a = (estimation._init_state_deviation(np.asarray(theta, float), ys) if init_states
+             else _initial_state(model, names, sol.state_var, ys, params, loglinear))
+        a = np.zeros(n) if a is None else np.asarray(a, float)[ov]
+        o = _sk.filter_options(opts["skewed_kalman"])
+        o.pop("transform")
+        P, predicted = _sk.first_prediction(lik_init, P, T, QQ, z, Hme, float(opts["Harvey_scale_factor"]), replicate, model, smoother=True)
+        alphahat, _, etahat, alphahat0 = _sk.kalman_smoother(Yd, a, P, T, R, z, csn, Hme, kalman_tol=float(opts["kalman_tol"]),
+                                                             rng=getattr(model, "_dynare_stream", None),
+                                                             replicate=replicate, Q=Q if predicted else None, **o)
+    except (CSNError, LyapunovError, KalmanSteadyStateError, _sk.SkewedFilterError) as exc:
+        err = SmootherError(str(exc))
+        err.matlab_message = str(exc)
+        raise err from None
+    smpl = Yd.shape[1]
+    return dict(alphahat=alphahat[inv].T, etahat=etahat.T, alphahat0=alphahat0[inv], updated=np.full((smpl, n), np.nan),
+                aK=np.full((1, n, smpl + 1), np.nan), P=None, PK=None, V=None, V0=None, d=0)
+
+
 def _calibration(estimation, theta):
     """Structural parameters, shock covariance and measurement-error covariance at ``theta``,
     through the public interface of ``Estimation``; nothing is written to the model."""
@@ -1226,12 +1386,13 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
 _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "logdata", "presample", "lik_init",
                     "diffuse_filter", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "Harvey_scale_factor",
                     "heteroskedastic_filter", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold",
-                    "lyapunov_db", "lyapunov_doubling_tol", "lyapunov_srs")
+                    "lyapunov_db", "lyapunov_doubling_tol", "lyapunov_srs", "skewed_kalman")
 
 
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
 def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False, _loaded=None,
+           _occbin_initial_state=None,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1403,10 +1564,6 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     seen, all_ = ~np.isnan(Yd), np.arange(Yd.shape[0])
     di_list = [all_ if full else np.where(seen[:, t])[0] for t, full in enumerate(seen.all(axis=0).tolist())]
 
-    if occ is not None:
-        return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
-                              trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation)
-
     def time_varying_q():
         from . import heteroskedastic
         from .dates import data_start_date
@@ -1416,11 +1573,19 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             fd = None if s0 is None else s0 + (first - 1)
         return heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first_option, fd))
 
+    if occ is not None:
+        return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
+                              trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
+                              time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state,
+                              first_date=_data_date(src, model, xls, first),
+                              given=estimation is None and _loaded is None)
+
     # ---- state space
     Z = np.zeros((pp, n))
     Z[np.arange(pp), mf] = 1.0
     kalman_algo = int(opts["kalman_algo"])
     lik_init = int(opts["lik_init"])
+    _check_skewed_options(model, opts)
     if opts["diffuse_filter"] or kalman_algo in (3, 4):
         if lik_init == 2:
             raise SmootherError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
@@ -1433,7 +1598,17 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         if lik_init != 1 and qz <= 1:
             qz = None
     algo4_asked = False
-    if lik_init == 1:
+    skewed_out = None
+    if kalman_algo == 5 and lik_init == 3:
+        from .skewed_kalman import warn_ignored
+        warn_ignored(model, "calib_smoother with diffuse_filter")
+    if kalman_algo == 5 and lik_init != 3:            # (with lik_init = 3 DsgeSmoother.m runs the Gaussian diffuse smoother)
+        Pstar = Pinf = None
+        skewed_out = _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init,
+                      qz if qz is not None else (1 - 1e-6 if lik_init == 1 else 1 + 1e-6),
+                      init_states=bool(estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i")
+                                       and not _no_init_states))
+    elif lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
         # DsgeSmoother.m: lyapunov_solver.m (fixed point with the persistent warm start of the run, doubling, square-root
@@ -1509,7 +1684,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None
     known_start = lik_init == 2 and float(opts["Harvey_scale_factor"]) == 0
-    if a_init is not None and np.any(a_init) and not known_start:
+    if a_init is not None and np.any(a_init) and not known_start and skewed_out is None:
         a_pred = G @ a_init
         a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
     P0_init = None
@@ -1521,7 +1696,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Pstar, P0_init = Hs @ q1 @ Hs.T, np.zeros((n, n))
         a_zero = np.zeros(n) if a_init is None else a_init
         a_pred = G @ a_zero
-    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
+    if (estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states
+            and skewed_out is None):
         # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
         # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
         if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 2):
@@ -1539,16 +1715,16 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     Qs = Q
     if opts["heteroskedastic_filter"]:                # time-varying Q (pydyn.heteroskedastic)
         Qs = time_varying_q()
-    out = None
+    out = skewed_out
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
-    if (kalman_algo in (1, 3) and _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp
-            and ov_.size == n):
-        # Octave mode: Dynare's smoother with Octave's operators, in Dynare's (decision-rule) order, mapped back
+    exact = _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp and ov_.size == n
+
+    def dynare_order(run, h):
+        """Octave mode: Dynare's smoother with Octave's operators, in Dynare's (decision-rule) order, mapped back."""
         ix = np.ix_(ov_, ov_)
-        out = _smoother_stationary_exact(G[ix], Z[:, ov_], Hs[ov_], Qs, Hme, Pstar[ix], Yd, di_list, nk, ktol, want_V, want_PK,
-                                         None if a_pred is None else np.asarray(a_pred, float)[ov_],
-                                         None if a_zero is None else np.asarray(a_zero, float)[ov_])
+        out = run(G[ix], Z[:, ov_], Hs[ov_], Qs, h, Pstar[ix], Yd, di_list, nk, ktol, want_V, want_PK,
+                  None if a_pred is None else np.asarray(a_pred, float)[ov_], None if a_zero is None else np.asarray(a_zero, float)[ov_])
         if not isinstance(out, int):
             inv_ = np.empty(n, int)
             inv_[ov_] = np.arange(n)
@@ -1562,6 +1738,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             if out["V"] is not None:
                 out["V"] = out["V"][:, inv_][:, :, inv_]
                 out["V0"] = out["V0"][np.ix_(inv_, inv_)]
+        return out
+    if kalman_algo in (1, 3) and exact:
+        out = dynare_order(_smoother_stationary_exact, Hme)
     elif kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                      want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
@@ -1604,6 +1783,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                                  want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp,
                                                  Q_static=Q, P0=P0_init)
+        elif exact:
+            out = dynare_order(_smoother_univariate_exact, np.diag(Hme).copy())
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
@@ -1652,7 +1833,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Variance=np.moveaxis(out["P"], 0, -1) if want_PK else None,
         State_uncertainty=np.moveaxis(out["V"], 0, -1) if want_V else None,
         Init_State_uncertainty=out["V0"] if want_V else None,
-        smoothed=alphahat, updated=updated, init_state=out["alphahat0"], shocks=out["etahat"],
+        smoothed=alphahat, updated=updated, aK=aK[np.array(fsa) - 1] if fsa else aK[:1], init_state=out["alphahat0"], shocks=out["etahat"],
         measurement_errors=eps, data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=G, H=Hs, obs_index=mf,
         kalman_algo=kalman_algo, diffuse_periods=out["d"], options=opts,
         Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step,
@@ -1660,12 +1841,25 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first, options_first_obs=first_option,
     )
     if opts["smoother_redux"]:
-        _apply_redux(model, res, sol, mf, opts, out)
+        _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
+                     dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero),
+                     Yd, di_list)
     return res
 
 
+def _data_date(src, model, xls, first_obs):
+    """The date of the first smoothed period of a data file, or None."""
+    if not isinstance(src, (str, Path)):
+        return None
+    from .dates import data_start_date
+    base = Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None
+    start = data_start_date(src, base, (xls.get("xls_sheet"), xls.get("xls_range")))
+    return None if start is None else start + (first_obs - 1)
+
+
 def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const, trend,
-                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation):
+                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation, Qvec=None, initial_state=None,
+                   first_date=None, given=False):
     """The OccBin smoother (``occbin.DSGE_smoother`` as dynare_estimation_1.m calls it), as a :class:`SmootherResult`; the
     :class:`pydyn.occbin_filter.OccbinSmootherResult` is ``res.occbin``.  ``occ``: the OccBin options (``occbin_filter.occbin_options``)."""
     from . import occbin_filter as _of
@@ -1673,25 +1867,27 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     why = None
     if loglinear:
         from .occbin_estimation import _LOGLINEAR_REFUSAL as why
-    elif with_trend:
-        why = "observation_trends"
-    elif list(opts["filter_step_ahead"] or []) not in ([], [1]):
-        why = "filter_step_ahead beyond 1"
-    elif opts["filtered_vars"] and bool(occ.get("smoother.inversion_filter")):
+    elif with_trend and bool(occ.get("smoother.inversion_filter")):
+        why = "observation_trends with the inversion filter"
+    elif (opts["filtered_vars"] or opts["filter_step_ahead"]) and bool(occ.get("smoother.inversion_filter")):
         why = "filtered_vars with the inversion filter"
-    elif opts["filter_covariance"]:
-        why = "filter_covariance"
-    elif opts["heteroskedastic_filter"]:
-        why = "heteroskedastic_filter"
-    elif opts["diffuse_filter"] or int(opts["lik_init"]) not in (1, 2) or int(opts["kalman_algo"]) in (3, 4):
-        why = "the diffuse filter (lik_init=3)"
+    elif opts["filter_covariance"] and bool(occ.get("smoother.inversion_filter")):
+        why = "filter_covariance with the inversion filter"
+    elif opts["heteroskedastic_filter"] and bool(occ.get("smoother.inversion_filter")):
+        why = "heteroskedastic_filter with the inversion filter"
+    elif int(opts["lik_init"]) not in (1, 2, 3):
+        why = f"lik_init={int(opts['lik_init'])}"
+    elif int(opts["kalman_algo"]) in (3, 4) and not (opts["diffuse_filter"] or int(opts["lik_init"]) == 3):
+        why = f"kalman_algo={int(opts['kalman_algo'])} without the diffuse filter"
+    elif (opts["diffuse_filter"] or int(opts["lik_init"]) == 3) and bool(occ.get("smoother.inversion_filter")):
+        why = "the diffuse filter with the inversion filter"
     if why:
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
     # obc_filter='enkf': the ensemble smoother; its result takes the route of the inversion filter's (smoothed states, shocks and
     # initial state; no piecewise-Kalman fields)
     enkf = getattr(estimation, "obc_filter", None) in ("enkf", "particle") and theta is not None       # 'particle' refuses
     ivf = bool(occ.get("smoother.inversion_filter")) or enkf
-    lik_init = int(opts["lik_init"])
+    lik_init = 3 if opts["diffuse_filter"] else int(opts["lik_init"])
     qz = opts["qz_criterium"]
     qz = (1 - 1e-6 if lik_init == 1 else 1 + 1e-6) if qz is None else qz         # select_qz_criterium_value.m
     try:
@@ -1709,18 +1905,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
             else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
                 mapping = occ.get("likelihood.IVF_shock_observable_mapping")
-                zero_var = np.flatnonzero(np.diag(np.asarray(Q, float)) == 0)
-                if mapping is None or np.size(mapping) == 0:
-                    mapping = np.flatnonzero(np.diag(np.asarray(Q, float)) != 0)
-                else:
-                    mapping = _of.ivf_mapping(model, mapping)
-                    if np.any(np.isin(mapping, zero_var)):
-                        raise SmootherError("IVF-filter: an observable is mapped to a zero variance shock.")
+                mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
+                mapping = _of.ivf_shocks(model, np.diag(np.asarray(Q, float)) != 0, mapping, list(varobs))
                 if np.any(np.asarray(Hme) != 0):
                     raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
-                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model)
+                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
+                                               check=False)
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None
@@ -1746,26 +1938,50 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
         return res
     a0 = None
-    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
+    if initial_state is not None:     # prior_posterior_statistics_core.m's drawn initial state: deviations, declaration order
+        a0 = np.asarray(initial_state, float)
+    elif estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
         # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m, lik_init = 2)
         a0 = estimation._init_state_deviation(np.asarray(theta, float), ob.ys)
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
-                                 want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0)
+                                 want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0, Qvec=Qvec,
+                                 nk=max(opts["filter_step_ahead"] or [1]), want_PK=bool(opts["filter_covariance"]),
+                                 redux=bool(opts["smoother_redux"]), diffuse_kalman_tol=float(opts["diffuse_kalman_tol"]),
+                                 first_date=first_date if first_date is not None else getattr(estimation, "first_date", None),
+                                 final=given or (theta is not None and getattr(estimation, "periodic_final", None) is not None
+                                                 and np.array_equal(theta, estimation.periodic_final)))
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
+    if opts["smoother_redux"]:
+        # DsgeSmoother.m: with smoother_redux the reconstruction leaves the static variables of period 0 at zero and the
+        # covariances of the restricted state space (observed and predetermined variables) embedded in zeros (Dynare bug
+        # smoother-redux-zero-variances: corrected, the covariances of this smoother, which runs on every variable)
+        from .perturbation import dr_ordering
+        ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
+        inv = np.empty(len(names), int)
+        inv[ov] = np.arange(len(names))
+        keep = np.zeros(len(names), bool)
+        keep[np.union1d(inv[np.asarray(mf, int)], np.arange(cnt["nstatic"], cnt["nstatic"] + cnt["npred"] + cnt["nboth"]))] = True
+        msk = keep[:, None] & keep[None, :]
+        for k in ("alphahat0", "lin_alphahat0"):
+            a_ = np.array(sm.dr[k], float)
+            a_[~keep] = 0.0
+            sm.dr[k] = a_
+        sm.smoothed0 = np.where(keep[inv], sm.smoothed0, 0.0)
+        zeros = not keep.all() and any(sm.dr.get(k) is not None for k in ("P", "PK", "V")) and dynare_bug(
+            "smoother-redux-zero-variances", opts.get("replicate_dynare_bugs", False), model)
+        if zeros and sm.dr.get("P") is not None:
+            sm.dr["P"] = sm.dr["P"] * msk[:, :, None]
+        if zeros and sm.dr.get("PK") is not None:
+            sm.dr["PK"] = sm.dr["PK"] * msk[None, :, :, None]
     if opts["smoothed_state_uncertainty"] and sm.dr.get("V") is not None:
         from .perturbation import dr_ordering
         ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
-        if opts["smoother_redux"]:
+        if opts["smoother_redux"] and zeros:
             # DsgeSmoother.m: with smoother_redux the uncertainty is that of the restricted state space (observed and predetermined
             # variables, dr.restrict_var_list) embedded in zeros
-            inv = np.empty(len(names), int)
-            inv[ov] = np.arange(len(names))
-            keep = np.zeros(len(names), bool)
-            keep[np.union1d(inv[np.asarray(mf, int)], np.arange(cnt["nstatic"], cnt["nstatic"] + cnt["npred"] + cnt["nboth"]))] = True
-            msk = keep[:, None] & keep[None, :]
             for k in ("V", "V0", "lin_V"):
                 sm.dr[k] = sm.dr[k] * msk
             # the linear smoother (status false) is DsgeSmoother's reconstruction: full-state matrices, alphahat0 zero for the
@@ -1776,9 +1992,6 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
             if static.size:
                 C = T0[np.ix_(static, iv)] @ _octave_pinv(T0[np.ix_(iv, iv)])
                 ilag = np.any(np.abs(C @ T0[np.ix_(iv, iv)] - T0[np.ix_(static, iv)]).T > 1e-12, axis=0)
-                a0 = np.array(sm.dr["lin_alphahat0"], float)
-                a0[static] = 0.0
-                sm.dr["lin_alphahat0"] = a0
                 v0 = np.array(sm.dr["lin_V0"], float)
                 lag = static[ilag]
                 v0[lag, :] = 0.0
@@ -1795,11 +2008,31 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     const = np.tile(ys, (smpl, 1))
     const[:, mf] = obs_const
     full_trend = np.zeros((smpl, n))
+    full_trend[:, mf] = trend                        # observation_trends: the filter ran on the detrended data
+    step = np.zeros(n)
+    step[mf] = trend_coeff
     eps = Yd.T - sm.smoothed[:, mf]
     ok = sm.error_flag == 0
-    sv, uv = sm.smoothed + const, sm.updated + const
+    sv, uv = sm.smoothed + const + full_trend, sm.updated + const + full_trend
     # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
-    fv = (sm.filtered + const) if opts["filtered_vars"] else None
+    fsa = list(opts["filter_step_ahead"] or [])
+    fv = (sm.filtered + const + full_trend + step) if opts["filtered_vars"] or fsa else None
+    kstep = kvar = Pall = None
+    if sm.dr.get("aK") is not None and (fsa or opts["filter_covariance"]):
+        from .perturbation import dr_ordering
+        ov, _sv, _cnt = dr_ordering(model.lead_lag_incidence)
+        inv = np.empty(n, int)
+        inv[ov] = np.arange(n)
+    if fsa:                                                 # store_smoother_results.m, as for the linear smoother above
+        aKd = np.asarray(sm.dr["aK"], float)[:, inv, :]
+        kstep = aKd[np.array(fsa) - 1] + ys[None, :, None]
+        for j, k in enumerate(fsa):
+            hi = kstep.shape[2] - (max(fsa) - k)
+            kstep[j, mf, k:hi] = aKd[k - 1][mf, k:hi] + obs_const[:, None] + (trend + k * trend_coeff).T
+    if opts["filter_covariance"] and sm.dr.get("P") is not None:
+        Pall = np.asarray(sm.dr["P"], float)[np.ix_(inv, inv)]
+        if fsa and sm.dr.get("PK") is not None:
+            kvar = np.asarray(sm.dr["PK"], float)[np.ix_(np.array(fsa) - 1, inv, inv, np.arange(smpl + max(fsa)))]
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
@@ -1811,10 +2044,11 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},
         Init_State_Vector=sm.smoothed0 + ys, SteadyState=ys, loglinear=False,
         State_uncertainty=Vd, Init_State_uncertainty=V0d,
+        FilteredVariablesKStepAhead=kstep, FilteredVariablesKStepAheadVariances=kvar, filter_step_ahead=fsa, Variance=Pall,
         smoothed=sm.smoothed, updated=sm.updated, init_state=sm.smoothed0, shocks=sm.shocks, measurement_errors=eps,
         data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=ob.P, H=ob.Q, obs_index=mf,
         kalman_algo=1, diffuse_periods=0, options=opts,
-        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=np.zeros(n),
+        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step,
         parameter_set=pset, theta=None if theta is None else np.array(theta, float), params=np.asarray(params, float),
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first)
     res.occbin, res.occbin_model = sm, ob
@@ -1850,7 +2084,9 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     Pss = C @ Pr @ C.T + D @ Q @ D.T + CRQD + CRQD.T
     if lag.any():
         Psx[lag] = Tstar[lag] @ Pr @ T.T + Rstar[lag] @ Q @ R.T
-        Pss[lag, :] = Pss[:, lag] = 0.0              # (no covariances for these variables: _apply_redux)
+        nl = ~lag
+        Pss[np.ix_(lag, nl)] = Psx[lag] @ C[nl].T + Rstar[lag] @ Q @ D[nl].T
+        Pss[np.ix_(nl, lag)] = Pss[np.ix_(lag, nl)].T
         Pss[np.ix_(lag, lag)] = Tstar[lag] @ Pr @ Tstar[lag].T + Rstar[lag] @ Q @ Rstar[lag].T
     Pd = Pd.copy()
     Pd[np.ix_(static, iv)], Pd[np.ix_(iv, static)], Pd[np.ix_(static, static)] = Psx, Psx.T, Pss
@@ -1859,7 +2095,7 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     return out
 
 
-def _apply_redux(model, res, sol, mf, opts, out):
+def _apply_redux(model, res, sol, mf, opts, out, het, Yd, di_list):
     """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
     restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
     ("static") variables from it.  The restricted block is the same as in the smoother over all variables (the static variables
@@ -1867,27 +2103,45 @@ def _apply_redux(model, res, sol, mf, opts, out):
     own test checks the equality to 1e-12).  What the reconstruction leaves different, and what this function reproduces:
 
     * the smoothed period-0 state (``Init_State``) is zero for every static variable (only the restricted block is stored);
-    * the variables that depend on the lagged state beyond the restricted one (``ilagged``: ``|C T - Tstar| > 1e-12``) get no
-      rows or columns in the covariances (``Variance``, ``State_uncertainty``, ``Init_State_uncertainty``, the k-step variances).
+    * with ``replicate_dynare_bugs`` the variables that depend on the lagged state beyond the restricted one (``ilagged``:
+      ``|C T - Tstar| > 1e-12``) get no rows or columns in the covariances (``Variance``, ``State_uncertainty``,
+      ``Init_State_uncertainty``, the k-step variances): Dynare bug smoother-redux-zero-variances.
 
-    Other cases (a diffuse phase with static variables, ``filter_decomposition``, ``heteroskedastic_filter``, a measurement-error
-    matrix that is not diagonal) leave other fields to Dynare's reconstruction, which is
-    not reproduced: they raise an error."""
+    After a diffuse phase two more things differ, and are reproduced too:
+
+    * in the diffuse periods the updated shocks are not computed, so the updated static variables are ``C a(t|t)`` alone (zero,
+      in deviations, for the lagged ones, one period longer);
+    * the covariances of the static variables are rebuilt from the restricted block, ``C P C' + D Q D' + ...``, also in the
+      periods where the smoother over all variables holds something else.
+
+    With ``heteroskedastic_filter`` (``het``: the shock covariances and what the filter started from) the results are those of the
+    smoother over all variables; ``replicate_dynare_bugs`` gives Dynare's (:func:`_redux_first_period_shocks`, Dynare bug
+    redux-heteroskedastic).
+
+    ``filter_decomposition`` and a diffuse phase with correlated measurement errors raise an error."""
     ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
     why = None
-    if res.diffuse_periods:
-        why = "a diffuse phase (the reconstruction of the diffuse periods)"
-    elif opts.get("filter_decomposition"):
+    correlated = np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14)
+    replicate = bool(opts.get("replicate_dynare_bugs", False))
+    if opts.get("filter_decomposition"):
         why = "filter_decomposition"
-    elif opts.get("heteroskedastic_filter"):
-        why = "heteroskedastic_filter"
-    elif np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14):
-        why = "correlated measurement errors"
+    elif res.diffuse_periods and correlated:
+        why = "a diffuse phase and correlated measurement errors"
     if why:
         raise SmootherError(f"smoother_redux with {why} and static variables outside the restricted state space is not supported "
                             "(Dynare's reconstruction of that case is not ported)")
+    multivariate = res.kalman_algo in (1, 3)
+    het_bug = het is not None and (
+        multivariate or res.State_uncertainty is not None or res.FilteredVariablesKStepAheadVariances is not None
+        or not np.array_equal(het["Q"][:, :, 0], res.Sigma_e)) and dynare_bug("redux-heteroskedastic", replicate, model)
+    if het_bug and res.diffuse_periods:
+        raise SmootherError("smoother_redux with heteroskedastic_filter, a diffuse phase and replicate_dynare_bugs is not supported "
+                            "(Dynare's results there are not ported); without replicate_dynare_bugs it runs")
+    if het_bug and not multivariate and correlated:
+        raise SmootherError("=: nonconformant arguments: Dynare 7.2 stops with smoother_redux, correlated measurement errors and the "
+                            "univariate smoother (DsgeSmoother.m, reconstruction of the updated variables)")
     Gd, Hd = res.G[np.ix_(ov, ov)], res.H[ov]
     T, Tstar = Gd[np.ix_(iv, iv)], Gd[np.ix_(static, iv)]
     C = Tstar @ _octave_pinv(T)
@@ -1903,7 +2157,9 @@ def _apply_redux(model, res, sol, mf, opts, out):
     res.init_state[gone] = 0.0
     # the variables that depend on the lagged state: no rows or columns in the covariances
     lag = ov[static[ilagged]]
-    if lag.size:
+    stored = any(getattr(res, k) is not None for k in ("Variance", "State_uncertainty", "Init_State_uncertainty",
+                                                       "FilteredVariablesKStepAheadVariances"))
+    if lag.size and stored and dynare_bug("smoother-redux-zero-variances", replicate, model):
         for attr in ("Variance", "State_uncertainty"):
             a = getattr(res, attr)
             if a is not None:
@@ -1921,6 +2177,167 @@ def _apply_redux(model, res, sol, mf, opts, out):
             kv[:, lag, :, :] = 0.0
             kv[:, :, lag, :] = 0.0
             res.FilteredVariablesKStepAheadVariances = kv
+    if het_bug:
+        _redux_first_period_shocks(res, ov[iv], ov[static[~ilagged]], lag, C[~ilagged], Tstar[ilagged], het, mf, multivariate)
+    after = [t for t in range(res.diffuse_periods + 1, len(di_list)) if len(di_list[t]) and not len(di_list[t - 1])]
+    if lag.size and multivariate and after and dynare_bug("redux-updated-after-missing-period", replicate, model):
+        _redux_updated_after_missing(res, after, ov[iv], lag, T, Tstar[ilagged], out, mf, Yd, di_list)
+    if res.diffuse_periods and het is None:
+        _redux_after_diffuse(res, ov[iv], nonlag=ov[static[~ilagged]], lag=lag, C=C[~ilagged], R=Hd[iv], Rstar=Hd[static[~ilagged]])
+
+
+def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
+    """The fields of DsgeSmoother.m's reconstruction that differ from the full smoother's after a diffuse phase (positions in
+    declaration order; ``C``, ``Rstar``: the rows of the static variables that the current states and shocks determine)."""
+    names, d, T = res.endo_names, res.diffuse_periods, res.updated.shape[0]
+    new = res.updated.copy()
+    new[:d, nonlag] = new[:d, rest] @ C.T
+    new[:d + 1, lag] = 0.0
+    for i in np.concatenate([nonlag, lag]):
+        res.UpdatedVariables[names[i]] = res.UpdatedVariables[names[i]] + (new[:, i] - res.updated[:, i])
+    res.updated = new
+    D, Q = Rstar - C @ R, res.Sigma_e
+    CRQD = C @ R @ Q @ D.T
+    DQD, DQR = D @ Q @ D.T + CRQD + CRQD.T, D @ Q @ R.T
+
+    def rebuild(P):                                  # P: (n, n) of one period, restricted block in place
+        Prr = P[np.ix_(rest, rest)]
+        P[np.ix_(nonlag, nonlag)] = C @ Prr @ C.T + DQD
+        P[np.ix_(nonlag, rest)] = C @ Prr + DQR
+        P[np.ix_(rest, nonlag)] = P[np.ix_(nonlag, rest)].T
+
+    if res.Variance is not None:
+        V = res.Variance.copy()
+        for t in range(V.shape[2]):
+            rebuild(V[:, :, t])
+        res.Variance = V
+    if res.FilteredVariablesKStepAheadVariances is not None:
+        kv = res.FilteredVariablesKStepAheadVariances.copy()
+        for j, k in enumerate(res.filter_step_ahead):
+            for t in range(k, T + k):
+                rebuild(kv[j, :, :, t])
+        res.FilteredVariablesKStepAheadVariances = kv
+
+
+def _redux_updated_after_missing(res, periods, rest, lag, T, Tlag, out, mf, Yd, di_list):
+    """missing_DiffuseKalmanSmootherH1_Z.m, ``smoother_redux`` (Dynare bug redux-updated-after-missing-period): in the period ``t`` after
+    one without observations the state of ``t-1`` given the data up to ``t`` is ``a + P L(t)' g`` where it should be ``a + P T' g``
+    (``g = Z' F(t)^-1 v(t)``, ``L = T - T P Z' F^-1 Z``); the updated values of the variables ``Tlag a(t-1) + ...`` take it over."""
+    new = res.updated.copy()
+    mf = np.asarray(mf, int)
+    Z = (mf[:, None] == rest[None, :]).astype(float)
+    for t in periods:
+        di = np.asarray(di_list[t], int)
+        P, P1 = (out["P"][k][np.ix_(rest, rest)] for k in (t, t - 1))
+        v = Yd[di, t] - out["aK"][0, mf[di], t]
+        iF = np.linalg.inv(Z[di] @ P @ Z[di].T + res.me_cov[np.ix_(di, di)])
+        g = Z[di].T @ iF @ v
+        new[t, lag] -= Tlag @ P1 @ Z[di].T @ iF @ Z[di] @ P @ T.T @ g
+    for i in lag:
+        res.UpdatedVariables[res.endo_names[i]] = res.UpdatedVariables[res.endo_names[i]] + (new[:, i] - res.updated[:, i])
+    res.updated = new
+
+
+def _redux_first_period_shocks(res, rest, nonlag, lag, C, Tlag, het, mf, multivariate):
+    """DsgeSmoother.m's reconstruction of the static variables with ``smoother_redux`` and ``heteroskedastic_filter``, for
+    ``replicate_dynare_bugs`` (Dynare bug redux-heteroskedastic).  ``y = C a + D e`` (``nonlag``) or ``Tlag a(-1) + R e`` (``lag``) with
+
+    * the updated shocks from the shock covariance of the first period (missing_DiffuseKalmanSmootherH1_Z.m; not the univariate one);
+    * the joint uncertainty of states and shocks from that covariance in every period, the initial one included;
+    * the covariances several steps ahead left at zero;
+    * smoothed values and one-step covariances from each period's own covariance, period 1 included (the smoother over all variables
+      takes the unconditional covariance there)."""
+    Qv, T, Rall = het["Q"], res.G[np.ix_(rest, rest)], res.H
+    R, D, Rlag, Q1 = Rall[rest], Rall[nonlag] - C @ Rall[rest], Rall[lag], Qv[:, :, 0]
+    names, smpl, m, nx = res.endo_names, res.smoothed.shape[0], len(rest), Rall.shape[1]
+    ktol = float(res.options["kalman_tol"])
+    Z = (np.asarray(mf, int)[:, None] == rest[None, :]).astype(float)
+    P0 = het["P0"][np.ix_(rest, rest)]
+    P = het["P1"][np.ix_(rest, rest)]
+    a = np.zeros(m) if het["a_pred"] is None else np.asarray(het["a_pred"], float)[rest]
+    want_V = res.State_uncertainty is not None
+    gs, Ls, Ps, Zs = [], [], [], []                       # Z'F^-1 v, L, P(t), Z'F^-1 Z
+    ee, aa = np.zeros((smpl, nx)), np.zeros((smpl + 1, m))         # eehat(t), aahat(t - 1): E(a(t-1) | Y(t))
+    a_old = None
+    for t in range(smpl):
+        di = np.asarray(het["di_list"][t], int)
+        ZZ, H = Z[di], res.me_cov[np.ix_(di, di)]
+        P = (P + P.T) / 2
+        g, W, J = np.zeros(m), np.zeros((m, m)), np.eye(m)             # J: P(t|t) = J P(t)
+        if di.size and multivariate:
+            iF = np.linalg.inv(ZZ @ P @ ZZ.T + H)
+            g, W = ZZ.T @ iF @ (het["Y"][di, t] - ZZ @ a), ZZ.T @ iF @ ZZ
+            J = np.eye(m) - P @ W
+        elif di.size:
+            Pi, ai = P, a
+            steps = []
+            for i, z in enumerate(ZZ):
+                F = z @ Pi @ z + H[i, i]
+                if F > ktol:
+                    K = Pi @ z
+                    v = het["Y"][di[i], t] - z @ ai
+                    steps.append((z, F, K, v))
+                    ai, Pi = ai + K * v / F, Pi - np.outer(K, K) / F
+            for z, F, K, v in reversed(steps):
+                Li = np.eye(m) - np.outer(K, z) / F
+                g, W = z / F * v + Li.T @ g, np.outer(z, z) / F + Li.T @ W @ Li
+                J = J @ Li
+        ee[t] = (Q1 if multivariate else Qv[:, :, t]) @ R.T @ g
+        if t:
+            aa[t] = a_old + Ps[-1] @ (gs[-1] + Ls[-1].T @ g)
+        else:
+            aa[0] = P @ (T.T @ g)
+        a_old = a
+        gs.append(g)
+        Ls.append(T @ J)
+        Ps.append(P)
+        Zs.append(W)
+        a = T @ (a + P @ g)
+        P = T @ J @ P @ T.T + R @ Qv[:, :, t + 1] @ R.T
+    old_s, old_u = res.smoothed, res.updated
+    new_s, new_u = old_s.copy(), old_u.copy()
+    start = np.vstack([np.asarray(res.init_state, float)[rest], old_s[:-1][:, rest]])
+    new_s[:, nonlag] = old_s[:, rest] @ C.T + res.shocks @ D.T
+    new_u[:, nonlag] = old_u[:, rest] @ C.T + ee @ D.T
+    new_s[:, lag] = start @ Tlag.T + res.shocks @ Rlag.T
+    new_u[:, lag] = aa[:smpl] @ Tlag.T + ee @ Rlag.T
+    for i in np.concatenate([nonlag, lag]):
+        res.SmoothedVariables[names[i]] = res.SmoothedVariables[names[i]] + (new_s[:, i] - old_s[:, i])
+        res.UpdatedVariables[names[i]] = res.UpdatedVariables[names[i]] + (new_u[:, i] - old_u[:, i])
+    res.smoothed, res.updated = new_s, new_u
+    rr, nr, nn = np.ix_(rest, rest), np.ix_(nonlag, rest), np.ix_(nonlag, nonlag)
+    if res.Variance is not None:
+        V = res.Variance.copy()
+        for t in range(V.shape[2]):
+            Pt, Q = V[:, :, t][rr], Qv[:, :, t]
+            CRQD = C @ R @ Q @ D.T
+            V[:, :, t][nn] = C @ Pt @ C.T + D @ Q @ D.T + CRQD + CRQD.T
+            V[:, :, t][nr] = C @ Pt + D @ Q @ R.T
+            V[:, :, t][np.ix_(rest, nonlag)] = V[:, :, t][nr].T
+        res.Variance = V
+    if want_V:
+        M = np.hstack([C, D])
+        RQ = R @ Q1
+
+        def static(target, Pt, Nt):
+            """``[C D] V [C D]'`` with ``V = p - p*n*p``, ``p = [P R*Q; (R*Q)' Q]``, ``n = [N 0; 0 0]``."""
+            left = np.vstack([Pt, RQ.T])
+            joint = np.block([[Pt, RQ], [RQ.T, Q1]]) - left @ Nt @ left.T
+            target[nn] = M @ joint @ M.T
+            target[nr] = (M @ joint)[:, :m]
+            target[np.ix_(rest, nonlag)] = target[nr].T
+        SU, N = res.State_uncertainty.copy(), np.zeros((m, m))
+        for t in range(smpl - 1, -1, -1):
+            N = Zs[t] + Ls[t].T @ N @ Ls[t]
+            static(SU[:, :, t], Ps[t], N)
+        S0 = res.Init_State_uncertainty.copy()
+        static(S0, P0, T.T @ N @ T)
+        res.State_uncertainty, res.Init_State_uncertainty = SU, S0
+    if res.FilteredVariablesKStepAheadVariances is not None:
+        kv = np.zeros_like(res.FilteredVariablesKStepAheadVariances)
+        ix = np.ix_(range(kv.shape[0]), rest, rest, range(kv.shape[3]))
+        kv[ix] = res.FilteredVariablesKStepAheadVariances[ix]
+        res.FilteredVariablesKStepAheadVariances = kv
 
 
 def _octave_pinv(A):
@@ -2238,8 +2655,10 @@ class RealtimeDecomposition:
                                   first_period=first)
 
 
+@_scoped
 def realtime_shock_decomposition(model, data=None, forecast=None, presample=None, save_realtime=None,
-                                 fast_realtime=None, **options) -> RealtimeDecomposition:
+                                 fast_realtime=None, epilogue=None, forecast_params=None, _qz_unset=None,
+                                 **options) -> RealtimeDecomposition:
     """Dynare's ``realtime_shock_decomposition``: the smoother is re-run on the samples
     ``1..j`` for ``j = presample + 1, ..., nobs`` and each period is decomposed with the data
     available then. ``forecast`` (periods ahead, shocks set to zero), ``presample``,
@@ -2247,6 +2666,10 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     really re-run; other vintages reuse the next such run truncated to ``j`` periods) default to
     the statement in the ``.mod`` file. Other keyword arguments are those of ``smooth``
     (parameter sets included; the parameters are the same for all vintages).
+
+    ``forecast_params`` (Dynare's ``options_.shock_decomp.forecast_params``, a value for every parameter of the model):
+    the decision rules of the forecast periods are those at these parameters.  Dynare 7.2 stops instead
+    (``replicate_dynare_bugs=True`` does too).
 
     Conventions of Dynare 7.2 kept here:
 
@@ -2259,7 +2682,7 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     """
     file_opts, merged = _with_file_options(model, "realtime_shock_decomposition", options)
     _report_unused(model, "realtime_shock_decomposition",
-                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime"},
+                   set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime", "forecast_params"},
                    "realtime_shock_decomposition", file_opts)
     forecast = int(_scalar(file_opts.get("forecast", 0)) if forecast is None else forecast)
     my_presample = file_opts.get("presample") if presample is None else presample
@@ -2269,7 +2692,9 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
     fast = [int(v) for v in np.atleast_1d(file_opts.get("fast_realtime", 0) if fast_realtime is None else fast_realtime)]
     fast = [v for v in fast if v > 0]
 
+    forecast_params = file_opts.get("forecast_params") if forecast_params is None else forecast_params
     full = smooth(model, data, **merged)
+    G_forecast = _forecast_rules(model, forecast, forecast_params, merged, full, _qz_unset)
     nobs, n, nx = full.nobs, full.smoothed.shape[1], full.shocks.shape[1]
     pres = max(1, int(full.options["presample"]) - 1)
     if my_presample is not None:
@@ -2281,9 +2706,19 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         return full if j == nobs else smooth(model, full.raw, _reuse=full, estimation=merged.get("estimation"),
                                              nobs=j, **{**again, "first_obs": full.first_obs})
 
-    zreal = np.zeros((n, nx + 2, nobs + forecast))
-    zcond = np.zeros((n, nx + 2, nobs))
-    zfrcst = np.zeros((n, nx + 2, nobs + 1))
+    # with_epilogue: ``epilogue(z)`` appends the rows of the epilogue variables to a decomposition
+    na = n if epilogue is None else epilogue(np.zeros((n, nx + 2, 1))).shape[0]
+    zreal = np.zeros((na, nx + 2, nobs + forecast))
+    zcond = np.zeros((na, nx + 2, nobs))
+    zfrcst = np.zeros((na, nx + 2, nobs + 1))
+
+    def after(history, block):
+        """The epilogue of a conditional decomposition: it follows the smoothed series ``history`` (in the last two columns),
+        whose lags the definitions use."""
+        h = np.zeros((n, nx + 2, history.shape[1]))
+        h[:, nx, :] = history
+        h[:, nx + 1, :] = history
+        return epilogue(np.concatenate([h, block], axis=2))[:, :, history.shape[1]:]
     rt, cond, fc, rtc, fc_all = {}, {}, {}, {}, {}
     init, gend0, res0 = True, 0, None
     for j in range(pres + 1, nobs + 1):
@@ -2307,15 +2742,20 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         z[:, -1, :gend] = sm
         for i in range(gend + forecast):
             if i > 0:
+                A = G if i < gend else G_forecast
                 if i >= gend:
-                    z[:, -1, i] = G @ z[:, -1, i - 1]
-                z[:, :nx, i] = G @ z[:, :nx, i - 1] + H * eps[:, i][None, :]
+                    z[:, -1, i] = A @ z[:, -1, i - 1]
+                z[:, :nx, i] = A @ z[:, :nx, i - 1] + H * eps[:, i][None, :]
             z[:, nx, i] = z[:, -1, i] - z[:, :nx, i].sum(axis=1)
+        if epilogue is not None:
+            z = epilogue(z)
         # conditional decomposition one step ahead
         z1 = np.zeros((n, nx + 2))
         z1[:, -1] = sm[:, gend - 1]
         z1[:, :nx] = H * eps[:, gend - 1][None, :]
         z1[:, nx] = z1[:, -1] - z1[:, :nx].sum(axis=1)
+        if epilogue is not None:
+            z1 = after(sm[:, :gend - 1], z1[:, :, None])[:, :, -1]
         # conditional decomposition k steps ahead
         if forecast and forecast < j:
             zn = np.zeros((n, nx + 2, forecast + 1))
@@ -2324,6 +2764,8 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
                 if i > 0:
                     zn[:, :nx, i] = G @ zn[:, :nx, i - 1] + H * eps[:, i + gend - forecast - 1][None, :]
                 zn[:, nx, i] = zn[:, -1, i] - zn[:, :nx, i].sum(axis=1)
+            if epilogue is not None:
+                zn = after(sm[:, :gend - forecast - 1], zn)
             if j - forecast in save:
                 cond[f"time_{j - forecast}"] = zn
         if init:
@@ -2359,6 +2801,35 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         realtime_conditional=rtc, steady_state=full.SteadyState.copy(), parameter_set=full.parameter_set)
 
 
+def _forecast_rules(model, forecast, forecast_params, options, full, qz_unset):
+    """The transition matrix of the forecast periods: ``full.G``, or with ``forecast_params`` that of the decision rules at
+    these parameters (realtime_shock_decomposition.m means to do this and stops)."""
+    if not forecast or forecast_params is None:
+        return full.G
+    fp = np.asarray(forecast_params, float).ravel()
+    if not np.any(fp != 0):                                   # any(forecast_params)
+        return full.G
+    rep = options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
+    qz = options.get("qz_criterium")
+    qz_unset = qz is None if qz_unset is None else qz_unset
+    if not model.info["maximum_endo_lead"] and qz_unset:
+        if dynare_bug("realtime-decomp-backward-model", rep, model):
+            raise SmootherError("mx_el_gt: nonconformant arguments (stochastic_solvers.m: options_.qz_criterium is empty)")
+    if dynare_bug("realtime-decomp-forecast-params", rep, model):
+        raise SmootherError("matrix cannot be indexed with .")
+    if fp.size != len(np.ravel(full.params)):
+        raise SmootherError(f"forecast_params: one value for each of the {len(np.ravel(full.params))} parameters is needed, "
+                            f"not {fp.size}")
+    if qz is None:
+        qz = 1 - 1e-6 if int(full.options["lik_init"]) == 1 and not full.options["diffuse_filter"] else 1 + 1e-6
+    from .perturbation import first_order
+    sol = first_order(model, params=fp, loglinear=False, qz_criterium=qz)
+    if not full.options["loglinear"]:
+        return np.array(sol.G, float)
+    from .perturbation import log_mask, loglinearize
+    return loglinearize(np.asarray(sol.ys, float), sol.G, sol.H, log_mask(model))[1]
+
+
 # --------------------------------------------------------------------------------- numbers behind the figures
 @dataclass
 class DecompositionPlotData:
@@ -2386,6 +2857,10 @@ class DecompositionPlotData:
     steadystate: bool = False
     title: str = ""
     parameter_set: str = "calibration"
+    #: what colours belong to (pydyn.palettes): all shocks of the model (all groups of the block, all variables), and the
+    #: one behind a label that is not its own name (init2shocks: "shock + variable")
+    universe: list = field(default_factory=list)
+    entities: dict = field(default_factory=dict)
 
 
 def stack_bars(contributions):
@@ -2430,6 +2905,7 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         raise ValueError("plot_shock_decomposition: wrong type (use '', 'qoq', 'yoy' or 'aoa')")
     type = type or ""
     is_icd = decomp.kind == "initial_conditions"
+    original = list(decomp.columns[:-2]) if decomp.kind != "groups" else []
     title = "Initial condition decomposition" if is_icd else "Historical shock decomposition"
     pairs = None
     if init2shocks:
@@ -2448,12 +2924,15 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         grouped = True
     if is_icd:
         screen_shocks = True                          # forced by Dynare's initial_condition_decomposition
-        labels = list(decomp.columns[:-2]) + ["Shocks"]
+        # the remainder is what the initial values leave (the shocks), and the initial values init2shocks moved into it
+        moved = f" + initial values of {', '.join(endo for endo, _ in pairs)}" if pairs else ""
+        labels = list(decomp.columns[:-2]) + ["All shocks" + moved]
     elif grouped:
         labels = list(decomp.columns[:-1])
     else:
         labels = list(decomp.columns[:-2]) + ["Initial values"]
 
+    universe = list(decomp.columns[:-2]) if grouped and not expand else original
     names = list(decomp.endo_names)
     if var_list is None:
         orig = list(getattr(model, "orig_endo_names", [])) if model is not None else []
@@ -2535,7 +3014,8 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
         title += " SCREEN"
     return DecompositionPlotData(var_list=var_list, z=z, labels=labels, periods=periods, steady_state=ss,
                                  panels=panels, kind=decomp.kind, type=type, steadystate=bool(steadystate),
-                                 title=title, parameter_set=decomp.parameter_set)
+                                 title=title, parameter_set=decomp.parameter_set, universe=universe,
+                                 entities={lab: lab.split(" + ")[0] for lab in labels if lab not in universe})
 
 
 # --------------------------------------------------------------------------------- public: checks

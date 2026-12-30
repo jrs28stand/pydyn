@@ -43,14 +43,14 @@ docstrings for what Dynare 7.2 itself makes reachable.
 Notes on Dynare 7.2 that this module reproduces on purpose (``replicate_dynare_bugs`` of the respective
 functions switches them off where it matters):
 
-* (corrected by default, ``pm3-filtered-variables-step`` and ``pm3-k-step-ahead-variances`` in the README, section "Dynare
-  bugs pydyn corrects"; ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
+* (corrected by default, ``pm3-filtered-variables-step`` and ``pm3-k-step-ahead-variances`` in docs/DYNARE_BUGS.md;
+  ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
   the *first listed* ``filter_step_ahead`` element shifted by one period (it is only the one-step-ahead forecast when that
   element is 1), and ``oo_.FilteredVariablesKStepAheadVariances`` holds the *means* (the code copies ``Mean_filter_step_ahead``).
-* (corrected by default, ``cvd-me-nodecomposition`` in the README) with ``nodecomposition`` and
+* (corrected by default, ``cvd-me-nodecomposition`` in docs/DYNARE_BUGS.md) with ``nodecomposition`` and
   ``conditional_variance_decomposition`` and a measurement error on a listed observed variable, Dynare 7.2 stops with an
   undefined variable (``observable_name_requested_vars``); pydyn computes the result the other branches define.
-* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in the README) the bandwidth of every density is
+* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in docs/DYNARE_BUGS.md) the bandwidth of every density is
   corrected for the repeats of the parameter draws behind the values (:class:`pydyn.posterior.RepeatedDraws`), not for the
   values within ``2*eps`` of one another as ``mh_optimal_bandwidth.m`` counts them.
 """
@@ -809,13 +809,14 @@ def prior_theoretical_moments(est, params=None, size=None, rng=None, **kw) -> Po
     return out
 
 
-def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None, each=None) -> dict:
+def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None, each=None, rules=None) -> dict:
     """The ``prior moments(distribution)`` command (``matlab/cli/prior.m``): first and second order moments of all
     original endogenous variables over prior draws that solve the model. Returns ``FirstOrderMoments`` (n, draws),
     ``SecondOrderMoments`` (n, n, draws), and the prior expectation (``mean over draws``) and variance (``mean of the
     squared deviations``, divisor = number of draws) of both, ``PriorExpectationOfFirstOrderMoments``, etc. Draws for
     which a moment is NaN (unit roots) are removed as Dynare does. ``each(k, sol, cal)`` is called with the solution of every
-    draw that solves (so that a caller wanting more of it does not solve again)."""
+    draw that solves (so that a caller wanting more of it does not solve again).  ``rules(theta)``: a solution the caller already has
+    for a draw, the one :func:`_solve_at` would give, or None."""
     m = est.model
     var_list = list(m.orig_endo_names) if var_list is None else list(var_list)
     if params is None:                     # as prior_sampler.m: every draw is kept, those that do not solve give NaN moments
@@ -829,8 +830,11 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
     F = np.full((n, len(params)), np.nan)
     S = np.full((n, n, len(params)), np.nan)
     for k, th in enumerate(params):
+        if np.isnan(th).any():                             # a draw that prior_sampler.m has marked as not usable
+            continue
         try:
-            sol, cal = _solve_at(est, th)
+            sol = None if rules is None else rules(th)
+            sol, cal = _solve_at(est, th) if sol is None else (sol, est.calibration(th))
         except Exception:                                  # noqa: BLE001 - no steady state, Blanchard-Kahn: NaN, as in Dynare
             continue
         if each is not None:
@@ -838,7 +842,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
         R = _mom._Rules(m, sol.as_dr())
         gamma, stat = _mom._th_autocovariances(R, cal["Sigma_e"], ivar, o, True)
         mean = R.ys[ivar].copy()
-        mean[np.setdiff1d(np.arange(n), stat)] = np.nan
+        if len(stat) < n:                                  # (stat: distinct positions)
+            mean[np.setdiff1d(np.arange(n), stat)] = np.nan
         F[:, k] = mean
         S[:, :, k] = gamma[0]
     keepF = ~np.any(np.isnan(F), axis=0)

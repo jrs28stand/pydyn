@@ -1,9 +1,11 @@
 # This file is part of pydyn.
 #
 # It is a small Python re-implementation of the part of Dynare 7.2's dseries class (matlab/dseries/src/@dseries:
-# dseries, subsref, plus, minus, mtimes, times, mrdivide, rdivide, mpower, power, uminus, horzcat, extract, copy;
+# dseries, subsref, plus, minus, mtimes, times, mrdivide, rdivide, mpower, power, uminus, horzcat, extract, copy, chain,
+# backcast, insert, baxter_king_filter, onesidedhptrend, onesidedhpcycle, tag, merge, the growth rates; and
+# matlab/one_sided_hp_filter.m, dseries/src/utilities/misc/sameperiodpreviousyear.m;
 # Copyright (C) 2011-2025 Dynare Team, https://www.dynare.org, GPL-3.0-or-later) that the backward-model and model-
-# inversion tests use: numeric data, names, a first date; no transformations, no operations history (ops), no tags.
+# inversion tests use: numeric data, names, a first date, the common transformations, tags; no operations history (ops).
 #
 # This program is free software: you can redistribute it and/or modify it under the terms of the
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
@@ -16,8 +18,14 @@ What exists: ``dseries(data, firstdate, names)``; the members ``data``, ``name``
 (``ds{1:2}``); selection of periods (``ds(dates)``; periods outside the sample are an error, as in Dynare);
 ``+ - * / ^ .* ./ .^`` and unary minus between series (aligned on their dates, NaN outside the common sample) and between a
 series and a scalar or a vector; ``[a, b]`` (horizontal concatenation of series with distinct names); ``copy``,
-``isdseries``, ``isempty``, ``size``.  Everything else (transformations such as ``log``/``diff``/``lag``, reading and writing
-files, tags, ``ops``) is refused with a message that says so.
+``isdseries``, ``isempty``, ``size``; the transformations ``lag lead log exp diff cumsum cumprod center abs round detrend
+hptrend hpcycle onesidedhptrend onesidedhpcycle baxter_king_filter`` and the differences and growth rates
+``y/h/q/m(diff|growth)`` and ``dgrowth`` (each also in its ``_`` form, which changes the series), ``chain backcast insert``,
+``mean std nanmean nanstd exist pop remove rename tag``.  Everything else (``ops``, ``flip``, ``projection`` and so on) is
+refused with a message that says so.
+
+Dynare's bugs in ``backcast``, ``[a, b]``, ``merge``, ``insert`` and ``onesidedhptrend`` are corrected, and
+``replicate_dynare_bugs`` gives Dynare's results (``docs/DYNARE_BUGS.md``).
 
 Dates are :class:`pydyn.dates.Date` values; a date given as a string (``'2000Q1'``) is parsed.
 """
@@ -26,8 +34,22 @@ from __future__ import annotations
 import numpy as np
 
 from .dates import Date, DateError
+from .dynare_bugs import dynare_bug
 
 _F = np.float64
+
+def _replicate():
+    return bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))
+
+
+def _take(tags, cols):
+    if any(j >= len(v) for v in tags.values() for j in cols):     # only with the tags of dynare-bug-dseries-horzcat-tags
+        _fail("index out of bound")
+    return {k: [v[j] for j in cols] for k, v in tags.items()}
+
+
+def _same_tags(a, b):
+    return len(a) == len(b) and all(type(x) is type(y) and (x is None or np.array_equal(x, y)) for x, y in zip(a, b))
 
 
 def _fail(msg):
@@ -39,6 +61,11 @@ def _unsupported(what):
     from .matlab import Unsupported
     raise Unsupported(f"dseries: {what} is not supported by pydyn's dseries (only data, names, dates, selection and "
                       "arithmetic are)", "dseries")
+
+
+def name2tex(name):
+    """dseries/utilities/name2tex.m (without its ``info`` form)."""
+    return name.replace("_", "\\_")
 
 
 def as_date(v):
@@ -122,17 +149,20 @@ def _dv(freq, times):
 
 
 class DSeries:
-    """``data`` is ``nobs x vobs`` (float), ``names`` a list of str, ``init`` the first Date."""
-    __slots__ = ("data", "names", "init")
+    """``data`` is ``nobs x vobs`` (float), ``names`` a list of str, ``init`` the first Date, ``tags`` a dict from a tag's
+    name to its values, one per variable (None: not set)."""
+    __slots__ = ("data", "names", "init", "tex", "tags")
     obj_kind = "dseries"
 
-    def __init__(self, data, names, init):
+    def __init__(self, data, names, init, tex=None, tags=None):
         init = as_date(init)
         d = np.asarray(data, float)
         if d.ndim == 1:
             d = d.reshape(-1, 1)
         self.data, self.names, self.init = d, list(names), init
-        if d.shape[1] != len(self.names):
+        self.tex = list(tex) if tex is not None else [name2tex(n) for n in self.names]
+        self.tags = {k: list(v) for k, v in tags.items()} if tags else {}
+        if d.shape[1] != len(self.names) or len(self.tex) != len(self.names):
             _fail("dseries: the number of names does not match the number of columns of the data")
 
     # --- structure
@@ -148,23 +178,58 @@ class DSeries:
         return [self.init + k for k in range(self.nobs)]
 
     def copy(self):
-        return DSeries(self.data.copy(), self.names, self.init)
+        return DSeries(self.data.copy(), self.names, self.init, self.tex, self.tags)
 
-    def _with(self, data):
-        return DSeries(data, self.names if data.shape[1] == len(self.names) else self.names[:1] * data.shape[1], self.init)
+    def _cols(self, data, cols, init):
+        """The variables ``cols`` (with their tex names and tags), with ``data`` from ``init``."""
+        return DSeries(data, [self.names[j] for j in cols], init, [self.tex[j] for j in cols], _take(self.tags, cols))
+
+    def _with(self, data, init=None):
+        return DSeries(data, self.names, self.init if init is None else init, self.tex, self.tags)
+
+    def tex_rename(self, *args, inplace=False):
+        """dseries/tex_rename_.m: ``tex_rename(texname)`` (one variable, or a cell array for all) or
+        ``tex_rename(name, texname)``; ``inplace`` is ``tex_rename_``."""
+        from .matlab import Cell
+        if len(args) not in (1, 2):
+            _fail("dseries::tex_rename: accepts at most three args")
+        new = args[-1]
+        if isinstance(new, Cell):
+            new = list(new.items)
+        many = isinstance(new, (list, tuple))
+        if not (isinstance(new, str) or many and len(new) == self.vobs and all(isinstance(t, str) for t in new)):
+            _fail("dseries::tex_rename: third input argument (newtexname) name must either be a string or a cell array of "
+                  "strings with the same number of entries as varibles in the dseries")
+        if len(args) == 1:
+            if self.vobs != 1 and not (many or self.vobs == len(new)):
+                _fail("dseries::tex_rename: with one argument, the dseries contain only one variable.")
+            j = 0
+        else:
+            if not isinstance(args[0], str):
+                _fail("dseries::tex_rename: second input argument (name) must be a string")
+            if args[0] not in self.names:
+                _fail(f"dseries::tex_rename: Variable {args[0]} is unknown in dseries object!")
+            j = self.names.index(args[0])
+        out = self if inplace else self.copy()
+        if many:
+            out.tex = list(new)
+        else:
+            out.tex = list(out.tex)
+            out.tex[j] = new
+        return out
 
     # --- the interpreter's protocol
     def get_field(self, name):
-        from .matlab import Cell
+        from .matlab import Cell, Struct
         if name == "data":
             return self.data.copy() if self.data.shape != (1, 1) else _F(self.data[0, 0])
         if name == "name":
             return Cell(list(self.names), (len(self.names), 1))
         if name == "dates":
             return _dv(self.init.freq, [self.init.time + k for k in range(self.nobs)])
-        if name == "init":
+        if name in ("init", "firstdate"):
             return _dv(self.init.freq, [self.init.time])
-        if name == "last":
+        if name in ("last", "lastdate"):
             return _dv(self.init.freq, [self.init.time + self.nobs - 1])
         if name == "nobs":
             return _F(self.nobs)
@@ -172,13 +237,23 @@ class DSeries:
             return _F(self.vobs)
         if name == "freq":
             return _F(self.init.freq)
-        if name == "save" or name in _NATIVE:
+        if name == "save" or name in _NATIVE or name in _STATS or name.endswith("_") and name[:-1] in _NATIVE:
             return _Method(self, name)
         if name in self.names:
             j = self.names.index(name)
-            return DSeries(self.data[:, [j]], [name], self.init)
-        if name in ("tex", "ops", "tags"):
+            return self._cols(self.data[:, [j]], [j], self.init)
+        if name == "tex":
+            return Cell(list(self.tex), (len(self.tex), 1))
+        if name in ("tex_rename", "tex_rename_"):
+            return _Method(self, name)
+        if name == "tags":
+            n = len(self.names)
+            return Struct(**{k: Cell(list(np.zeros((0, 0)) if x is None else x for x in v), (n, 1))
+                             for k, v in self.tags.items()})
+        if name == "ops":
             _unsupported(f"the member '{name}'")
+        if name == "tag":
+            return _Method(self, name)
         if name in _METHODS:
             _unsupported(f"the method '{name}'")
         _fail("dseries::subsref: Unknown public method, public member or variable!")
@@ -193,7 +268,7 @@ class DSeries:
                 if np.any(idx != np.floor(idx)) or np.any(idx < 1) or np.any(idx > self.vobs):
                     _fail("dseries::subsref: Indices are out of bounds!")
                 cols = [int(i) - 1 for i in idx]
-                return DSeries(self.data[:, cols], [self.names[j] for j in cols], self.init)
+                return self._cols(self.data[:, cols], cols, self.init)
             _fail("dseries::subsref: Invalid syntax")
         if len(args) != 1:
             _fail("dseries::subsref: Invalid syntax")
@@ -210,18 +285,18 @@ class DSeries:
             if max(ds) > last:
                 _fail(f"dseries::subsref: Indices are out of bounds! Subsample cannot end after {last}.")
             keep = sorted({d - first for d in ds})
-            return DSeries(self.data[keep, :], self.names, first + keep[0]) if keep == list(range(keep[0], keep[-1] + 1)) \
+            return self._with(self.data[keep, :], first + keep[0]) if keep == list(range(keep[0], keep[-1] + 1)) \
                 else _unsupported("a subsample of non-consecutive dates")
         if isinstance(a, (np.bool_, bool)) or (isinstance(a, np.ndarray) and a.dtype == bool):
             m = np.asarray(a, bool).ravel()
             if m.size == self.nobs:
                 rows = np.flatnonzero(m)
                 if rows.size and np.all(np.diff(rows) == 1):
-                    return DSeries(self.data[rows, :], self.names, self.init + int(rows[0]))
+                    return self._with(self.data[rows, :], self.init + int(rows[0]))
                 _unsupported("a logical selection of non-consecutive periods")
             if m.size == self.vobs:
                 cols = np.flatnonzero(m)
-                return DSeries(self.data[:, cols], [self.names[j] for j in cols], self.init)
+                return self._cols(self.data[:, cols], cols, self.init)
             _fail("dseries::subsref: length of the vector of logicals must match the number of variables or periods.")
         if np.ndim(a) <= 2 and np.size(a) == 1 and not isinstance(a, (str, bool, np.bool_)) \
                 and np.asarray(a).dtype.kind in "fiu" and float(np.asarray(a).ravel()[0]) == int(np.asarray(a).ravel()[0]):
@@ -253,12 +328,14 @@ class DSeries:
             if p not in self.names:
                 _fail(f"dseries::extract: Variable {p} is unknown in dseries object!")
             cols.append(self.names.index(p))
-        return DSeries(self.data[:, cols], [self.names[j] for j in cols], self.init)
+        out = self._cols(self.data[:, cols], cols, self.init)
+        out.tags = {}                   # extract.m copies no tags
+        return out
 
     # --- arithmetic
     def ml_unop(self, op):
         if op == "-":
-            return DSeries(-self.data, self.names, self.init)
+            return self._with(-self.data)
         if op in ("+",):
             return self
         _unsupported(f"the operator {op}")
@@ -273,7 +350,10 @@ class DSeries:
             pass
         if isinstance(other, DSeries):
             a, b = (self, other) if left else (other, self)
-            return _combine(a, b, f)
+            out = _combine(a, b, f)
+            # plus.m, mtimes.m and mrdivide.m copy the first series when it has no fewer variables; minus.m builds a new one
+            out.tags = {} if op == "-" or a.vobs < b.vobs else {k: list(v) for k, v in a.tags.items()}
+            return out
         from .matlab import arr, Tainted
         if isinstance(other, Tainted):
             arr(other)
@@ -288,7 +368,7 @@ class DSeries:
         else:
             _fail(f"dseries::{op}: wrong inputs")
         out = f(self.data, v) if left else f(v, self.data)
-        return DSeries(out, self.names, self.init)
+        return self._with(out) if out.shape[1] == self.vobs else DSeries(out, self.names, self.init)
 
     def ml_assign(self, interp, sc, chain, value):
         """The assignments of Dynare's ``dseries/subsasgn.m``: ``ds{'a', 'b'} = series``, ``ds.a = series``,
@@ -322,16 +402,16 @@ class DSeries:
                 _fail("dseries::subsasgn: Can only assign dseries object.")
             if value.vobs != len(names):
                 _fail("dseries::subsasgn: Wrong syntax!")
-            return _merge(self, DSeries(value.data, names, value.init))
+            return _merge(self, DSeries(value.data, names, value.init, value.tex, value.tags))
         if len(steps) == 1 and kind0 == "field":
             nm = steps[0][1]
             if nm == "init" and getattr(value, "obj_kind", None) == "dates" and value.ndat == 1:
-                return DSeries(self.data.copy(), self.names, as_date(value))
+                return self._with(self.data.copy(), as_date(value))
             if nm == "dates" and getattr(value, "obj_kind", None) == "dates":
                 t = value.time
                 if t.size != self.nobs or not np.array_equal(t, t[0] + np.arange(t.size)):
                     _unsupported("ds.dates = a dates object that is not consecutive or does not match the number of periods")
-                return DSeries(self.data.copy(), self.names, Date(value.freq, int(t[0])))
+                return self._with(self.data.copy(), Date(value.freq, int(t[0])))
             if nm in ("data", "name", "tex", "ops"):
                 _fail(f"dseries::subsasgn: You cannot overwrite {nm} member!")
             if nm in ("init", "dates", "last", "nobs", "vobs", "freq", "tags") or nm in _METHODS:
@@ -340,7 +420,7 @@ class DSeries:
                 _fail("dseries::subsasgn: Can only assign dseries object.")
             if value.vobs != 1:
                 _unsupported("ds.name = a series with several variables")
-            return _merge(self, DSeries(value.data, [nm], value.init))
+            return _merge(self, DSeries(value.data, [nm], value.init, value.tex, value.tags))
         # selection of periods
         if len(steps) == 1 and kind0 == "paren":
             names, rows, merge_after = list(self.names), steps[0][1], False
@@ -389,7 +469,9 @@ class DSeries:
                       "dseries::subsasgn: Dimension error! The number of variables on the left and right hand side must match.")
         out.data[np.ix_(r, cols)] = v
         if merge_after:
-            return _merge(self, DSeries(out.data[:, cols], names, out.init))
+            part = out._cols(out.data[:, cols], cols, out.init)
+            part.tags = {}                            # subsasgn.m assigns into an extract of the variables
+            return _merge(self, part)
         return out
 
     # --- misc
@@ -441,8 +523,8 @@ def _combine(a: DSeries, b: DSeries, f):
         first, A, B = a.init, a.data, b.data
     with np.errstate(all="ignore"):
         out = f(A, B)
-    names = a.names if a.vobs >= b.vobs else b.names
-    return DSeries(out, names, first)
+    lead = a if a.vobs >= b.vobs else b
+    return DSeries(out, lead.names, first, lead.tex)
 
 
 def _merge(o: DSeries, p: DSeries):
@@ -453,13 +535,48 @@ def _merge(o: DSeries, p: DSeries):
     if p.vobs == 0 or p.nobs == 0:
         return o.copy()
     first, A, B = _align(o, p)
-    cols = {}
+    tags = _merge_tags(o, p)
+    cols, tex = {}, {}
     for j, nm in enumerate(o.names):
-        cols[nm] = A[:, j]
+        cols[nm], tex[nm] = A[:, j], o.tex[j]
     for j, nm in enumerate(p.names):
-        cols[nm] = B[:, j]
+        cols[nm], tex[nm] = B[:, j], p.tex[j]
     names = sorted(cols)
-    return DSeries(np.column_stack([cols[n] for n in names]), names, first)
+    where = {nm: j for j, nm in enumerate(o.names + p.names)}                 # the last occurrence
+    return DSeries(np.column_stack([cols[n] for n in names]), names, first, [tex[n] for n in names],
+                   _take(tags, [where[n] for n in names]))
+
+
+def _merge_tags(o, p):
+    """merge.m's tags over the variables of ``o`` then ``p``, each tag by its name.  Dynare takes the tag that each side
+    holds at the tag's position in the sorted union of the names instead."""
+    out, wrong, stops = {}, {}, None
+    for i, k in enumerate(sorted(set(o.tags) | set(p.tags))):
+        out[k] = wrong[k] = o.tags.get(k, [None] * o.vobs) + p.tags.get(k, [None] * p.vobs)
+        if k in o.tags and k in p.tags:
+            ko, kp = list(o.tags), list(p.tags)
+            if i < len(ko) and i < len(kp):
+                wrong[k] = o.tags[ko[i]] + p.tags[kp[i]]
+            elif stops is None:
+                stops = f"index ({i + 1}): out of bound (Dynare's merge.m, tags)"
+    if (stops or any(not _same_tags(out[k], wrong[k]) for k in out)) and \
+            dynare_bug("dseries-merge-tags", _replicate()):
+        if stops:
+            _fail(stops)
+        return wrong
+    return out
+
+
+def _hcat_tags(b, c):
+    """horzcat.m's tags.  For a tag that both series have Dynare repeats the values of the first one."""
+    out, wrong = {}, {}
+    for k in sorted(set(b.tags) | set(c.tags)):
+        out[k] = wrong[k] = b.tags.get(k, [None] * b.vobs) + c.tags.get(k, [None] * c.vobs)
+        if k in b.tags and k in c.tags:
+            wrong[k] = b.tags[k] + b.tags[k]
+    if any(not _same_tags(out[k], wrong[k]) for k in out) and dynare_bug("dseries-horzcat-tags", _replicate()):
+        return wrong
+    return out
 
 
 def hcat(items):
@@ -469,14 +586,16 @@ def hcat(items):
     for s in items:
         if not isinstance(s, DSeries):
             _unsupported("concatenation of a series with a value that is not a series")
-        if out is None:
+        if out is not None and (s.nobs == 0 or s.vobs == 0):      # horzcat.m: an empty series adds nothing
+            continue
+        if out is None or out.nobs == 0 or out.vobs == 0:
             out = s
             continue
         common = set(out.names) & set(s.names)
         if common:
             _fail(f"dseries::horzcat: I cannot concatenate dseries objects with common variable names ({', '.join(sorted(common))})!")
         first, A, B = _align(out, s)
-        out = DSeries(np.hstack([A, B]), out.names + s.names, first)
+        out = DSeries(np.hstack([A, B]), out.names + s.names, first, out.tex + s.tex, _hcat_tags(out, s))
     return out
 
 
@@ -499,7 +618,7 @@ def _shift(ds, p, sign):
             out[k:] = ds.data[:n - k]
     elif -k < n:
         out[:n + k] = ds.data[-k:]
-    return DSeries(out, ds.names, ds.init)
+    return ds._with(out)
 
 
 def _lag(ds, p=1.0):
@@ -515,12 +634,12 @@ def _log(ds):
     d = ds.data.copy()
     d[d < 0] = np.nan
     with np.errstate(all="ignore"):
-        return DSeries(np.log(d), ds.names, ds.init)
+        return ds._with(np.log(d))
 
 
 def _exp(ds):
     with np.errstate(all="ignore"):
-        return DSeries(np.exp(ds.data), ds.names, ds.init)
+        return ds._with(np.exp(ds.data))
 
 
 def _diff(ds):
@@ -529,10 +648,408 @@ def _diff(ds):
     if d.shape[0]:
         d[1:] = ds.data[1:] - ds.data[:-1]
         d[0] = np.nan
-    return DSeries(d, ds.names, ds.init)
+    return ds._with(d)
 
 
-_NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff}
+def _first_full_row(d):
+    """cumsum_.m / cumprod_.m: the first period without NaN (1-based, 0: none) and whether nothing is observed before it."""
+    full = np.flatnonzero(~np.isnan(d).any(axis=1))
+    if not full.size:
+        return 0, bool(np.isnan(d).all())
+    i = int(full[0])
+    return i + 1, bool(np.isnan(d[:i]).all())
+
+
+def _cumulate(ds, op, name, args):
+    if args:
+        _unsupported(f"the method '{name}' with arguments")
+    d = ds.data.copy()
+    idx, common = _first_full_row(d)
+    if idx and common or idx == 1:
+        d[idx - 1:] = op.accumulate(d[idx - 1:], axis=0)
+    else:                                                   # cumsumnan.m / cumprodnan.m: from each first observation on
+        for j in range(d.shape[1]):
+            k = np.flatnonzero(~np.isnan(d[:, j]))
+            if k.size:
+                d[k[0]:, j] = op.accumulate(d[k[0]:, j])
+    return ds._with(d)
+
+
+def _number(v, what):
+    v = np.asarray(v, float)
+    if v.size != 1:
+        _fail(f"dseries::{what}: wrong argument")
+    return float(v.reshape(-1)[0])
+
+
+def _center(ds, geometric=False):
+    m = _mean(ds)                              # center_.m: mean(o.data) also for the geometric form
+    return ds._with(ds.data / m if _number(geometric, "center") else ds.data - m)
+
+
+def _mean(ds, geometric=False):
+    d = ds.data
+    if _number(geometric, "mean"):
+        return np.prod(d, axis=0, keepdims=True) ** (1 / ds.nobs)
+    return (np.add.accumulate(d, axis=0)[-1] / ds.nobs).reshape(1, -1)
+
+
+def _std(ds, geometric=False):
+    if _number(geometric, "std"):
+        return np.exp(np.sqrt(np.sum(np.log(ds.data / _mean(ds, True)) ** 2, axis=0, keepdims=True) / ds.nobs))
+    return np.std(ds.data, axis=0, ddof=1 if ds.nobs > 1 else 0).reshape(1, -1)
+
+
+def _skip_nan(f):
+    def g(ds, geometric=False):
+        return np.concatenate([f(ds._cols(ds.data[~np.isnan(ds.data[:, j]), j:j + 1], [j], ds.init), geometric)
+                               for j in range(ds.vobs)], axis=1)
+    return g
+
+
+def _round(ds, n=0.0):
+    k = 10.0 ** (_number(n, "round") if np.size(n) else 0.0)
+    x = ds.data * k
+    return ds._with(np.copysign(np.floor(np.abs(x) + 0.5), x) / k)          # round_.m under Octave: halves away from zero
+
+
+def _detrend(ds, model=0.0):
+    m = _number(model, "detrend")
+    if m != int(m) or m < 0:
+        _fail("dseries::detrend: Second argument must be a positive integer scalar!")
+    d = ds.data
+    if not m:
+        return ds._with(d - _mean(ds))
+    x = np.ones((ds.nobs, int(m) + 1))
+    x[:, 1:] = np.cumprod(np.tile(np.arange(1.0, ds.nobs + 1)[:, None], (1, int(m))), axis=1)
+    return ds._with(d - x @ np.linalg.lstsq(x, d, rcond=None)[0])
+
+
+def _hptrend_data(ds, lam, what):
+    """matlab/dseries/src/utilities/missing/sample_hp_filter/sample_hp_filter.m."""
+    from .moments import hp_filter
+    s = 1600.0 if lam is None else _number(lam, what)
+    if lam is not None and s <= 0:
+        _fail(f"dseries::{what}: Lambda must be a positive integer!")
+    n = ds.nobs
+    if n < 4:
+        _unsupported(f"the method '{what}' with fewer than four periods")
+    return hp_filter(ds.data, s)[0]             # the band solver of Octave's D \ y, bit for bit; no n x n matrix
+
+
+def _hptrend(ds, lam=None):
+    return ds._with(_hptrend_data(ds, lam, "hptrend"))
+
+
+def _hpcycle(ds, lam=None):
+    return ds._with(ds.data - _hptrend_data(ds, lam, "hpcycle"))
+
+
+#: periods back of ydiff/hdiff/qdiff/mdiff (and of the growth rates) by the frequency of the series
+_BACK = {"y": {1: 1, 2: 2, 4: 4, 12: 12}, "h": {2: 1, 4: 2, 12: 6}, "q": {4: 1, 12: 3}, "m": {12: 1}, "d": {365: 1}}
+
+
+def _change(kind, growth):
+    name = kind + ("growth" if growth else "diff")
+
+    def f(ds):
+        k = _BACK[kind].get(int(ds.init.freq))
+        if k is None:
+            _fail(f"dseries::{name}: I cannot compute it from data of this frequency!")
+        out = np.full_like(ds.data, np.nan)
+        with np.errstate(all="ignore"):
+            out[k:] = ds.data[k:] / ds.data[:-k] - 1 if growth else ds.data[k:] - ds.data[:-k]
+        return ds._with(out)
+
+    def g(ds):
+        if kind != "y" or ds.init.freq not in (52, 365):
+            return f(ds)
+        now, before = _previous_year(ds)
+        out = np.full_like(ds.data, np.nan)
+        with np.errstate(all="ignore"):
+            out[now] = ds.data[now] / ds.data[before] - 1 if growth else ds.data[now] - ds.data[before]
+        return ds._with(out)
+    return g
+
+
+def _previous_year(ds):
+    """dseries/utilities/misc/sameperiodpreviousyear.m for weekly and daily series: the rows that have a period one year
+    before them in the sample, and the rows of those periods."""
+    import datetime as dt
+    now, before = [], []
+    for i, d in enumerate(ds.dates_list()):
+        if d.freq == 52:
+            y = d.year - 1
+            p = 52 + (dt.date(y, 12, 28).isocalendar()[1] == 53) if y >= 1 else 52
+            k = i - p if d.subperiod <= p else -1
+        else:
+            day = d.to_datetime()
+            k = -1 if (day.month, day.day) == (2, 29) else i - (day - day.replace(year=day.year - 1)).days
+        if k >= 0:
+            now.append(i)
+            before.append(k)
+    return now, before
+
+
+def _other(ds, p, what):
+    if not isinstance(p, DSeries):
+        _fail(f"dseries::{what}: the argument must be a dseries object")
+    if ds.vobs != p.vobs:
+        _fail(f"dseries::{what}: dseries objects must have the same number of variables!")
+    if ds.init.freq != p.init.freq:
+        _fail(f"dseries::{what}: dseries objects must have common frequencies!")
+    return p
+
+
+def _chain(ds, p):
+    """dseries/chain_.m."""
+    _other(ds, p, "chain")
+    last = ds.init + (ds.nobs - 1)
+    if last < p.init:
+        _fail(f"dseries::chain: The last date in first dseries object ({last}) must not preceed the first date in the second "
+              f"dseries object ({p.init})!")
+    if np.isnan(ds.data).any() or np.isnan(p.data).any():
+        _fail("invalid conversion from NaN to logical")               # all(~p.data) & all(~o.data)
+    zero = np.all(p.data == 0, axis=0) & np.all(ds.data == 0, axis=0)
+    k = last - p.init
+    data = ds.data
+    if k < p.nobs - 1:
+        with np.errstate(all="ignore"):
+            growth = np.cumprod(p.data[k + 1:] / p.data[k:-1], axis=0)
+            data = np.vstack([data, growth * data[-1]])
+    else:
+        data = data.copy()
+    data[:, zero] = 0
+    return ds._with(data)
+
+
+def _backcast(ds, p, diff=False):
+    """dseries/backcast_.m."""
+    _other(ds, p, "backcast")
+    if ds.init > p.init + (p.nobs - 1):
+        _fail(f"The first period ({ds.init}) in the first dseries object cannot be posterior to the last period "
+              f"({p.init + (p.nobs - 1)}) in the second object: the dseries objects have to overlap.")
+    if ds.init <= p.init:
+        _fail(f"The first period ({p.init}) in the second dseries object does not preceed the first period ({ds.init}) in "
+              "the first object: cannot backcast the first dseries object.")
+    k = ds.init - p.init
+    first = ds.data[0]
+    if not np.array_equal(first, np.full(ds.vobs, first[0]), equal_nan=True) and \
+            dynare_bug("dseries-backcast-first-variable", _replicate()):
+        first = first[0]                                          # backcast_.m: o.data(1)
+    a, b = p.data[1:k + 1], p.data[:k]
+    with np.errstate(all="ignore"):
+        if np.all(np.asarray(diff)):
+            back = first - np.cumsum((a - b)[::-1], axis=0)[::-1]
+        else:
+            back = first / np.cumprod((a / b)[::-1], axis=0)[::-1]
+    return ds._with(np.vstack([back, ds.data]), p.init)
+
+
+def _insert(ds, p, position):
+    """dseries/insert.m: variable ``i`` of ``p`` (after sorting the positions) goes before column ``position(i)`` of this
+    series.  Only as many variables of ``p`` are inserted as there are positions."""
+    if not isinstance(p, DSeries):
+        _fail("dseries::insert: the second argument must be a dseries object")
+    common = [n for n in ds.names if n in p.names]
+    if common:
+        _fail(f"dseries::insert: Variable(s) {', '.join(common)} already exist in dseries object!")
+    if ds.init.freq != p.init.freq:
+        _fail("dseries::insert: dseries objects must have common frequencies!")
+    pos = np.asarray(position, float).ravel()
+    if pos.size > p.vobs or np.any(pos != np.floor(pos)) or np.any(pos < 1):
+        _fail("dseries::insert: index out of bound")
+    order = np.argsort(pos, kind="stable")
+    first, A, B = _align(ds, p)
+    names, tex = list(ds.names), list(ds.tex)
+    keys = list(ds.tags) + sorted(set(p.tags) - set(ds.tags))
+    tags = {k: list(ds.tags.get(k, [None] * ds.vobs)) for k in keys}
+    cols = [A[:, j] for j in range(ds.vobs)]
+    for i, j in enumerate(order):
+        at = int(pos[j]) + i - 1
+        if at > len(cols):
+            _fail("dseries::insert: index out of bound")
+        # at == len(cols): Dynare appends by the variable's operation history and tags, and stops without them; pydyn keeps
+        # no history and inserts (docs/DYNARE_BUGS.md, dseries-insert-at-end-stops)
+        cols.insert(at, B[:, i if pos.size == 1 else j])
+        k = i if pos.size == 1 else int(j)
+        names.insert(at, p.names[k])
+        tex.insert(at, p.tex[k])
+        for t in keys:
+            tags[t].insert(at, p.tags.get(t, [None] * p.vobs)[k])
+    return DSeries(np.column_stack(cols), names, first, tex, tags)
+
+
+def _baxter_king(ds, high=None, low=None, k=None):
+    """dseries/baxter_king_filter_.m.  The arguments are checked only where Dynare checks them."""
+    def empty(v):
+        return v is None or (isinstance(v, np.ndarray) and v.size == 0)
+
+    def value(v):
+        return _number(v, "baxter_king_filter")
+    if empty(k):
+        k = 12.0
+        if empty(low):
+            low = 32.0
+            if empty(high):
+                high = 6.0
+            elif value(high) < 2:
+                _fail("dseries::baxter_king_filter: Second argument must be greater than 2!")
+            elif value(high) > value(low):
+                _fail("dseries::baxter_king_filter: Second argument must be smaller than the third argument!")
+    if empty(high) or empty(low):
+        _fail("dseries::baxter_king_filter: the periods are empty")
+    high, low, k = value(high), value(low), value(k)
+    if k != int(k) or k < 1:
+        _fail("dseries::baxter_king_filter: the number of lags must be a positive integer")
+    k = int(k)
+    if ds.nobs < 2 * k + 1:
+        _fail("dseries::baxter_king_filter: the series is too short for this number of lags")
+    hf, lf = 2.0 * np.pi / high, 2.0 * np.pi / low
+    lags = np.arange(1.0, k + 1)
+    w = np.concatenate([[(hf - lf) / np.pi], (np.sin(lags * hf) - np.sin(lags * lf)) / (lags * np.pi)])
+    w = w + ((1.0 if low > 1000 else 0.0) - (w[0] + 2 * np.sum(w[1:]))) / (2 * k + 1)
+    w = np.concatenate([w[:0:-1], w])
+    out = np.vstack([w @ ds.data[t - k:t + k + 1] for t in range(k, ds.nobs - k)])
+    return ds._with(out, ds.init + k)
+
+
+def _one_sided(y, lam, x0=None):
+    """matlab/one_sided_hp_filter.m: the trend."""
+    n = y.shape[0]
+    if n < 2 and x0 is None:
+        _fail("dseries::onesidedhp: the filter needs two periods")
+    F, H = np.array([[2.0, -1.0], [1.0, 0.0]]), np.array([[1.0, 0.0]])
+    Q = np.array([[1.0 / lam, 0.0], [0.0, 0.0]])
+    trend = np.full(y.shape, np.nan)
+    with np.errstate(all="ignore"):
+        for j in range(y.shape[1]):
+            x = np.array([[2 * y[0, j] - y[1, j]], [3 * y[0, j] - 2 * y[1, j]]]) if x0 is None else x0[:, [j]]
+            P = 1e5 * np.eye(2)
+            for t in range(n):
+                S = H @ P @ H.T + 1.0
+                K = F @ P @ H.T / S
+                x = F @ x + K * (y[t, j] - H @ x)
+                T = F - K @ H
+                P = T @ P @ T.T + Q + K @ K.T
+                trend[t, j] = x[1, 0]
+    return trend
+
+
+def _lambda(lam, what):
+    if lam is None or (isinstance(lam, np.ndarray) and lam.size == 0):
+        return None
+    if _number(lam, what) <= 0:
+        _fail(f"dseries::{what}: Lambda must be a positive integer!")
+    return _number(lam, what)
+
+
+def _hp_start(ds, s, what):
+    """The first state of the one-sided filter from the two-sided trend h.  The state is (trend(t|t-1), trend(t-1)), so the
+    start is (h1, 2*h1 - h2); Dynare gives (h1, h2)."""
+    h = _hptrend_data(ds, None if s is None else _F(s), what)[:2]
+    return np.vstack([h[0], 2 * h[0] - h[1]]), h
+
+
+def _onesidedhptrend(ds, lam=None, init=None):
+    s = _lambda(lam, "onesidedhptrend")
+    x0 = None
+    if init is not None:
+        if not (isinstance(init, str) and init == "hpfilter"):
+            _fail("dseries::onesidedhpcycle: Unknown option!")        # onesidedhptrend.m's own message
+        # onesidedhptrend.m passes the option to onesidedhptrend_.m, which does not take it
+        if dynare_bug("dseries-onesided-hp-parameter-stops", _replicate()):
+            _fail("onesidedhptrend_: function called with too many inputs")
+        x0 = _hp_start(ds, s, "onesidedhptrend")[0]
+    return ds._with(_one_sided(ds.data, 1600.0 if s is None else s, x0))
+
+
+def _onesidedhpcycle(ds, lam=None, init=None):
+    s = _lambda(lam, "onesidedhpcycle")
+    x0 = None
+    if init is not None:
+        if not (isinstance(init, str) and init == "hpfilter"):
+            _fail("dseries::onesidedhpcycle: Unknown option!")
+        x0, h = _hp_start(ds, s, "onesidedhpcycle")
+        if not np.array_equal(x0, h) and dynare_bug("dseries-onesided-hp-start", _replicate()):
+            x0 = h
+    return ds._with(ds.data - _one_sided(ds.data, 1600.0 if s is None else s, x0))
+
+
+def _tag(ds, *args):
+    """dseries/tag.m: ``tag(a)`` creates the tag ``a``; ``tag(a, variable, value)`` sets it.  The series itself changes."""
+    if not args or not isinstance(args[0], str):
+        _fail("dseries::tag: the tag name must be a string")
+    a = args[0]
+    if len(args) == 1:
+        if a not in ds.tags:
+            ds.tags[a] = [None] * ds.vobs
+        return ds
+    if len(args) != 3:
+        _fail("'c' undefined" if len(args) == 2 else "Invalid call to tag")
+    if a not in ds.tags:
+        _fail(f"dseries::tag: Tag name {a} is unknown!")
+    if not (isinstance(args[1], str) and args[1] in ds.names):
+        _fail(f"dseries::tag: Variable {args[1]} is unknown!")
+    value = args[2]
+    if isinstance(value, np.ndarray):
+        value = None if value.size == 0 else value.copy()
+    ds.tags[a][ds.names.index(args[1])] = value
+    return ds
+
+
+def _without(ds, names):
+    keep = [j for j, n in enumerate(ds.names) if n not in names]
+    return ds._cols(ds.data[:, keep], keep, ds.init)
+
+
+def _pop(ds, name=None):
+    if name is None:
+        return _without(ds, ds.names[-1:])
+    return _without(ds, [name]) if name in ds.names else ds.copy()
+
+
+def _remove(ds, a):
+    from .matlab import Cell
+    names = [a] if isinstance(a, str) else list(a.items) if isinstance(a, Cell) else None
+    if names is None or not all(isinstance(n, str) for n in names):
+        _fail("Unexpected type.")
+    if any(n not in ds.names for n in names):
+        _unsupported("removing a variable that is not in the dseries")
+    return _without(ds, names)
+
+
+def _rename(ds, *args):
+    from .matlab import Cell
+    out = ds.copy()
+    args = [list(a.items) if isinstance(a, Cell) else a for a in args]
+    if len(args) == 1:
+        new = [args[0]] if isinstance(args[0], str) else args[0]
+        if not (isinstance(new, list) and len(new) == ds.vobs and all(isinstance(t, str) for t in new)):
+            _fail("dseries::rename: Cannot rename variables (wrong input types or wrong dimensions).")
+        out.names = list(new)
+    elif len(args) == 2 and all(isinstance(a, str) for a in args):
+        if args[0] not in ds.names:
+            _fail(f"dseries::rename: Variable {args[0]} is unknown in dseries object!")
+        out.names = [args[1] if n == args[0] else n for n in out.names]
+    else:
+        _unsupported("this form of rename")
+    return out
+
+
+#: methods that give a new series (and, with a trailing underscore, change this one)
+_NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff,
+           "cumsum": lambda ds, *a: _cumulate(ds, np.add, "cumsum", a),
+           "cumprod": lambda ds, *a: _cumulate(ds, np.multiply, "cumprod", a),
+           "center": _center, "abs": lambda ds: ds._with(np.abs(ds.data)), "round": _round, "detrend": _detrend,
+           "hptrend": _hptrend, "hpcycle": _hpcycle, "pop": _pop, "remove": _remove, "rename": _rename,
+           **{k + ("growth" if g else "diff"): _change(k, g) for k in "yhqmd" for g in (False, True) if k != "d" or g},
+           "chain": _chain, "backcast": _backcast, "baxter_king_filter": _baxter_king,
+           "onesidedhptrend": _onesidedhptrend, "onesidedhpcycle": _onesidedhpcycle, "insert": _insert}
+#: methods that give numbers
+_STATS = {"mean": _mean, "std": _std, "nanmean": _skip_nan(_mean), "nanstd": _skip_nan(_std),
+          "exist": lambda ds, n: np.bool_(n in ds.names), "isempty": lambda ds: np.bool_(ds.data.size == 0),
+          "copy": lambda ds: ds.copy()}
 
 
 class _Method:
@@ -540,12 +1057,25 @@ class _Method:
 
     def __init__(self, ds, name):
         self.ds, self.name = ds, name
+        self.ml_autocall = self.ml_property = name != "save"
 
     def ml_index(self, args, brace=False):
-        if self.name in _NATIVE:
+        if self.name == "tag":
+            return _tag(self.ds, *args)
+        if self.name in ("tex_rename", "tex_rename_"):
+            return self.ds.tex_rename(*args, inplace=self.name.endswith("_"))
+        base = self.name[:-1] if self.name.endswith("_") else self.name
+        if base in _NATIVE or self.name in _STATS:
             if brace:
                 _unsupported(f"the method '{self.name}' in this form")
-            return _NATIVE[self.name](self.ds, *args)
+            if self.name in _STATS:
+                return _STATS[self.name](self.ds, *args)
+            out = _NATIVE[base](self.ds, *args)
+            if base == self.name:
+                return out
+            self.ds.data, self.ds.names, self.ds.tex, self.ds.init = out.data, out.names, out.tex, out.init
+            self.ds.tags = out.tags
+            return self.ds
         if brace or HOST is None:
             _unsupported(f"the method '{self.name}' in this form")
         return HOST.dseries_method(self.ds, self.name, args)
@@ -606,4 +1136,10 @@ def make(args):
         names = [f"Variable_{i + 1}" for i in range(data.shape[1])]
     if len(names) != data.shape[1]:
         _fail("dseries: the number of names does not match the number of columns of the data")
-    return DSeries(data, names, init)
+    tex = None
+    if len(args) > 3 and not (isinstance(args[3], np.ndarray) and args[3].size == 0):
+        t = args[3]
+        tex = [str(x) for x in t.items] if isinstance(t, Cell) else [t] if isinstance(t, str) else None
+        if tex is None or len(tex) != data.shape[1]:
+            _fail("dseries: The number of declared tex names does not match the number of variables!")
+    return DSeries(data, names, init, tex)

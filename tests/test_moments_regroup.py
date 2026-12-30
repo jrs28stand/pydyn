@@ -1,5 +1,6 @@
 """Theoretical moments in another order of the same sums (default mode) against PYDYN_REGROUP=0."""
 import importlib
+import itertools
 
 import numpy as np
 import pytest
@@ -72,6 +73,10 @@ def test_pruned_order3(monkeypatch, nx, nu):
     ghx[:nx] *= 0.9 / np.abs(np.linalg.eigvals(ghx[:nx])).max()
     dr = dict(ghxx=s(nx * nx, .05), ghuu=s(nu * nu, .05), ghxu=s(nx * nu, .05), ghs2=s(1, .01), ghxxx=s(nx ** 3, .01),
               ghxxu=s(nx * nx * nu, .01), ghxuu=s(nx * nu * nu, .01), ghuuu=s(nu ** 3, .01), ghxss=s(nx, .01), ghuss=s(nu, .01))
+    for k, shape in (("ghxx", (nx, nx)), ("ghuu", (nu, nu)), ("ghxxx", (nx,) * 3), ("ghuuu", (nu,) * 3)):      # second derivatives commute
+        t = dr[k].reshape((n,) + shape)
+        axes = list(itertools.permutations(range(1, len(shape) + 1)))
+        dr[k] = (sum(t.transpose((0,) + a) for a in axes) / len(axes)).reshape(n, -1)
 
     class R:
         pass

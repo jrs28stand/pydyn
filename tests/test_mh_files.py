@@ -164,7 +164,7 @@ def _mean_of_kept_draws(folder):
 
 def test_posterior_mean_is_the_mean_of_the_kept_draws_and_dynares_bug_is_reproduced(run_default, run_bugs):
     """The last file of each chain holds a single draw: Dynare's ``sum(x2)'`` of a 1 x n matrix is the sum over the parameters,
-    added to every element of ``oo_.posterior.metropolis.mean`` (README, "Dynare bugs pydyn corrects")."""
+    added to every element of ``oo_.posterior.metropolis.mean`` (docs/DYNARE_BUGS.md)."""
     ref = _mat(REF / "chk.mat")["mean_check"].ravel()
     fixed = _mat(run_default / "chk.mat")["mean_check"].ravel()
     bug = _mat(run_bugs / "chk.mat")["mean_check"].ravel()

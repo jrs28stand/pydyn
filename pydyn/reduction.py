@@ -43,6 +43,7 @@ from scipy.linalg import lapack
 
 from . import _ckernel
 from .dynare_bugs import dynare_bug
+from . import reflapack as _rl
 from .reflapack import regroup
 
 __all__ = ["cycle_reduction", "logarithmic_reduction", "REDUCTION_MESSAGES"]
@@ -77,8 +78,24 @@ def residual_ratio(A0, A1, A2, X):
 
 def _left_divide(a, b):
     """``a\\b`` as LAPACK's dgesv: returns (solution, info); if ``a`` is exactly singular (info > 0) ``b`` comes back unchanged."""
+    if _rl.exact():                                  # the reference LAPACK's dgesv (dgetrf, dgetrs), as the mex files call it
+        lu, piv, info = _rl._getrf(a)
+        return (_rl.getrs(lu, piv, b) if info == 0 else np.array(b, float, order="F")), int(info)
     _, _, x, info = lapack.dgesv(np.asfortranarray(a), np.asfortranarray(b))
     return (x if info == 0 else np.array(b, float, order="F")), int(info)
+
+
+def _mm(a, b, add=None, sign=1.0):
+    """``add + sign*a*b`` (Dynare's ``matmul_add``: in Octave mode one call of the reference ``dgemm``)."""
+    if not _rl.exact():
+        return sign * (a @ b) if add is None else add + sign * (a @ b)
+    if add is None:
+        return _rl._dgemm("N", "N", a, sign * b)
+    return _rl.dgemm_acc("N", "N", a, sign * b, add)
+
+
+def _residual(A0, A1, A2, X):
+    return _norm1(_mm(_mm(A2, X, A1), X, A0))
 
 
 def _log(x):
@@ -205,8 +222,8 @@ def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None, dynare_cal
         while True:
             # [A0 A2] A1^-1 [A0 A2] blocks, by left division as the Fortran does
             inv_A02, info_inv = _left_divide(A1i, A02)
-            Q0 = A02[:, :n] @ inv_A02
-            Q2 = A02[:, n:] @ inv_A02
+            Q0 = _mm(A02[:, :n], inv_A02)
+            Q2 = _mm(A02[:, n:], inv_A02)
             A1i = A1i - Q0[:, n:] - Q2[:, :n]
             A02 = np.concatenate([-Q0[:, :n], -Q2[:, n:]], axis=1)
             Ahat = Ahat - Q2[:, :n]
@@ -226,12 +243,12 @@ def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None, dynare_cal
         if info and not check:
             if dynare_call:                  # would the mex (which goes on and checks the residual) have reported 403?
                 Xd, _ = _left_divide(Ahat, -A0)
-                if _norm1(A0 + (A1 + A2 @ Xd) @ Xd) > tol:
+                if _residual(A0, A1, A2, Xd) > tol:
                     dynare_bug("cycle-reduction-check", False)
             return np.zeros((n, n)), info
         X, _ = _left_divide(Ahat, -A0)
         if check or dynare_call:
-            res = _norm1(A0 + (A1 + A2 @ X) @ X)
+            res = _residual(A0, A1, A2, X)
             if res > tol and dynare_bug("cycle-reduction-check", check):
                 info = (403, _log(res))
     return X, info
@@ -260,11 +277,11 @@ def logarithmic_reduction(A, B, C, tol, max_it, check=False, stats=None):
         it = 0
         while True:
             D0, D2 = D02[:, :n], D02[:, n:]
-            tmp_inv = Id - D0 @ D2 - D2 @ D0
-            tmp = np.concatenate([D0 @ D0, D2 @ D2], axis=1)
+            tmp_inv = _mm(D2, D0, _mm(D0, D2, Id, -1.0), -1.0)
+            tmp = np.concatenate([_mm(D0, D0), _mm(D2, D2)], axis=1)
             tmp, info_inv = _left_divide(tmp_inv, tmp)
-            G_new = G + P @ tmp[:, :n]
-            P_new = P @ tmp[:, n:]
+            G_new = _mm(P, tmp[:, :n], G)
+            P_new = _mm(P, tmp[:, n:])
             crit = _norm1(G_new - G)
             if crit < tol:
                 break
@@ -279,7 +296,7 @@ def logarithmic_reduction(A, B, C, tol, max_it, check=False, stats=None):
         if stats is not None:
             stats["iterations"] = it + 1
         if check:
-            res = _norm1(A0 + (A1 + A2 @ G) @ G)
+            res = _residual(A0, A1, A2, G)
             if res > tol:
                 info = (413, _log(res))
     return G, info

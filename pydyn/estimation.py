@@ -70,8 +70,7 @@ corresponding function does, with the settings of the ``.mod`` file as defaults.
 Every other option of the ``estimation`` command is listed in ``unsupported_options`` and reported
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
-Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 11-13 and 102, the samplers ``dime_mcmc``
-and ``online``, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
+Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 11-13 and 102, the ``online`` sampler, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
 models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
@@ -81,6 +80,7 @@ from __future__ import annotations
 
 import csv
 import functools
+import inspect
 import math
 import os
 import re
@@ -98,11 +98,15 @@ from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
+from . import options as _opt
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
-from .model import ModelError
+from .declared import is_skew
+from .model import ModelError, with_skewness
+from .perturbation import _solution as _pt_solution
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
+from .skew_normal import BOUND as SKEW_BOUND
 from ._quick_solution import _STEADY_STATE, quick as _quick
 from .steady import SteadyStateError, steady_state
 
@@ -532,7 +536,7 @@ def _self_contained_names(text):
         if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
             return None
         lines.append(ln[:k])
-    code = "\n".join(lines)
+    code = re.sub(r"(?m)^([ \t]*)clear((?:[ \t]+[A-Za-z_]\w*)+[ \t]*;?[ \t]*)$", r"\1\2", "\n".join(lines))      # clear <own variables>;
     names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
     own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
     return names if names <= (own | _PURE_FUNCS) else None
@@ -1060,8 +1064,39 @@ class MCMCResult:
         cols = np.arange(d.shape[1])
         return np.column_stack([d[j, cols], d[j + m, cols]])
 
+    def _table(self, drop):
+        """(column names, chain and draw numbers from 1, values) with one row per draw, chain after chain."""
+        chains, T, n = self.draws.shape
+        first = int(np.floor(drop * T))
+        ids = [(j + 1, t + 1) for j in range(chains) for t in range(first, T)]
+        values = np.column_stack([self.log_posterior[:, first:].reshape(-1), self.draws[:, first:, :].reshape(-1, n)])
+        return ["chain", "draw", "log_posterior", *self.names], ids, values
 
-def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations, uniforms, uniform_stream=False):
+    def to_csv(self, path, drop=0.0) -> None:
+        """Write the draws to ``path``: one row per draw with the chain and draw numbers (from 1), the log posterior and
+        the parameters under their names. ``drop``: share of every chain left out at the start (default: none)."""
+        names, ids, values = self._table(drop)
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(names)
+            for (j, t), row in zip(ids, values):
+                w.writerow([j, t, *(format(v, ".17g") for v in row)])
+
+    def to_dataframe(self, drop=0.0):
+        """The table of :meth:`to_csv` as a pandas ``DataFrame`` (needs pandas)."""
+        try:
+            import pandas
+        except ImportError:
+            raise ImportError("to_dataframe needs pandas (pip install pandas); to_csv does not") from None
+        names, ids, values = self._table(drop)
+        out = pandas.DataFrame(values, columns=names[2:])
+        out.insert(0, "draw", [t for _, t in ids])
+        out.insert(0, "chain", [j for j, _ in ids])
+        return out
+
+
+def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations, uniforms, uniform_stream=False,
+                        progress=None):
     """One random-walk Metropolis-Hastings chain driven by given random numbers.
 
     ``chol_upper`` is the upper Cholesky factor of the proposal covariance (already scaled);
@@ -1098,6 +1133,8 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
                 acc[i] = True
         draws[i] = last
         logpo[i] = last_lp
+        if progress is not None and ((i + 1) % progress[0] == 0 or i + 1 == n_draws):
+            progress_line(progress[1], i + 1, n_draws, acc[:i + 1], last_lp)
     return draws, logpo, acc
 
 
@@ -1165,8 +1202,32 @@ def _steady_state_reuse_plan(model):
 
 
 def _mh_chain(job):
-    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream = job
-    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
+    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream, progress = job
+    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream,
+                               progress=progress)
+
+
+def _sample_extras(sample):
+    """``parallel_workers`` and ``progress`` of :meth:`Estimation.sample`, set for the one call."""
+    @functools.wraps(sample)
+    def wrapper(self, *args, parallel_workers=None, progress=False, **kw):
+        workers, before = self.parallel_workers, getattr(self, "_progress", None)
+        if parallel_workers is not None:
+            self.parallel_workers = parallel_workers
+        self._progress = (1000 if progress is True else int(progress)) if progress else None
+        try:
+            return sample(self, *args, **kw)
+        finally:
+            self.parallel_workers, self._progress = workers, before
+    sig = inspect.signature(sample)
+    old = list(sig.parameters.values())
+    new = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=d) for n, d in (("parallel_workers", None), ("progress", False))]
+    wrapper.__signature__ = sig.replace(parameters=old[:-1] + new + old[-1:])
+    return wrapper
+
+
+def progress_line(chain: int, done: int, total: int, accepted, log_post) -> None:
+    print(f"chain {chain + 1}: {done}/{total} draws, acceptance {np.mean(accepted):.3f}, log posterior {log_post:.4f}", flush=True)
 
 
 class _persistent_state_kept:
@@ -1294,7 +1355,7 @@ _DEFAULTS = dict(
     riccati_tol=1e-6, qz_criterium=None, qz_zero_threshold=None, prior_trunc=0.0, Harvey_scale_factor=10.0,
     lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False, lyapunov_fp=False,
     lyapunov_fixed_point_tol=1e-10, lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
-    gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
+    skewed_kalman=None, gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
     # posterior mode (Estimation.mode); mode_compute=None means "not given in the .mod file"
     mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=(), cova_compute=True,
     use_penalized_objective_for_hessian=False, gradient_method=2, gradient_epsilon=1e-6,
@@ -1315,12 +1376,31 @@ _DEFAULTS = dict(
     smoother=False, filtered_vars=False, filter_step_ahead=(),
     # time-varying shock variances (pydyn.heteroskedastic); endogenous prior (pydyn.endogenous_prior)
     heteroskedastic_filter=False, endogenous_prior=False,
+    # ... its settings, pydyn's own (None: the default)
+    endogenous_prior_observations=None, endogenous_prior_finite_sample=None, endogenous_prior_lags=None,
     # estimated initial states (dynare_estimation_init.m lines 95-120): the initial states are parameters 'init <name>'
     estimate_initial_states_endogenous_prior=False,
     # DSGE-VAR (pydyn.dsge_var): dsge_var is the calibrated weight, "NaN"/True when it is estimated
     dsge_var=None, dsge_varlag=4,
 )
 #: names used in the preprocessor's JSON (or old names) -> option names of the manual used here
+def _check_keywords(est, model, options) -> None:
+    """A keyword of an estimation class that is no option at all is an error (the options of the .mod file were checked by
+    the preprocessor; an option of Dynare that pydyn does not act on is reported further down)."""
+    from .options import check_names, COSMETIC
+    from .option_policy import SPECS
+    spec = SPECS["estimation"]
+    known = set(_DEFAULTS) | set(_ALIASES) | set(_ALIASES.values()) | set(spec["honoured"]) | set(spec["harmless"]) \
+        | set(spec["refused"]) | COSMETIC | {"analytic_derivation", "mh_tune_jscale.status", "steady_state_reuse",
+                                             "heteroskedastic_steady_state_gain", "parallel_workers", "order"}
+    own = {n for c in type(est).__mro__ if "__init__" in vars(c) for n, p in inspect.signature(c.__init__).parameters.items()
+           if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL) and n not in ("self", "model", "data", "method", "mom")}
+    given = [k for k in options if k not in known and k not in model.options.get("estimation", {})
+             and k not in getattr(est, "_mod_option_names", ())
+             and not k.startswith(("posterior_sampler_options.", "skewed_kalman.", "particle.", "irf_opt."))]
+    check_names(given, sorted(known | own), type(est).__name__)
+
+
 _ALIASES = {"conditional_likelihood.status": "conditional_likelihood", "mh_nblocks": "mh_nblck", "harvey_scale_factor": "Harvey_scale_factor",
             "MCMC_jumping_covariance": "mcmc_jumping_covariance", "optim_opt": "optim",
             "hessian.use_penalized_objective": "use_penalized_objective_for_hessian",
@@ -1398,6 +1478,42 @@ def refuse_use_parallel(opt, command, error=None):
                     "it to false")
 
 
+#: options_.<structure> of the optimisers and the ``optim`` names of their fields (dynare_minimize_objective.m)
+_OPTIMIZER_STRUCTS = {
+    2: ("saopt", {k: k for k in ("neps", "rt", "MaxIter", "TolFun", "verbosity", "initial_temperature", "ns", "nt", "step_length_c",
+                                 "initial_step_length")}),
+    4: ("csminwel", {"tolerance.f": "TolFun", "maxiter": "MaxIter", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    5: ("newrat", {"tolerance.f": "TolFun", "tolerance.gstep": "TolGstep", "tolerance.gstep_rel": "TolGstepRel", "hess": "Hessian",
+                   "maxiter": "MaxIter", "robust": "robust", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    6: ("gmhmaxlik", {"iterations": "NumberOfMh", "number": "ncov-mh", "nscale": "nscale-mh", "nclimb": "nclimb-mh",
+                      "target": "AcceptanceRateTarget"}),
+    8: ("simplex", {"tolerance.f": "TolFun", "tolerance.x": "TolX", "maxiter": "MaxIter", "maxfcall": "MaxFunEvals",
+                    "maxfcallfactor": "MaxFunEvalFactor", "delta_factor": "InitialSimplexSize", "verbosity": "verbosity"}),
+    9: ("cmaes", {"TolFun": "TolFun", "TolX": "TolX", "MaxIter": "MaxIter", "MaxFunEvals": "MaxFunEvals"}),
+    10: ("simpsa", {"TOLFUN": "TolFun", "TOLX": "TolX", "TEMP_END": "EndTemperature", "MAX_ITER_TOTAL": "MaxIter",
+                    "MAX_FUN_EVALS": "MaxFunEvals",
+                    **{k: "@" + k for k in ("COOL_RATE", "INITIAL_ACCEPTANCE_RATIO", "MIN_COOLING_FACTOR", "MAX_ITER_TEMP",
+                                            "MAX_ITER_TEMP_FIRST", "MAX_ITER_TEMP_LAST", "MAX_TIME")}}),
+    101: ("solveopt", {k: k for k in ("TolX", "TolFun", "MaxIter", "verbosity", "TolXConstraint", "SpaceDilation", "LBGradientStep")}),
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _struct_defaults(name):
+    """``((field, default), ...)`` of ``options_.<name>`` (default_option_values.m); nested fields with a dot."""
+    from .results import default_options
+    out = []
+
+    def walk(o, prefix):
+        for k, v in o.items():
+            if hasattr(v, "items"):
+                walk(v, prefix + k + ".")
+            else:
+                out.append((prefix + k, v))
+    walk(default_options()[name], "")
+    return tuple(out)
+
+
 def _parse_optim(spec) -> dict:
     """The ``optim`` option: Dynare's ``('NAME', VALUE, ...)`` string from the JSON, a dict, or a
     sequence of names and values."""
@@ -1418,8 +1534,10 @@ def _parse_optim(spec) -> dict:
             quoted = val.strip()[:1] in ("'", '"')
             v = val.strip().strip("'\"")
             try:
+                if not quoted:                      # 1D-6: MATLAB's other exponent letter
+                    v = re.sub(r"(?<=[\d.])[dD](?=[+-]?\d)", "e", v)
                 val = float(v)
-                val = int(val) if val == int(val) and "." not in v and "e" not in v.lower() else val
+                val = int(val) if np.isfinite(val) and val == int(val) and "." not in v and "e" not in v.lower() else val
             except ValueError:
                 val = v
             if quoted and name.lower() == "useparallel":
@@ -1568,9 +1686,8 @@ def nanmean0(a):
     not numpy's pairwise blocks), divided by their count."""
     a = np.asarray(a, float)
     ok = ~np.isnan(a)
-    acc = np.zeros(a.shape[1:])
-    for i in range(a.shape[0]):
-        acc = acc + np.where(ok[i], a[i], 0.0)
+    # (cumsum adds one row after the other; + 0.0: the running sum starts at 0, so that it is never -0)
+    acc = np.cumsum(np.where(ok, a, 0.0), axis=0)[-1] + 0.0 if a.shape[0] else np.zeros(a.shape[1:])
     cnt = ok.sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
@@ -1641,10 +1758,14 @@ class Estimation:
     ``handles_occbin = True``.
     """
 
+    #: dynare_estimation_init.m's checks of skewed shocks against kalman_algo (method_of_moments does not make them)
+    checks_skewness = True
+
     def __init__(self, model, data=None, **options):
         from . import options as _opt
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
+        _check_keywords(self, model, options)
         self.model = model
         #: options_.aim_solver: the first-order solutions come from AIM (stochastic_solvers.m tries it first)
         self._aim = aim_solver_set(model)
@@ -1665,6 +1786,15 @@ class Estimation:
         opts = dict(_DEFAULTS)
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
+        # MATLAB lines that were said to be honoured when the file was loaded, because other functions read them
+        if raw.get("qz_criterium") is None:
+            v = _opt.matlab_option(model, "qz_criterium")
+            if v is not None and np.size(v):
+                raw["qz_criterium"] = float(np.ravel(v)[0])
+        if (_opt.matlab_option(model, "solve_algo") is not None and model.steady_state_model is None and model.steady_state_fn is None
+                and not (model.steady_state_file and Path(model.steady_state_file).exists())):
+            _opt.warn_once(model, "options_.solve_algo is set by a MATLAB line of the .mod file: the estimation classes do not act on it when they "
+                           "solve for the steady state (pydyn.dynare() does)", stacklevel=3)
         self.ignored_options = []
         #: the ``analytic_derivation`` option (pydyn.analytic_derivation: the analytic score of the likelihood, used by
         #: ``mode_compute`` 1, 3, 4, 5 and 101 as Dynare does)
@@ -1685,7 +1815,9 @@ class Estimation:
                 v = v[0]
             if k in ("nobs", "first_obs") and isinstance(v, (list, tuple)):
                 raise NotImplementedError(f"recursive estimation ({k} given as a vector) is not supported")
-            if k in opts:
+            if k.startswith("skewed_kalman."):
+                opts["skewed_kalman"] = {**(opts["skewed_kalman"] or {}), k[len("skewed_kalman."):]: v}
+            elif k in opts:
                 opts[k] = v
             elif k != "analytic_derivation":                  # honoured through self.analytic_derivation
                 self.ignored_options.append(k)
@@ -1701,6 +1833,11 @@ class Estimation:
         opts["lyapunov_srs"] = _as_flag(opts["lyapunov_srs"])
         opts["lyapunov_doubling_tol"] = float(opts["lyapunov_doubling_tol"])
         self.options = opts
+        from .endogenous_prior import EndogenousPriorNote, read_settings
+        from .dynare_bugs import warn_outer as _note
+        opts["endogenous_prior"] = _as_flag(opts["endogenous_prior"])
+        opts.update(read_settings(opts, model, set(options) - getattr(self, "_mod_option_names", set()), opts["endogenous_prior"], bool(getattr(model, "_replicate_dynare_bugs", False)),
+                                  lambda text: _note(text, EndogenousPriorNote, stacklevel=4)))
         #: variables listed after the estimation command (used for posterior IRFs)
         self.var_list = next((list(st.get("symbol_list", [])) for st in model.statements
                               if st.get("statementName") == "estimation"), [])
@@ -1742,6 +1879,12 @@ class Estimation:
                            + ("; " + "; ".join(notes) if notes else "") + ")")
         if int(opts["order"]) != 1:
             raise NotImplementedError("estimation is implemented for order=1 only")
+        order_cl = _opt.matlab_option(model, "conditional_likelihood.order", default=1)
+        if opts["conditional_likelihood"] and float(np.asarray(order_cl).ravel()[0]) != 1:
+            # dynare_estimation_1.m takes dsge_conditional_likelihood_1 for order 1 only; any other value gives dsge_likelihood
+            warnings.warn("options_.conditional_likelihood.order is not 1: as Dynare 7.2, the estimation uses the ordinary "
+                          "(unconditional) likelihood", _opt.UnsupportedOptionWarning, stacklevel=2)
+            opts["conditional_likelihood"] = False
         opts["estimate_initial_states_endogenous_prior"] = _as_flag(opts["estimate_initial_states_endogenous_prior"])
         if opts["estimate_initial_states_endogenous_prior"]:
             # dynare_estimation_init.m lines 95-107
@@ -1765,6 +1908,11 @@ class Estimation:
             # initial states
             if opts["endogenous_prior"]:
                 raise EstimationError("Endogenous prior not supported with non-stationary models")
+            if opts["conditional_likelihood"]:
+                from .dynare_bugs import warn_outer as warn_initial       # pydyn.dynare() builds this object with warnings off
+                warn_initial("estimate_initial_states_endogenous_prior: the estimated initial states do not enter this likelihood "
+                           "(conditional_likelihood), and they keep their flat prior; Dynare 7.2 does the same without saying so, and "
+                           "no chain can be run", UserWarning)
             # dsge_likelihood.m (line 845) passes the heteroskedastic Qvec (n_exo x n_exo x nobs+1) to init_state_endogenous_prior.m, whose
             # lyapunov_solver stops on R*Q*R'
             if opts["heteroskedastic_filter"]:
@@ -1772,8 +1920,24 @@ class Estimation:
                                       "receives the 3-D Qvec of the heteroskedastic_filter)")
         if opts["fast_kalman_filter"] and opts["kalman_algo"] not in (0, 1, 3):
             raise EstimationError("estimation option conflict: fast_kalman_filter is only available with kalman_algo = 0, 1 or 3")
-        if opts["kalman_algo"] not in (0, 1, 2, 3, 4):
+        if opts["kalman_algo"] not in (0, 1, 2, 3, 4, 5):
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
+        if type(self).checks_skewness:                    # dynare_estimation_init.m
+            from .skewed_kalman import check_options, filter_options, SkewedFilterError
+            try:
+                if opts["kalman_algo"] == 5:
+                    filter_options(opts["skewed_kalman"])
+                check_options(lambda k, d=None: opts.get(k, raw.get(k, d)), len(getattr(model, "Skew_e", ())) > 0,
+                              any(is_skew(e) for e in model.estimated_entries()))
+            except SkewedFilterError as exc:
+                raise EstimationError(str(exc)) from None
+        if opts["kalman_algo"] == 5:
+            opts["use_univariate_filters_if_singularity_is_detected"] = False
+            if self.analytic_derivation:
+                raise EstimationError("analytic derivation is incompatible with pruned skewed Kalman filter")
+            if opts["lik_init"] == 3:
+                raise EstimationError("The model requires Diffuse filter, but you specified a different Kalman filter. You must set "
+                                      "options_.kalman_algo to 0 (default), 3 or 4")
         if opts["kalman_algo"] in (1, 2) and opts["lik_init"] == 3:
             raise EstimationError("the diffuse filter needs kalman_algo 0, 3 or 4")
         if opts["lik_init"] not in (1, 2, 3, 4, 5):
@@ -1795,8 +1959,10 @@ class Estimation:
         self._setup_state_space()
         self._setup_trends()
         self._setup_data(data)
+        self._setup_restrictions()
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
+        self._warn_ignored_skewness()
         if self.analytic_derivation:
             from . import analytic_derivation as _ad
             if type(self).__name__ != "Estimation" and not isinstance(self, _ad.SUPPORTED_CLASSES):
@@ -1811,6 +1977,51 @@ class Estimation:
             if not centred:
                 raise EstimationError('the option "prefilter" is inconsistent with the non-zero mean '
                                       "measurement equations in the model")
+
+    #: the likelihood of a subclass that takes no account of the skewness of the shocks (Dynare says nothing)
+    ignores_skewness = None
+
+    def _warn_ignored_skewness(self):
+        from .skewed_kalman import warn_ignored
+        o = self.options
+        what = self.ignores_skewness
+        if what is None and type(self).checks_skewness:
+            what = "dsge_var" if o["dsge_var"] not in (None, False) else "conditional_likelihood" if o["conditional_likelihood"] else None
+        if what:
+            warn_ignored(self.model, what, bool(self._groups["sx"]))
+
+    # ------------------------------------------------------------------ irf_calibration, moment_calibration
+    #: :class:`pydyn.endogenous_restrictions.EndogenousRestrictions` of the model's calibration blocks (None without them)
+    endogenous_restrictions = None
+
+    def _setup_restrictions(self):
+        spec = getattr(self.model, "endogenous_restrictions", None) or {}
+        if not (spec.get("irf") or spec.get("moment")):
+            return
+        name = type(self).__name__
+        if name == "OccbinEstimation":
+            raise NotImplementedError("irf_calibration / moment_calibration in an estimation with OccBin constraints are not supported")
+        if name != "Estimation" or self.options.get("dsge_var"):
+            from .options import warn_once
+            warn_once(self.model, "the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
+                      "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)")
+            return
+        from .endogenous_restrictions import EndogenousRestrictions
+        self.endogenous_restrictions = EndogenousRestrictions(self.model, **spec)
+
+    def restrictions_info(self, ys, G, H, Sigma_e, data=False, restrict=True):
+        """``endogenous_prior_restrictions.m`` at a solution of this estimation problem (see
+        :meth:`pydyn.endogenous_restrictions.EndogenousRestrictions.evaluate`)."""
+        er = self.endogenous_restrictions
+        dr = o = None
+        if er.moment:
+            from .posterior_moments import _moment_options
+            order_var, state_var, _ = dr_ordering(self.model.lead_lag_incidence)
+            dr = {"ys": ys, "ghx": G[np.ix_(order_var, state_var)], "ghu": H[order_var], "order_var": order_var, "state_var": state_var}
+            o = self.__dict__.get("_restrictions_options")
+            if o is None:
+                o = self._restrictions_options = _moment_options(self, 1)
+        return er.evaluate(G, H, Sigma_e, dr=dr, options=o, restrict=self._restrict if restrict else None, data=data)
 
     # ------------------------------------------------------------------ parameters and priors
     def _num(self, s):
@@ -1829,12 +2040,14 @@ class Estimation:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
-        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "i": [], "p": []}
+        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "sx": [], "i": [], "p": []}
         for e in entries:
             if "param" in e:
                 if e["param"] not in m._ip:
                     raise EstimationError(f"estimated_params: unknown parameter {e['param']}")
                 groups["p"].append((e, m._ip[e["param"]], e["param"]))
+            elif is_skew(e):                              # estim_params_.skew_exo
+                groups["sx"].append((e, m._ix[e["var"]], f"skew {e['var']}"))
             elif "var" in e:
                 v = e["var"]
                 if v in m._ix:
@@ -1863,8 +2076,8 @@ class Estimation:
                                      "prior_distribution": 5, "mean": np.nan, "std": np.nan, "p3": -1e8, "p4": 1e8,
                                      "jscale": np.nan}, int(k), f"init {m.endo_names[k]}"))
         self._groups = groups
-        self._i_offset = len(groups["vx"]) + len(groups["vn"]) + len(groups["cx"]) + len(groups["cn"])
-        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["i"] + groups["p"]
+        self._i_offset = len(groups["vx"]) + len(groups["vn"]) + len(groups["cx"]) + len(groups["cn"]) + len(groups["sx"])
+        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["sx"] + groups["i"] + groups["p"]
         self.names = [name for _, _, name in ordered]
         get = lambda key: np.array([self._num(e[key]) for e, _, _ in ordered])  # noqa: E731
         init, lb, ub = get("init_val"), get("lower_bound"), get("upper_bound")
@@ -1872,12 +2085,21 @@ class Estimation:
         ncorr1 = ncorr0 + len(groups["cx"]) + len(groups["cn"])
         ub[ncorr0:ncorr1] = np.clip(ub[ncorr0:ncorr1], -1, 1)
         lb[ncorr0:ncorr1] = np.clip(lb[ncorr0:ncorr1], -1, 1)
+        if groups["sx"]:                                  # set_prior.m: the bound of a skew normal variable (min and max drop a NaN)
+            k = slice(ncorr1, ncorr1 + len(groups["sx"]))
+            ub[k] = np.fmax(np.fmin(ub[k], SKEW_BOUND), -SKEW_BOUND)
+            lb[k] = np.fmin(np.fmax(lb[k], -SKEW_BOUND), SKEW_BOUND)
         shape = np.array([int(e["prior_distribution"]) for e, _, _ in ordered])
         if np.any(shape == 0) and np.any(shape != 0):
             raise EstimationError("estimation must be either fully ML or fully Bayesian")
         self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names,
                            replicate_dynare_bugs=getattr(m, "_replicate_dynare_bugs", False))
         self.jscale_individual = get("jscale")
+        if np.any(np.asarray(_opt.matlab_option(m, "initialize_estimated_parameters_with_the_prior_mode", default=False)).ravel()):
+            # set_prior.m: every starting value is replaced by the prior mode (the prior mean for a uniform, which has none)
+            from .samplers import prior_mode
+            init = np.array(prior_mode(self.prior), float)
+            init = np.where(np.isnan(init), self.prior.p1, init)
         self._apply_calibration(init)
         k = np.isnan(init)
         if np.any(k) and not self.prior.is_bayesian:
@@ -1890,6 +2112,7 @@ class Estimation:
             # empty bounds in estimated_params are NaN: fmax/fmin keep the prior's bound there (np.maximum would
             # propagate the NaN and make every comparison with the bounds false, so the sampler rejected everything)
             self.lb, self.ub = np.fmax(plb, lb), np.fmin(pub, ub)
+            self.support = (np.asarray(plb, float), np.asarray(pub, float))          # without the estimated_params bounds
         else:
             self.lb, self.ub = np.where(np.isnan(lb), -np.inf, lb), np.where(np.isnan(ub), np.inf, ub)
         self.n = len(self.names)
@@ -1907,6 +2130,7 @@ class Estimation:
             np.fill_diagonal(C, 1.0)
         C = np.array(C, float)
         self._Sigma_e0, self._corr0 = S, C
+        self._Skew_e0 = np.array(getattr(m, "Skew_e", np.zeros((0, 4))), float)
         estimated_corr = {frozenset(k) for _, k, _ in groups["cx"]}
         calibrated = [(i, j) for i in range(len(S)) for j in range(i)
                       if S[i, j] != 0 and frozenset((i, j)) not in estimated_corr]
@@ -1959,6 +2183,9 @@ class Estimation:
                 calib.append(C[k1, k2] if C is not None and np.shape(C) == Q.shape else np.nan)
             for _, (k1, k2), _ in g["cn"]:
                 calib.append(CH[k1, k2])
+            for _, k, _ in g["sx"]:                                    # get_all_parameters.m: NaN without a calibrated value
+                hit = self._skewness_row(m.Skew_e, k)
+                calib.append(m.Skew_e[hit, 3][0] if hit.any() else np.nan)
             for _, k, _ in g["p"]:
                 calib.append(m.params[k])
             calib = np.array(calib, float)
@@ -1979,9 +2206,9 @@ class Estimation:
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
         g = self._groups
-        Q = self._diagonal_Q(theta)
-        if Q is not None:
-            return Q, self._H0.copy(), self._corrME0.copy()
+        QH = self._diagonal_QH(theta)
+        if QH is not None:
+            return *QH, self._corrME0.copy()
         Q, C = self._Sigma_e0.copy(), self._corr0.copy()
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
@@ -2008,25 +2235,51 @@ class Estimation:
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
 
-    def _diagonal_Q(self, theta):
-        """Sigma_e at ``theta`` when only standard deviations of uncorrelated shocks are estimated: the same operations as in
-        :meth:`_covariances` without those on zeros; else None."""
-        g, S, C = self._groups, self._Sigma_e0, self._corr0
+    @staticmethod
+    def _skewness_row(table, k):
+        """The row of ``M_.Skew_e`` with the skewness of shock ``k`` (0-based), as a mask."""
+        return np.all(table[:, :3] == k + 1, axis=1)
+
+    def skewness(self, theta):
+        """``M_.Skew_e`` implied by ``theta`` (``set_all_parameters.m``): the rows of the estimated coefficients go to the end."""
+        table = self._Skew_e0
+        o = self._i_offset - len(self._groups["sx"])
+        for i, (_, k, _) in enumerate(self._groups["sx"]):
+            table = with_skewness(table, (k + 1, k + 1, k + 1), float(theta[o + i]))
+        return table
+
+    def _diagonal_QH(self, theta):
+        """``(Sigma_e, H)`` at ``theta`` when only standard deviations of uncorrelated shocks and measurement errors are estimated: the same
+        operations as in :meth:`_covariances` without those on zeros; else None."""
+        g = self._groups
+        marks = (self._Sigma_e0, self._corr0, self._H0, self._corrME0, g)
         kept = self.__dict__.get("_diag_kept")
-        if kept is None or kept[0] is not S or kept[1] is not C or kept[2] is not g:
-            sd = np.sqrt(np.diag(S))
-            plain = (g["vx"] and not (g["cx"] or g["vn"] or g["cn"] or self._calibrated_cov) and np.array_equal(C, np.eye(len(sd)))
-                     and np.isfinite(sd).all())
-            kept = self._diag_kept = (S, C, g, np.diag(sd * sd) if plain else None, [k for _, k, _ in g["vx"]])
-        if kept[3] is None:
+        if kept is None or not all(map(_is, kept[0], marks)):
+            out = []
+            plain = (g["vx"] or g["vn"]) and not (g["cx"] or g["cn"])
+            for S, C, est, calibrated in ((self._Sigma_e0, self._corr0, g["vx"], self._calibrated_cov),
+                                          (self._H0, self._corrME0, g["vn"], self._calibrated_cov_ME)):
+                plain = plain and not (est and calibrated)
+                if plain and est:
+                    with np.errstate(invalid="ignore"):
+                        sd = np.sqrt(np.diag(S))
+                    plain = np.array_equal(C, np.eye(len(sd))) and np.isfinite(sd).all()
+                    S = np.diag(sd * sd)
+                out.append((S, [k for _, k, _ in est]))
+            kept = self._diag_kept = (marks, out if plain else None)
+        if kept[1] is None:
             return None
-        Q = kept[3].copy()
-        for k, v in zip(kept[4], theta[:len(kept[4])].tolist()):
-            sd = math.sqrt(math.pow(v, 2.0))
-            if not math.isfinite(sd):
-                return None
-            Q[k, k] = sd * sd
-        return Q
+        res, o = [], 0
+        for S, idx in kept[1]:
+            S = S.copy()
+            for k, v in zip(idx, theta[o:o + len(idx)].tolist()):
+                sd = math.sqrt(math.pow(v, 2.0))
+                if not math.isfinite(sd):
+                    return None
+                S[k, k] = sd * sd
+            o += len(idx)
+            res.append(S)
+        return res
 
     def model_params(self, theta):
         """Copy of the model's parameter vector with the estimated structural parameters set."""
@@ -2048,6 +2301,8 @@ class Estimation:
             raise EstimationError(f"theta must have {self.n} elements (ordered as Estimation.names)")
         Q, H, CH = self._covariances(theta)
         out = {"params": self.model_params(theta), "Sigma_e": Q, "H": H}
+        if len(self._Skew_e0) or self._groups["sx"]:
+            out["Skew_e"] = self.skewness(theta)
         if correlation_me:
             out["Correlation_matrix_ME"] = CH
         return out
@@ -2123,15 +2378,16 @@ class Estimation:
         ``SteadyStateError`` or ``BlanchardKahnError``."""
         return tuple(a.copy(order="K") for a in self._solve_kept(theta))       # same memory layout
 
-    def _solve_kept(self, theta):
-        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed."""
+    def _solve_kept(self, theta, sink=None):
+        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed.  ``sink`` (a dict): see
+        :meth:`solution_and_rules`."""
         m = self.model
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
         if plan is not None:
             ctx = self._ss_context_key()
             k1 = (ctx, p_in.tobytes())
-            hit = self._solve_cache.get(k1)
+            hit = None if sink is not None else self._solve_cache.get(k1)   # a sink wants the parts, which are not kept
             if hit is not None:                          # only shock / measurement-error parameters moved
                 self._solve_cache.move_to_end(k1)
                 self.solve_cache_stats["solution"] += 1
@@ -2149,9 +2405,18 @@ class Estimation:
                 self.solve_cache_stats["computed"] += 1
                 q = _quick(self) if steady_state is _STEADY_STATE and _rl.regroup() else None       # the plain case without the layers of the general functions
                 sy = None if q is None else q.steady(m, p_in)
-                out = None if sy is None else q.solution(*sy)
-                if out is not None:
+                if sink is not None and sy is not None:      # the general solver, which reports the eigenvalues and gx too (same bits)
+                    ys, params = np.array(sy[0]), np.array(sy[1])
+                    sink["jacobian"] = q.jacobian(*sy)
                     if k2 is not None:
+                        self._ss_cache[k2] = (ys.copy(), params.copy())
+                        if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                            self._ss_cache.popitem(last=False)
+                    out = self._solve_from_steady_state(ys, params, p_in, sink)
+                else:
+                    out = None if sy is None else q.solution(*sy)
+                if out is not None:
+                    if k2 is not None and sink is None:
                         self._ss_cache[k2] = (out[0], out[3])
                         if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                             self._ss_cache.popitem(last=False)
@@ -2164,15 +2429,30 @@ class Estimation:
                     self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
                     if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                         self._ss_cache.popitem(last=False)
-            out = self._solve_from_steady_state(ys, params, p_in)
+            out = self._solve_from_steady_state(ys, params, p_in, sink)
             self._solve_cache[k1] = out
             if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
                 self._solve_cache.popitem(last=False)
             return out
         ys, params = steady_state(m, p_in)
-        return self._solve_from_steady_state(ys, params, p_in)
+        return self._solve_from_steady_state(ys, params, p_in, sink)
 
-    def _solve_from_steady_state(self, ys, params, p_in=None):
+    def solution_and_rules(self, theta):
+        """:meth:`solve` for its errors, and the :class:`~pydyn.perturbation.FirstOrderSolution` that ``perturbation.first_order``
+        gives at these parameters with the solver options of this estimation, from the same decomposition; None in its place where the
+        two are not the same computation (the caller then calls ``first_order``): AIM, ``dr=cycle_reduction`` or
+        ``logarithmic_reduction``, discretionary policy, or a Jacobian that has a zero column for a variable with a lag or a lead.
+        The result's ``jacobian`` is the dynamic Jacobian at the steady state.  Bit for bit: tests/test_prior_shared_rules.py."""
+        sink = {}
+        self._solve_kept(theta, sink)
+        if "G" not in sink:
+            return None
+        m = self.model
+        order_var, state_var, _ = dr_ordering(m.lead_lag_incidence)
+        return _pt_solution(m, *(sink[k] for k in ("ys", "params", "jacobian", "G", "H", "eig", "gx")), bool(self.options["loglinear"]),
+                            order_var, state_var)
+
+    def _solve_from_steady_state(self, ys, params, p_in=None, sink=None):
         m = self.model
         ys = np.asarray(ys, float)
         params = np.array(params, float)
@@ -2193,9 +2473,19 @@ class Estimation:
                 for v_ in low:
                     s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
-        J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
+        J = None if sink is None else sink.pop("jacobian", None)
+        if J is None:
+            J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
+        extras = None
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
+        elif sink is not None:
+            lli = m.lead_lag_incidence > 0
+            # first_order hands the solver the lead/lag structure of the model; without it (below) it is read off the non-zero columns
+            if (_rl.exact() or np.array_equal(np.any(J[:, :n] != 0, axis=0), lli[:, 0])
+                    and np.array_equal(np.any(J[:, 2 * n:3 * n] != 0, axis=0), lli[:, 2])) and (
+                    not self.options["loglinear"] or np.all(ys[self._loggable] > 0)):
+                extras = {}
         red = getattr(m, "_reduction_default", None)
         try:
             if getattr(self, "_aim", False):              # options_.aim_solver: stochastic_solvers.m solves with AIM first
@@ -2206,13 +2496,13 @@ class Estimation:
                                           qz_zero_threshold=self.options["qz_zero_threshold"],
                                           lead_lag_incidence=m.lead_lag_incidence, reduction=red)
             elif _rl.exact():                             # dyn_first_order_solver.m with Octave's operators, bit for bit
-                G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
-                                                   m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
-                                                   qz_zero_threshold=self.options["qz_zero_threshold"])
+                G, H, eig = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                                     m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
+                                                     qz_zero_threshold=self.options["qz_zero_threshold"], extras=extras)
             else:
-                G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                G, H, eig = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
-                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J)
+                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J, extras=extras)
         except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
             raise
         except (np.linalg.LinAlgError, ValueError) as exc:
@@ -2223,6 +2513,8 @@ class Estimation:
             mask[self._state_var] = False
             kept = self._not_states = (self._state_var, np.flatnonzero(mask))
         G[:, kept[1]] = 0.0
+        if extras is not None and red is None and not getattr(self, "_aim", False):
+            sink.update(ys=ys, params=params, jacobian=J, G=G, H=H, eig=eig, gx=extras.get("gx"))
         if self.options["loglinear"]:
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
@@ -2444,11 +2736,11 @@ class Estimation:
             self._data_index = [np.flatnonzero(~nan[t]) for t in range(nobs)]
             rows = np.flatnonzero(nan.any(axis=1))
             self._no_more_missing = int(rows[-1]) + 1          # 0-based first period without gaps after
-            if o["endogenous_prior"] and self._no_more_missing + 1 >= nobs - 10:         # dynare_estimation_init.m
-                raise EstimationError("The endogenous_prior-option does not support your missing data. (There are too many missing "
-                                      "observations: it needs a consistent sample of at least 10 full observations at the end)")
         else:
             self._data_index, self._no_more_missing = None, 0
+        self._endo_prior = None
+        if o["endogenous_prior"]:
+            self._endo_prior = self._make_endogenous_prior(raw)
 
     def check_prefilter(self, theta=None):
         """True if the observed variables have a zero steady state (zero log steady state under
@@ -2501,6 +2793,11 @@ class Estimation:
             else:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
+        if self.endogenous_restrictions is not None:            # dsge_likelihood.m: irf_calibration, moment_calibration
+            info = self.restrictions_info(ys, G, Hs, Q)
+            if info[0]:
+                from .endogenous_restrictions import penalty
+                raise _Rejected("the endogenous prior restrictions are violated (info 49)", 49, penalty(info), info=tuple(info))
         plain = self._plain_likelihood() if _rl.regroup() else None
         if plain is not None:                    # the steps below in one compiled call; None: they decide
             res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
@@ -2524,6 +2821,8 @@ class Estimation:
         if o["loglinear"]:
             const = _rl.log(const)
         Y = self._observed(const, params)
+        if o["kalman_algo"] == 5 and not o["conditional_likelihood"]:
+            return self._skewed_minus_loglik(theta, G, Hs, Q, Hm, Y, ys, params, return_lik)
         if o["conditional_likelihood"]:
             return self._conditional_minus_loglik(T, R, Q, Hm, z, Y, pre=int(o["presample"]), return_lik=return_lik)
         exact = _rl.exact()
@@ -2752,6 +3051,100 @@ class Estimation:
             return LIK, np.concatenate([np.sum(dlik, axis=1) if np.ndim(dlik) == 2 else dlik, lik])[pre:]
         return LIK
 
+    def _skewed_minus_loglik(self, theta, G, Hs, Q, Hm, Y, ys, params, return_lik):
+        """The likelihood of the pruned skewed Kalman filter (``kalman_algo = 5``; dsge_likelihood.m, kalman_filter_pruned_skewed.m), with
+        missing observations too: the state vector holds every endogenous variable, in decision-rule order."""
+        from . import skewed_kalman as _sk
+        from .skew_normal import CSNError, update_specification
+        o = self.options
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        ov, _, _ = dr_ordering(self.model.lead_lag_incidence)
+        n = len(ov)
+        T, R = G[np.ix_(ov, ov)], Hs[ov, :]
+        inv = np.empty(n, int)
+        inv[ov] = np.arange(n)
+        z = inv[self._obs_decl]
+        try:
+            csn = update_specification(Q, self.skewness(theta))
+        except CSNError as exc:
+            raise EstimationError(str(exc)) from None
+        exact, lik_init = _rl.exact(), int(o["lik_init"])
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T
+        estimated = bool(self._groups["i"])
+        if estimated and return_lik:
+            raise NotImplementedError("the per-observation likelihood (return_lik) with estimated initial states is not supported")
+        # set_Kalman_starting_values.m: the estimated initial states, else a filter_initial_state block
+        a0 = self._init_state_deviation(theta, ys) if estimated else self._filter_initial_state(ys, params)
+        a = np.zeros(n)
+        pos = self._restrict_columns                        # set_Kalman_starting_values.m: positions in the restricted vector
+        if a0 is not None:
+            a0 = np.asarray(a0, float)
+            a[pos] = a0[self._state_var]
+            # with estimated initial states init_state_endogenous_prior.m also takes the covariance at these positions, so that
+            # they matter whatever the values
+            differs = (not np.array_equal(pos, inv[self._state_var])) if estimated else not np.array_equal(a, a0[ov])
+            if differs and not dynare_bug("skew-filter-initial-state", replicate, self.model):
+                pos = inv[self._state_var]
+                a = a0[ov]
+        a_tm0 = a.copy()                                    # dsge_likelihood.m: a_0_given_tm0
+        try:
+            if lik_init == 1:
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+            elif lik_init == 2:
+                P = o["Harvey_scale_factor"] * np.eye(n)
+                if o["Harvey_scale_factor"] == 0:
+                    P = (_rl.mtimes(_rl.mtimes(T, P), T.T) if exact else T @ P @ T.T) + QQ
+            elif lik_init == 4:
+                try:
+                    P = kalman.kalman_steady_state(T, QQ, z, Hm if np.any(Hm != 0) else None)
+                except kalman.KalmanSteadyStateError as exc:
+                    print(exc)
+                    print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                    lik_init = 1
+                    P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+            else:
+                def uric(smoother):
+                    return kalman.unit_root_initial_covariance(
+                        T, R, Q, o["Harvey_scale_factor"], lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o), smoother=smoother)
+                P = uric(False)
+                if (P.shape != (n, n) or not np.array_equal(P, uric(True))) and not dynare_bug(
+                        "lik-init-5-pstar-nunit", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    P = uric(True)
+                if P.shape != (n, n):
+                    raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has {n} elements")
+        except kalman.LyapunovError as exc:
+            raise EstimationError(str(exc)) from None
+        if not np.isfinite(P).all():
+            raise _Rejected("initial state covariance is not finite", 45)
+        pre = int(o["presample"])
+        skewed = bool(len(self._Skew_e0) or self._groups["sx"])
+        if self._data_index is not None and (not skewed or dynare_bug("skew-missing-data", replicate, self.model)):
+            # dsge_likelihood.m: with missing data missing_observations_kalman_filter runs whatever kalman_algo says, i.e. the Gaussian
+            # filter with the variances of the shocks
+            LIK, lik = kalman.kalman_filter(
+                Y, _rl.mtimes(T, a[:, None]).ravel() if exact else T @ a, P, T, QQ, Hm, z, kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"],
+                presample=pre, rescale=bool(o["rescale_prediction_error_covariance"]), data_index=self._data_index,
+                no_more_missing=self._no_more_missing, return_lik=True, zflag=True)
+        else:
+            P, predicted = _sk.first_prediction(lik_init, P, T, QQ, z, Hm, o["Harvey_scale_factor"], replicate, self.model)
+            if predicted:
+                a = _rl.mtimes(T, a[:, None]).ravel() if exact else T @ a
+            LIK, lik = _sk.kalman_filter(Y, a, P, T, R, z, csn, Hm, presample=pre, kalman_tol=o["kalman_tol"], predicted=predicted,
+                                         replicate=replicate, rescale=bool(o["rescale_prediction_error_covariance"]),
+                                         rng=getattr(self.model, "_dynare_stream", None),
+                                         **_sk.filter_options(o["skewed_kalman"]))
+        self.last_filter = "pruned skewed"
+        if np.isinf(LIK):
+            raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        if np.iscomplexobj(LIK) and np.imag(LIK) != 0:
+            raise _Rejected("the likelihood is complex (info 46)", 46)
+        LIK = float(np.real(LIK))
+        if estimated:
+            self._lnprior_endo_init = self._init_state_endogenous_prior(a_tm0, T, R, Q, pos)          # dsge_likelihood.m line 845
+        return (LIK, np.asarray(lik)[pre:]) if return_lik else LIK
+
     def _init_state_deviation(self, theta, ys):
         """``set_Kalman_starting_values.m`` with ``M_.endo_initial_state.status``: the deviation of the estimated initial states
         (``theta``'s 'init' entries, set by set_parameters_locally.m into ``M_.endo_initial_state.values``) from the steady state
@@ -2768,13 +3161,13 @@ class Estimation:
             a0[st] = values[st] - ys[st]
         return a0
 
-    def _init_state_endogenous_prior(self, a_tm0, T, R, Q):
+    def _init_state_endogenous_prior(self, a_tm0, T, R, Q, positions=None):
         """``init_state_endogenous_prior.m``: log density of the initial state under the Gaussian prior with the model's
         unconditional covariance (Lyapunov solution, restricted to the states, directions above ``kalman_tol`` only)."""
         o = self.options
         exact = _rl.exact()
         Pstar = kalman.lyapunov_solver(self.model, T, R, Q, o)
-        mf0 = self._restrict_columns
+        mf0 = self._restrict_columns if positions is None else positions          # bayestopt_.mf0
         P0 = Pstar[np.ix_(mf0, mf0)]
         if exact:
             U, sv, _ = _rl.svd_full(0.5 * (P0 + P0.T))
@@ -2905,7 +3298,10 @@ class Estimation:
             if first - nlag < 1:
                 raise EstimationError(f"DSGE-VAR: first_obs ({first}) - {nlag} cannot be less than the first "
                                       "observation in the dataset; increase first_obs")
-            self._dvar_moments = dsge_var.sample_moments(self._alldata[first - 1 - nlag:first - 1 + self.nobs], nlag)
+            window = self._alldata[first - 1 - nlag:first - 1 + self.nobs]
+            if o["prefilter"]:       # makedataset.m demeans the sample together with the VAR's initial conditions
+                window = window - nanmean0(window)
+            self._dvar_moments = dsge_var.sample_moments(window, nlag)
         Q, _ = self.covariances(theta)
         if not _ispd(Q):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)",
@@ -3025,6 +3421,7 @@ class Estimation:
             self.last_info, self.last_code = "above the upper bound (info 42)", 42
             self.last_penalty = _rb.sum_sq_indexed(theta[k] - ub[k])
             return -np.inf
+        self._lnprior_endo_init = None                  # set by the likelihoods that use the estimated initial states
         ll = self.log_likelihood(theta)
         if not np.isfinite(ll):
             return -np.inf
@@ -3034,15 +3431,20 @@ class Estimation:
             self.last_code, self.last_penalty = 40, 0.1
             return -np.inf
         if self.options["endogenous_prior"]:
-            lp = lp + self._endogenous_prior(theta)
-        if self._groups["i"] and not getattr(self, "_unconditional", False):
-            if self.prior_restrictions is not None:
-                raise NotImplementedError("prior_restrictions with estimated initial states")
+            endo = self._endogenous_prior(theta)
+            if _rl.exact():                            # dsge_likelihood.m: fval = (likelihood-lnprior-lnpriormom), in this order
+                value = -((-ll) - lp - endo)
+                return value if self.prior_restrictions is None else value + float(self.prior_restrictions(theta))
+            lp = lp + endo
+        if self._groups["i"] and self._lnprior_endo_init is not None and not getattr(self, "_unconditional", False):
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
             # 'init' parameters is replaced by the endogenous prior
             ip = self._init_prior()
             lninit = ip.logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
-            return -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            value = -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            if self.prior_restrictions is not None:
+                value = value + float(self.prior_restrictions(theta))    # dsge_likelihood.m: fval = fval - tmp
+            return value
         if self.prior_restrictions is not None:
             lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
@@ -3067,20 +3469,60 @@ class Estimation:
                                       replicate_dynare_bugs=pr.replicate_dynare_bugs)
         return self._init_prior_
 
+    #: :class:`pydyn.endogenous_prior.EndogenousPrior` of the data (None: the option is off, or ignored as Dynare does)
+    _endo_prior = None
+
+    def _make_endogenous_prior(self, data):
+        """:class:`pydyn.endogenous_prior.EndogenousPrior` for the data, or None where Dynare ignores the option and its bugs are asked for."""
+        from .dynare_bugs import warn_outer
+        from .endogenous_prior import EndogenousPrior, EndogenousPriorNote
+        o, replicate = self.options, bool(getattr(self.model, "_replicate_dynare_bugs", False))
+
+        def warn(text, key=None):
+            warn_outer(text, EndogenousPriorNote, stacklevel=3, key=key)
+        if o["dsge_var"] not in (None, False) and self._dynare_ignores_endogenous_prior("dsge_var_likelihood.m"):
+            return None
+        if o["conditional_likelihood"] and replicate:
+            raise EstimationError("endogenous_prior with conditional_likelihood: Dynare 7.2 stops with an error "
+                                  "(dsge_conditional_likelihood_1.m calls endogenous_prior.m without the information on the data)")
+        return EndogenousPrior(o, data, self.varobs, replicate, warn)
+
+    def _dynare_ignores_endogenous_prior(self, mfile):
+        """Say that Dynare's ``mfile`` ignores ``endogenous_prior``; True where pydyn does as well (replicate_dynare_bugs)."""
+        from .dynare_bugs import warn_outer
+        from .endogenous_prior import EndogenousPriorNote
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        warn_outer(f"endogenous_prior: Dynare 7.2 ignores this option without a message here ({mfile}). "
+                   + ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),
+                   EndogenousPriorNote, stacklevel=4)
+        return replicate
+
     def _endogenous_prior(self, theta):
         """``lnpriormom`` of ``endogenous_prior.m`` (pydyn.endogenous_prior), added to the log prior."""
-        from .endogenous_prior import lnpriormom
-        if self.options["lik_init"] != 1:
-            raise EstimationError("Endogenous prior not supported with non-stationary models")
+        ep = self._endo_prior
+        if ep is None:                                       # ignored, as Dynare does (replicate_dynare_bugs)
+            return 0.0
+        o = self.options
+        if o["lik_init"] != 1 and not ep.finite_sample:
+            raise EstimationError("Endogenous prior not supported with non-stationary models" + (
+                "" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))
         ss = self.state_space(theta)
-        T, R, Q = ss["T"], ss["R"], ss["Q"]
-        if self.options["lyapunov_fp"]:
+        T, R, Q, z = ss["T"], ss["R"], ss["Q"], ss["z"]
+        if o["lyapunov_fp"]:
             raise EstimationError("lyapunov=fixed_point with endogenous_prior is not supported: Dynare reuses the Pstar of the "
                                   "likelihood evaluation, and a second fixed-point solve would change its warm start")
-        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"],
-                                     self.options["lyapunov_complex_threshold"])
-        Y = self._observed(ss["constant"], ss["params"])
-        return lnpriormom(Y[:, self._no_more_missing:], Pstar, ss["z"], ss["H"])
+
+        def variances():
+            if _rl.exact():
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o)
+            else:
+                P = kalman.lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            return P[np.ix_(z, z)]
+
+        def model():
+            from .pruned_moments import Linear
+            return Linear(np.asarray(T, float), np.asarray(R, float), np.asarray(Q, float), np.eye(len(T))[z], self.varobs)
+        return ep.log_density(self._observed(ss["constant"], ss["params"]), variances, model, ss["H"])
 
     def objective(self, theta, bounds=None):
         """Dynare's objective function: ``(fval, code, penalty)`` with ``fval`` minus the log posterior
@@ -3103,7 +3545,7 @@ class Estimation:
         theta = np.asarray(theta, float)
         fval, code, pen = self.objective(theta)
         if code:
-            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
+            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 49, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
             g = np.ones(self.n) if code in solve_codes else np.full(self.n, np.nan)
             return fval, code, pen, g, None
         try:
@@ -3194,11 +3636,56 @@ class Estimation:
 
     def laplace(self, theta, inv_hessian) -> float:
         """Laplace approximation of the log marginal data density."""
-        stdh = np.sqrt(np.diag(inv_hessian))
+        with np.errstate(invalid="ignore"):                  # a negative variance: NaN, said by _check_hessian
+            stdh = np.sqrt(np.diag(inv_hessian))
         if np.any(~np.isfinite(stdh)) or not _ispd(inv_hessian):
             return np.nan
         logdet = np.log(np.linalg.det(inv_hessian / np.outer(stdh, stdh))) + 2 * np.sum(np.log(stdh))
         return 0.5 * self.n * np.log(2 * np.pi) + 0.5 * logdet + self.log_posterior(theta)
+
+    #: ``options_`` of a session: what MATLAB lines have set in ``options_.csminwel``, ``options_.solveopt`` ... (:meth:`_struct_options`)
+    optimizer_options = None
+
+    def _struct_options(self, step):
+        """The fields of the optimiser's structure in ``options_`` (``options_.csminwel.maxiter = 50;``) that differ from Dynare's defaults, under
+        the names of the ``optim`` option, which overrides them (dynare_minimize_objective.m)."""
+        try:
+            name, names = _OPTIMIZER_STRUCTS[int(step)]
+        except (KeyError, TypeError, ValueError):
+            return {}
+        given = None if self.optimizer_options is None else self.optimizer_options.get(name)
+        if given is None:
+            return {}
+        unread = ()
+        if name == "newrat":          # the tolerance is tolerance.f_analytic under analytic_derivation, tolerance.f otherwise
+            read, unread = ("tolerance.f_analytic", "tolerance.f") if self.analytic_derivation else ("tolerance.f", "tolerance.f_analytic")
+            names = {**names, read: "TolFun"}
+            names.pop(unread, None)
+            unread = (unread,)
+        out = {}
+        for field, default in _struct_defaults(name):
+            if field in unread:
+                continue
+            v = given
+            for part in field.split("."):
+                v = v.get(part) if hasattr(v, "get") else None
+            if v is None or isinstance(v, str) and v == default:
+                continue
+            if not isinstance(v, str):
+                try:
+                    v = np.asarray(v, float).ravel()
+                except (TypeError, ValueError):
+                    raise EstimationError(f"options_.{name}.{field} is not a number") from None
+                d = np.asarray([] if default is None else default, float).ravel()
+                if np.array_equal(v, d, equal_nan=True) or not v.size:
+                    continue
+                v = float(v[0]) if v.size == 1 else v
+            if field in names:
+                out[names[field]] = v
+            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo", "LogModulo", "LogTime",
+                               "SaveVariables", "WarnOnEqualFunctionValues"):     # these write logs and state files only
+                _opt.warn_once(self.model, f"options_.{name}.{field} is not honoured by pydyn (mode_compute={int(step)})")
+        return out
 
     def mode(self, x0=None, method=None, compute_hessian=None, tol=1e-9, maxiter=5000, polish=False,
              mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=None, rand=None,
@@ -3315,7 +3802,9 @@ class Estimation:
         niter = 0
         hh_cur = None if hessian0 is None or not np.size(hessian0) else np.asarray(hessian0, float)   # dynare's ``hh``
         mc6 = None                                                   # (Hessian, Scale) of the last gmhmaxlik step
+        optim_given = opt
         for istep, step in enumerate(steps):
+            opt = {**self._struct_options(step), **optim_given}
             if isinstance(step, (float, np.floating, np.integer)) or (isinstance(step, str) and step.lstrip("-").isdigit()):
                 step = int(step)
             if step is None:
@@ -3549,9 +4038,13 @@ class Estimation:
                     return self.objective_score(v)[3]
                 # optim=('UseParallel', true): the finite-difference gradient's evaluations run in worker processes (there is
                 # none to distribute with analytic_derivation, whose gradient is the analytic score)
+                from .fmincon import FminconError
                 with _ParallelGradient(self, use_parallel and not self.analytic_derivation, nfev) as pg:
-                    xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None,
-                                                  batch=pg.batch)
+                    try:
+                        xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt,
+                                                      grad=gm1 if self.analytic_derivation else None, batch=pg.batch)
+                    except FminconError as exc:
+                        raise EstimationError(f"mode_compute=1: {exc}") from None
                 x = xs
                 niter += out_.niter
                 ok = ok and flag > 0
@@ -3578,7 +4071,7 @@ class Estimation:
                 from .solvopt import solvopt as _solvopt, SOLVEOPT_DEFAULTS
                 so_ = dict(SOLVEOPT_DEFAULTS)
                 for k_, v_ in opt.items():
-                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
+                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep", "TolXConstraint"):
                         so_[k_] = v_ if isinstance(v_, (int, float)) else float(np.asarray(v_).ravel()[0])
                     else:
                         warnings.warn(f"solveopt: Unknown option ({k_})!")        # Dynare's own warning
@@ -3648,8 +4141,7 @@ class Estimation:
         elif loaded_hessian is not None:
             out.hessian = loaded_hessian
             self._finish_hessian(out)
-        elif compute_hessian and steps[-1] == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        elif compute_hessian and steps[-1] == 5 and self._newrat_keeps_hessian():
             # dynare_estimation_1.m: newrat with Hessian=0 or 2 keeps the outer product of gradients of the optimiser
             from . import newrat as _newrat
             out.hessian = _newrat.newrat_hessian(self, self.last_newrat, -out.log_posterior)
@@ -3682,11 +4174,17 @@ class Estimation:
         with _persistent_state_kept(self.model):     # Dynare takes fval from the optimiser
             lp = self.log_posterior(x)
         tmp = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp, success=True, message="", nfev=0)
-        if step == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
-                and self.last_newrat.get("newratflag", 1) != 1:
+        if step == 5 and self._newrat_keeps_hessian():
             from . import newrat as _newrat
             return _newrat.newrat_hessian(self, self.last_newrat, -lp)
         return self._hessian_at(tmp).hessian
+
+    def _newrat_keeps_hessian(self):
+        """dynare_estimation_1.m: after mode_compute=5 with Hessian=0 or 2 and dsge_likelihood (no other objective function) the
+        Hessian is the outer product of gradients; else hessian.m computes it."""
+        from . import newrat as _newrat
+        return not self.analytic_derivation and bool(getattr(self, "last_newrat", None)) \
+            and self.last_newrat.get("newratflag", 1) != 1 and _newrat.has_contributions(self)
 
     def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
@@ -3720,7 +4218,29 @@ class Estimation:
                 mode.hessian = self.hessian(mode.x)
         return mode
 
+    #: what to do about a Hessian at the mode that is not positive definite (the warning and the samplers' error)
+    NOT_PD_REMEDY = ("Try mode_compute=5 (or another optimiser, or other starting values in estimated_params_init). To sample "
+                     "anyway, give the proposal covariance with the estimation option mcmc_jumping_covariance "
+                     "(prior_variance, identity_matrix or a file; cov= from Python).")
+
+    def _check_hessian(self, mode: ModeResult):
+        """check_hessian_at_the_mode.m: ``chol(hh)``.  Where it fails the search has not found a maximum: a warning, and
+        ``success=False``.  As Dynare, the run goes on."""
+        hh = np.asarray(mode.hessian, float)
+        try:
+            if not np.isfinite(hh).all():
+                raise np.linalg.LinAlgError
+            np.linalg.cholesky(hh)
+        except np.linalg.LinAlgError:
+            text = ("the mode search has not succeeded: (minus) the Hessian at the mode is not positive definite, so the "
+                    "standard deviations and the Laplace approximation are not valid")
+            mode.success = False
+            mode.message = "; ".join(m for m in (mode.message, text) if m)
+            from .dynare_bugs import warn_outer           # said even where a caller silences warnings (pydyn.dynare)
+            warn_outer(f"estimation: {text}. {self.NOT_PD_REMEDY}", UserWarning, stacklevel=3)
+
     def _finish_hessian(self, mode: ModeResult):
+        self._check_hessian(mode)
         if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
             mode.inv_hessian = self.inverse_hessian(mode.hessian)
             if self.prior.is_bayesian:
@@ -3761,7 +4281,7 @@ class Estimation:
         return mode
 
     def dynare_names(self):
-        """``bayestopt_.name`` (get_the_name.m): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
+        """The names of get_the_name.m (and of older Dynare versions' mode files; ``bayestopt_.name`` is :attr:`names`): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
         and the parameter names."""
         m, out = self.model, []
         for name in self.names:
@@ -3771,6 +4291,8 @@ class Estimation:
             elif name.startswith("corr "):
                 a, b = [x.strip() for x in name[5:].split(",")]
                 out.append(f"CC_{a}_{b}" if a in m.exo_names else f"CC_EOBS_{a}_{b}")
+            elif name.startswith("skew "):
+                out.append("SKEW_" + name[5:])
             else:
                 out.append(name)
         return out
@@ -3814,7 +4336,7 @@ class Estimation:
             with np.load(found, allow_pickle=False) as z:
                 data = {k: z[k] for k in z.files}
         else:
-            from scipy.io import loadmat
+            from .mat73 import loadmat_any as loadmat
             data = loadmat(found, squeeze_me=True)
         if "xparam1" not in data:
             raise EstimationError(f"mode_file {found}: no xparam1 in the file")
@@ -3831,7 +4353,7 @@ class Estimation:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
         mine = self.names
         if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
-            mine = self.dynare_names()                      # Dynare's names (bayestopt_.name: SE_e_a, CC_e_a_e_m, ...)
+            mine = self.dynare_names()                      # get_the_name.m's (SE_e_a, CC_e_a_e_m, ...)
         if names is not None and names != mine:
             if sorted(names) != sorted(mine):
                 raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
@@ -3878,6 +4400,7 @@ class Estimation:
         js[np.isnan(js)] = base
         return js, float(base)
 
+    @_sample_extras
     def sample(self, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None,
                drop=None, init_scale_factor=None, innovations=None, uniforms=None, uniform_stream=False,
                init_innovations=None, jumping_covariance=None, tune_jscale=None, tune_guess=None,
@@ -3916,6 +4439,10 @@ class Estimation:
         the chains are continued from their last draws with the stored proposal (Dynare's
         ``load_mh_file``) and the result holds the old and the new draws. ``replic=0`` with ``load``
         just returns the stored chains.
+
+        ``parallel_workers`` (this call only; default: that of the object): processes for independent chains, 1 runs
+        them one after the other. ``progress`` (default off): ``True`` prints a line per chain every 1,000 draws, an
+        integer every that many draws (draws done, acceptance rate so far, log posterior of the current draw).
 
         Random numbers: ``seed`` seeds a numpy ``Generator``; every chain gets its own stream
         (a continued run derives new streams from the seed and the number of draws already made).
@@ -3965,7 +4492,12 @@ class Estimation:
                 kind = o["mcmc_jumping_covariance"] if jumping_covariance is None else jumping_covariance
                 inv_h = mode.inv_hessian if isinstance(mode, ModeResult) else None
                 cov = _post.jumping_covariance(self, kind, inv_h)
-            d = np.linalg.cholesky(np.asarray(cov, float)).T          # upper factor, d' d = cov
+            try:
+                d = np.linalg.cholesky(np.asarray(cov, float)).T      # upper factor, d' d = cov
+            except np.linalg.LinAlgError:
+                raise EstimationError("chol: input matrix must be positive definite: the proposal covariance (by default the "
+                                      "inverse of the Hessian at the mode) is not positive definite. "
+                                      + self.NOT_PD_REMEDY) from None
             if np.any(xmode < lb) or np.any(xmode > ub):
                 raise EstimationError("the mode is outside the prior bounds")
             target = o["mh_tune_jscale"] if tune_jscale is None else tune_jscale
@@ -4029,7 +4561,9 @@ class Estimation:
         u_all = [rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j] for j in range(nblocks)]
         # proposals are checked against the sampler's bounds, the kernel against the prior support: posterior_sampler_iteration.m
         mh_lb, mh_ub = self.mcmc_sampler_bounds()
-        jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream)
+        every = getattr(self, "_progress", None)
+        jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream,
+                 None if every is None else (every, j))
                 for j in range(nblocks)]
         for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
             draws[j], logpo[j], acc[j] = res
@@ -4072,6 +4606,11 @@ class Estimation:
         """Log marginal data density from the draws (:func:`pydyn.posterior.modified_harmonic_mean`)."""
         from . import posterior as _post
         return _post.modified_harmonic_mean(mc, **kw)
+
+    def convergence_table(self, mc, **kw):
+        """:func:`pydyn.posterior.convergence_table`: R-hat, effective sample size and inefficiency per parameter."""
+        from . import posterior as _post
+        return _post.convergence_table(mc, self, **kw)
 
     def convergence_diagnostics(self, mc, **kw):
         """:func:`pydyn.posterior.convergence_diagnostics` with the options of the ``estimation`` command."""

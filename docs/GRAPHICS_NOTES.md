@@ -37,7 +37,7 @@ interpreted, with a warning appended to the results' `warnings` list); then `axi
 (`strings(o.dates(1:k))`). Two dseries: aligned on the union of the samples, second against first; both must have the same number of
 variables and observations (Dynare's error messages). **Dynare bug, corrected:** `@dseries/plot.m` labels the ticks with the *first k dates* whatever their positions (ticks at 5, 10, 15
 read dates 1, 2, 3). pydyn labels tick v with observation v; `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare's labels
-(README, "Dynare bugs pydyn corrects"). The tick positions are matplotlib's integer ticks (Octave's come from its toolkit).
+(docs/DYNARE_BUGS.md). The tick positions are matplotlib's integer ticks (Octave's come from its toolkit).
 
 ## What is refused, and where
 

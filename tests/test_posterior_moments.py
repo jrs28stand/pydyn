@@ -83,6 +83,7 @@ def test_posterior_moments_match_dynare(load, mod, case):
     r = ref(f"postmom_{mod}_{case}.mat")
     assert est.names == r["param_names"].split(";")
     assert r["pdraws"].shape[0] == int(r["nd"])
+    est.model._replicate_dynare_bugs = True                                 # r: Dynare's densities (kernel-density-grid-shift)
     res = pm.posterior_theoretical_moments(est, params=r["pdraws"], keep_draws=True)
     v = r["vartan"].split(";")
     n, nexo = len(v), len(est.model.exo_names)

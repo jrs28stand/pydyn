@@ -1,0 +1,74 @@
+"""The annual figures, plot dates and the initial-condition decomposition: Dynare 7.2's bugs, corrected and reproduced."""
+import shutil
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import pydyn
+
+DATA = Path(__file__).resolve().parent / "data" / "q2a"
+Q = "options_.initial_date=dates('2000Q1');\noptions_.plot_shock_decomp.q2a.qname='y';\n"
+NAME = "options_.plot_shock_decomp.q2a.name='yy';\n"
+
+
+def run(tmp_path, body, rep=False, realtime=True, nograph=True):
+    """The model of tests/data/q2a followed by ``body``; returns the run, the bug ids and the other warnings."""
+    base = (DATA / ("r1.mod" if realtime else "r0.mod")).read_text()
+    text = base[:base.index("options_.initial_date")].replace("\nshock_decomposition(", "\nshock_decomposition(nograph, ") + body
+    shutil.copy(DATA / "q.mat", tmp_path)
+    (tmp_path / "m.mod").write_text(text)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        res = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, replicate_dynare_bugs=rep, nograph=nograph)
+    ids = [str(x.message).rsplit("#dynare-bug-", 1)[1].rstrip(".") for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    return res, ids, [str(x.message) for x in w if not issubclass(x.category, pydyn.DynareBugWarning)]
+
+
+@pytest.mark.parametrize("body, realtime, bug, stops", [
+    (Q + "plot_shock_decomposition(type=aoa, realtime=1) y;\n", True, "q2a-without-name-stops", "gtxt"),
+    (Q + NAME + "options_.plot_shock_decomp.q2a.aux.y='p';\noptions_.plot_shock_decomp.q2a.aux.type=1;\n"
+     "options_.plot_shock_decomp.q2a.aux.islog=0;\noptions_.plot_shock_decomp.q2a.aux.GYTREND0=0;\n"
+     "options_.plot_shock_decomp.q2a.type=5;\nplot_shock_decomposition(type=aoa) y;\n", False,
+     "q2a-aux-without-realtime-stops", "without realtime"),
+    (Q + NAME + "squeeze_shock_decomposition y;\n", False, "q2a-entry-without-aux-stops", "no field aux"),
+])
+def test_dynare_stops_and_pydyn_runs(tmp_path, body, realtime, bug, stops):
+    _, ids, _ = run(tmp_path, body, realtime=realtime)
+    assert ids == [bug]
+    with pytest.raises(pydyn.results.ResultsError, match=stops):
+        run(tmp_path, body, rep=True, realtime=realtime)
+
+
+@pytest.mark.parametrize("dates, stops, note, drawn", [
+    ("plot_init_date=1990Q1", "not in the sample", "start at the first period", True),
+    ("plot_init_date=2050Q1", "not in the sample", "nothing to plot", False),
+    ("plot_end_date=2050Q1", "after the last observation", "end at the last period", True),
+])
+def test_plot_dates_outside_the_sample(tmp_path, dates, stops, note, drawn):
+    body = f"options_.initial_date=dates('2000Q1');\nplot_shock_decomposition({dates}) y;\n"
+    res, ids, other = run(tmp_path, body, realtime=False, nograph=False)
+    assert ids == ["plot-dates-outside-sample-stop"] and any(note in m for m in other)
+    assert bool(list(tmp_path.glob("m/graphs/*shock_decomposition_y*"))) == drawn
+    with pytest.raises(pydyn.results.ResultsError, match=stops):
+        run(tmp_path, body, rep=True, realtime=False, nograph=False)
+
+
+@pytest.mark.parametrize("rep", [False, True])
+def test_initial_condition_decomposition_label_and_file(tmp_path, rep):
+    """The statement takes no options and resets write_xls, so the Excel file is asked for on the run's results."""
+    openpyxl = pytest.importorskip("openpyxl")
+    body = "options_.parameter_set='calibration';\ninitial_condition_decomposition y;\n"
+    res, ids, _ = run(tmp_path, body, rep=rep, realtime=False, nograph=False)
+    assert ids == ["initval-decomposition-label"]
+    res.set_options("plot_shock_decomp.write_xls", np.bool_(True))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        res.model._dynare_bug_seen = set()
+        res.fig_shock_decomposition(np.array([1.0]), init_cond=True)
+    assert sum("initval-decomposition-file-names" in str(x.message) for x in w) == 1
+    books = sorted(p.name for p in (tmp_path / "m" / "Output").glob("*.xlsx"))
+    assert books == ["m_shock_decomposition.xlsx" if rep else "m_initval_decomposition.xlsx"]
+    head = [c.value for c in next(openpyxl.load_workbook(tmp_path / "m" / "Output" / books[0])["y"].iter_rows())]
+    assert head[-3] == ("Initial values" if rep else "All shocks")

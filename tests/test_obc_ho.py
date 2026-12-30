@@ -167,7 +167,8 @@ def test_regions_match_stored_baseline():
 @pytest.mark.octave_exact
 def test_octave_mode_moves_only_two_root_signs():
     """In Octave mode (pydyn.reflapack) the nk cubature paths differ from the stored (default-path) baselines by up to 2e-5 (cub9)
-    and 4e-3 (regions cases). Traced: the only difference between the modes is OccBin's first-order rule P, Q of nk_occ.mod (2e-15;
+    and 4e-3 (regions cases). How many columns change sign depends on the machine
+    (two here, three on another), so their number is not tested.  Traced: the only difference between the modes is OccBin's first-order rule P, Q of nk_occ.mod (2e-15;
     Octave mode equals Dynare 7.2's resol(order=1) bit for bit, the default path does not). It reaches the conditional covariance
     R R' (1e-19 on entries of 6e-5), and np.linalg.eigh(R R') returns 2 of the 12 kept eigenvectors (the two smallest eigenvalues,
     well separated) with the opposite sign. An eigenvector's sign is arbitrary: over 300 random one-ulp perturbations of that
@@ -186,20 +187,17 @@ def test_octave_mode_moves_only_two_root_signs():
     with reflapack.octave_exact(False):
         R_default = b.build(cls, m, hz, "cub9").R
         P_default = b.build(cls, m, hz, "o1").ob.P
-    flipped = 0
     for case in ("cub9", "L9r2"):
         h = b.build(cls, m, hz, case)
         assert 0 < np.abs(h.ob.P - P_default).max() < 1e-14                       # the first divergence: OccBin's P (last bits)
         sg = np.sign((h.R * R_default).sum(axis=0))
         np.testing.assert_allclose(h.R * sg, R_default, rtol=0, atol=1e-15)    # the roots are equal up to column signs
-        flipped = int((sg < 0).sum())
         h.R = h.R * sg
         nper = b.RCASES[case][1] if case in b.RCASES else len(S)
         r = h.simulate(S[:nper])
         ref = base if case in b.CASES else rbase
         for k in ("with_bound", "wedges"):
             np.testing.assert_allclose(r[k], ref[f"nk_{case}_{k}"], rtol=0, atol=1e-13, err_msg=f"{case} {k}")
-    assert flipped == 2
 
 
 def test_batch_active_set_equals_scalar():

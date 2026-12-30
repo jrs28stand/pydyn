@@ -1,0 +1,18 @@
+var c k z y; varexo e u; parameters alpha beta delta rho sigma;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.95; sigma=2;
+model;
+c^(-sigma)=beta*c(+1)^(-sigma)*(alpha*exp(z(+1))*k^(alpha-1)+1-delta);
+y=exp(z)*k(-1)^alpha + u;
+c+k=y+(1-delta)*k(-1);
+z=rho*z(-1)+e;
+end;
+initval; z=0; k=28; c=2.3; y=3; end;
+shocks; var e; stderr 0.007; var u; stderr 0.01; end;
+stoch_simul(order=2, irf=0);
+stoch_simul(order=2, irf=0, pruning) y c;
+stoch_simul(order=1, periods=200, irf=0);
+options_.periods=0;
+stoch_simul(order=1, irf=0, hp_filter=1600);
+stoch_simul(order=1, irf=0, nomoments);
+stoch_simul(order=1, irf=0, nocorr, nofunctions, ar=2);
+stoch_simul(order=1, noprint, irf=0);

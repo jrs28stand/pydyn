@@ -28,6 +28,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import linalg
 
+from .dynare_bugs import dynare_bug
 from .perturbation import dr_ordering, first_order
 
 H_STEP = 1e-30
@@ -39,6 +40,16 @@ class ParamsDerivsError(RuntimeError):
 
 _NOT_ANALYTIC = {"abs", "sign", "max", "min", "_lt", "_gt", "_le", "_ge", "_eq", "_ne", "erf", "erfc", "normcdf", "round",
                  "floor", "ceil", "mod"}
+
+
+def one_endogenous_stop(model):
+    """``identification.legacy_dynamic_g1``: with one endogenous variable ``find(M_.lead_lag_incidence')'`` is a column, so
+    ``[idx 3*M_.endo_nbr+(1:exo_nbr)]`` stops in Dynare (bug ident-one-endogenous).  Every caller of
+    ``get_perturbation_params_derivs.m`` and ``get_jacobians.m`` comes here."""
+    k = int(np.count_nonzero(model.lead_lag_incidence))
+    if model.n_endo == 1 and k > 1 and dynare_bug("ident-one-endogenous",
+                                                  bool(getattr(model, "_replicate_dynare_bugs", False)), model):
+        raise ParamsDerivsError(f"horizontal dimensions mismatch ({k}x1 vs 1x{model.n_exo + len(model.exo_det_names)})")
 
 
 def _check_analytic(model):
@@ -169,6 +180,7 @@ def perturbation_params_derivs(model, indpmodel, indpstderr=(), indpcorr=(), ys=
     [endo x nspred x totparam], ``dghu`` [endo x exo x totparam] (zero pages for the stderr and corr parameters, as Dynare), ``dOm`` [endo x endo x totparam] (DR order),
     and ``dg1`` [endo x (3 endo + exo) x modparam] (total derivative of the dynamic Jacobian, columns
     [y(-1) y y(+1) exo] in declaration order, rows equations)."""
+    one_endogenous_stop(model)
     if order != 1:
         raise NotImplementedError("get_perturbation_params_derivs: orders 2 and 3 are not ported")
     if model.n_exo_det:

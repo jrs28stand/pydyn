@@ -96,7 +96,9 @@ def expand(name, keys, alts, seen=None):
 
 #: grammar rule name -> statementName of the JSON, where they differ
 JSON_NAME = {"smoother2histval": "smoother_2_histval", "occbin_write_regimes": "occbin_write_regimes_xls",
-             "prior_function": "prior_posterior_function", "posterior_function": "prior_posterior_function"}
+             "prior_function": "prior_posterior_function", "posterior_function": "prior_posterior_function",
+             **{"ms_" + k: "ms_sbvar_" + k for k in ("estimation", "simulation", "compute_mdd", "compute_probabilities", "irf", "forecast",
+                                                     "variance_decomposition")}}
 
 
 def statements(src):

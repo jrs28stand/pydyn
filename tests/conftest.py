@@ -78,3 +78,27 @@ def _octave_mode_function(request):
         return
     with ctx:
         yield
+
+
+# ------------------------------------------------------------------------------------------------ Dynare's density grid
+@pytest.fixture(scope="module")
+def dynare_density_grid():
+    """The default mode corrects ``kernel-density-grid-shift``, so its density curves are not Octave's.  Modules whose references hold
+    densities take Dynare's grid (this one bug, no other) and go on comparing every field: ``pytestmark = pytest.mark.usefixtures(...)``.
+    The correction itself: tests/test_kernel_density_grid.py."""
+    from pydyn import posterior
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(posterior, "_grid_steps", lambda ng, replicate, run=None: ng)
+        yield
+
+
+# ------------------------------------------------------------------------------------------------ Dynare's order-3 autocovariances
+@pytest.fixture(scope="module")
+def dynare_order3_autocovariances():
+    """The default corrects ``pruned-order3-autocovariances``, so the order-3 autocovariances are not Octave's.  Modules whose references
+    hold them leave out this one correction: ``pytestmark`` or ``usefixtures``.  The correction itself:
+    tests/test_bug_pruned_order3_autocovariances.py."""
+    from pydyn import pruned_moments
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pruned_moments, "use_complete", lambda omitted, Var_y, replicate: False)
+        yield

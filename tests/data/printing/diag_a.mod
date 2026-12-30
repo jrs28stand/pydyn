@@ -1,0 +1,10 @@
+var c k y z; varexo e; parameters alpha beta delta rho;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.9;
+model;
+[name='euler'] 1/c=beta/c(+1)*(alpha*y(+1)/k+1-delta);
+[name='res'] c+k=y+(1-delta)*k(-1);
+[name='res2'] 2*c+2*k=2*y+2*(1-delta)*k(-1);
+z=rho*z(-1)+e;
+end;
+initval; z=0; k=28; c=2.3; y=3; end;
+model_diagnostics;

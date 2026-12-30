@@ -48,7 +48,7 @@ accepted (a wrong file whose --known entry has "accepted": who decided and when)
 port-error (the port failed or wrote an unreadable result), compare-error (the comparator itself failed or cannot compare a
 field: never the port's fault; the message is kept), dynare-failed (Dynare itself failed or timed out in the reference run), xfail
 (Dynare's own expected failure), no-comparison, excluded (out of scope for the port: heterogeneous-agent tests, a built-in entry (ids with a ``heterogeneity`` path component, or
-whose reference holds M_.heterogeneity / oo_.heterogeneity; switch back on with --include-heterogeneity), and the tests a port's
+whose reference holds M_.heterogeneity / oo_.heterogeneity; only when the port refuses them or wrote no result; --include-heterogeneity counts those too), and the tests a port's
 ``--scope`` file lists that the port refuses; left out of totals and timing; see rule 6 below).  ``--known`` is a json {id: {"class": ..., "note": ...}} of explained differences (Dynare
 quirks ...): they are printed beside the file in the report, and the verdict stays "wrong" unless the entry is "accepted".
 """
@@ -64,6 +64,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from scipy import sparse
 from scipy.io import loadmat
 
 ATOL = 1e-10
@@ -102,7 +103,27 @@ def under(p, prefixes):
 # ------------------------------------------------------------------------------------------ reading
 def load_mat(path):
     d = loadmat(path, squeeze_me=True, struct_as_record=False)
-    return d.get("oo_"), d.get("M_"), d.get("options_")
+    return tuple(_no_sparse(d.get(k)) for k in ("oo_", "M_", "options_"))
+
+
+def _no_sparse(x):
+    """Sparse matrices (heterogeneous agents) in a form that :func:`compare` reads: small ones in full (as tools/accept_save.m stores them), large
+    ones as the table [size; row, column, value] of their entries."""
+    if is_struct(x):
+        for k in fields_of(x):
+            v = getattr(x, k)
+            if is_struct(v) or sparse.issparse(v) or (isinstance(v, np.ndarray) and v.dtype == object):
+                setattr(x, k, _no_sparse(v))
+    elif sparse.issparse(x):
+        if np.prod(x.shape) <= 1e6:
+            return np.asarray(x.todense())
+        c = sparse.coo_matrix(sparse.csc_matrix(x))
+        o = np.lexsort((c.row, c.col))
+        return np.vstack([[*x.shape, 0.0], np.c_[c.row[o], c.col[o], c.data[o]]])
+    elif isinstance(x, np.ndarray) and x.dtype == object:
+        for i in range(x.size):
+            x.flat[i] = _no_sparse(x.flat[i])
+    return x
 
 
 def fields_of(s):
@@ -250,7 +271,7 @@ def cmp_any(a, b, rtol, atol=ATOL, where=""):
 
 # ------------------------------------------------------------------------------------------ what the reference says about the run
 HETEROGENEITY_FEATURE = "heterogeneous-agent models (heterogeneity_dimension / heterogeneity blocks, heterogeneity_solve, ...)"
-HETEROGENEITY_REASON = "no port supports them yet; excluded whatever the port reported (built-in entry, switch off with --include-heterogeneity)"
+HETEROGENEITY_REASON = "this port refuses them or wrote no result (built-in entry; a port that runs them is compared; --include-heterogeneity counts the refusals)"
 
 
 def load_scope(path):
@@ -652,15 +673,15 @@ def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=(), r
             out["verdict"], out["detail"] = "compare-error", f"cannot read the Dynare reference .mat: {type(e).__name__}: {str(e)[:160]}"
             return out
         het = het or is_heterogeneity(tid, ref_oo, ref_M)
-    if het and not include_heterogeneity:
-        out["verdict"], out["detail"] = EXCLUDED, "heterogeneous-agent model: excluded until a port supports them (Dynare reference: " + ref_json["status"] + ")"
+    pj = port_dir / f"{tid}.json"
+    if het and not include_heterogeneity and (json.loads(pj.read_text()).get("status") == "refused" if pj.exists() else ref_json["status"] == "ok"):
+        out["verdict"], out["detail"] = EXCLUDED, "heterogeneous-agent model, which this port does not run (Dynare reference: " + ref_json["status"] + ")"
         out["feature"], out["reason"] = HETEROGENEITY_FEATURE, HETEROGENEITY_REASON
         return out
     if ref_json["status"] != "ok":
         out["verdict"] = {"xfail": "xfail", "xfail-passed": "xfail", "m-runner": "no-comparison"}.get(ref_json["status"], "dynare-failed")
         out["detail"] = ref_json.get("message", "") or ref_json["status"]
         return out
-    pj = port_dir / f"{tid}.json"
     if not pj.exists():
         out["verdict"], out["detail"] = "port-error", "the port wrote no result for this test"
         return out
@@ -750,7 +771,7 @@ Everything below is read from Dynare's *reference* run, never from the port, so 
    estimations on a random objective (particle filter; simulated method of moments, recognised from the reference log).  Order-1 IRFs and theoretical moments are now **compared** for every port (before, all `irfs` were treated as random).
 5. **Bookkeeping fields are never compared**: wall-clock (`runtime`, `elapsed`, `cputime`, `duration`, `time`, ...) and the optimiser's own `optimization_info.{iterations,funcCount,exitflag,message,...}`.
 6. **Excluded (out of scope for a port).**  Heterogeneous-agent tests (ids with a `heterogeneity` path component, or whose reference has `M_.heterogeneity` / `oo_.heterogeneity`) get the verdict `excluded`
-   whatever the port reported (a built-in entry; `--include-heterogeneity` compares them as normal once a port supports them).  A port can park further Dynare features with its own scope file,
+   when the port refuses them or wrote no result (a built-in entry, off with `--include-heterogeneity`); a port that runs them is compared as usual.  A port can park further Dynare features with its own scope file,
    `--scope tools/accept_scope_<port>.json` (a per-port decision: another port may implement what this one parks):
    `{"entries": [{"feature": "<the missing Dynare feature, in plain words>", "reason": "<why it is parked>", "ids": ["<test id or fnmatch pattern>", ...], "expect": "<optional regex the refusal message must match>"}]}`.
    A listed test that the port **refuses** (status `refused`, message matching `expect` if given) is `excluded`, with the feature and the reason in the report; excluded tests are left out of the totals, the folder table and the timing,
@@ -811,7 +832,7 @@ def report(results, known, ref_dir, name, out_path, scope=()):
             bf[(r.get("feature", HETEROGENEITY_FEATURE), r.get("reason", HETEROGENEITY_REASON))].append(r)
         L += ["", f"## Excluded: out of scope for this port ({len(excl)} files)\n",
               "Left out of the totals, folder table and timing.  A scope entry excludes a test only when the port refuses it; "
-              "heterogeneous-agent tests are a built-in entry (excluded whatever the port reported).  Dynare's own status in brackets.\n"]
+              "heterogeneous-agent tests are a built-in entry (excluded when the port refuses them).  Dynare's own status in brackets.\n"]
         for (feat, why), rs in sorted(bf.items(), key=lambda kv: -len(kv[1])):
             L += [f"### {feat} ({len(rs)} files)\n", f"Reason: {why}\n"] + [f"- {r['file']} [{r['dynare_status']}]" for r in rs] + [""]
     flags = [r for r in results if r.get("scope_flag")]
@@ -906,7 +927,7 @@ def main(argv=None):
     ap.add_argument("--name", default="the port")
     ap.add_argument("--verdicts", help="where to write the per-file verdicts json (default: <port_dir>/_verdicts.json)")
     ap.add_argument("--scope", help="the port's scope file (tools/accept_scope_<port>.json): tests it refuses on purpose are `excluded` with the feature and reason")
-    ap.add_argument("--include-heterogeneity", action="store_true", help="compare heterogeneous-agent tests instead of excluding them")
+    ap.add_argument("--include-heterogeneity", action="store_true", help="also count the heterogeneous-agent tests that the port refuses")
     a = ap.parse_args(argv)
     ref, port = Path(a.ref), Path(a.port_dir)
     known = json.loads(Path(a.known).read_text()) if Path(a.known).exists() else {}

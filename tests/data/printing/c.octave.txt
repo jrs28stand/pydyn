@@ -1,0 +1,285 @@
+STEADY-STATE RESULTS:
+
+y  		 0
+pi 		 0
+r  		 0
+u  		 0
+
+EIGENVALUES:
+         Modulus             Real        Imaginary
+             0.7              0.7                0
+           1.078            1.056           0.2178
+           1.078            1.056          -0.2178
+
+There are 2 eigenvalue(s) larger than 1 in modulus for 2 forward-looking variable(s).
+The order and rank conditions are verified.
+
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   1
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables         e_u       e_r
+e_u          0.000100  0.000000
+e_r          0.000000  0.000025
+
+
+
+MOMENTS OF SIMULATED VARIABLES
+VARIABLE              MEAN       STD. DEV.        VARIANCE        SKEWNESS        KURTOSIS
+y                -0.003039        0.060338        0.003641        0.060647        0.073556
+pi                0.001248        0.022711        0.000516       -0.096554        0.041258
+
+
+AUTOCORRELATION OF SIMULATED VARIABLES
+VARIABLE         1       2       3       4       5
+y           0.6609  0.4935  0.3873  0.2323  0.0917
+pi          0.6707  0.5104  0.3853  0.2264  0.0877
+
+
+
+VARIANCE DECOMPOSITION SIMULATING ONE SHOCK AT A TIME (in percent)
+                   e_u               e_r  Tot. lin. contr.
+y               100.97              0.47            101.44
+pi              100.22              0.03            100.25
+Note: numbers do not add up to 100 due to non-zero correlation of simulated shocks in small samples
+
+Initial value of the log posterior (or likelihood): 810.0944
+-----------------
+f at the beginning of new iteration,      -810.0943514609
+Predicted improvement:   237510.304561374
+lambda =          1; f =          454.0628054
+lambda =    0.33333; f =          126.2860224
+lambda =    0.11111; f =         -180.2226860
+lambda =   0.037037; f =         -425.4292457
+lambda =   0.012346; f =         -612.6554198
+lambda =  0.0041152; f =         -763.5632812
+lambda =  0.0013717; f =         -867.2258616
+lambda = 0.00045725; f =         -890.7119817
+Norm of dx     6.8922
+----
+Improvement on iteration 1 =       80.617630243
+normal step
+-----------------
+f at the beginning of new iteration,      -890.7119817039
+Predicted improvement:      192.844528707
+lambda =          1; f =         -615.3524962
+lambda =    0.33333; f =         -715.6547958
+lambda =    0.11111; f =         -814.4707089
+lambda =   0.037037; f =         -873.0760304
+lambda =   0.012346; f =         -889.8327652
+lambda =  0.0041152; f =         -891.5397912
+Norm of dx    0.19625
+----
+Improvement on iteration 2 =        0.827809482
+normal step
+-----------------
+f at the beginning of new iteration,      -891.5397911862
+Predicted improvement:       68.762369599
+lambda =          1; f =         -923.5686029
+lambda =    0.33333; f =         -942.5897307
+lambda =    0.64439; f =         -987.0435482
+lambda =     1.2457; f =         -494.0515652
+lambda =     0.8388; f =         -985.4826514
+lambda =     1.0635; f =         -867.7425588
+lambda =    0.92232; f =         -964.2468320
+Norm of dx    0.13606
+----
+Improvement on iteration 3 =       95.503756990
+warning: possible inaccuracy in H matrix
+-----------------
+f at the beginning of new iteration,      -987.0435481763
+Predicted improvement:       86.897773657
+lambda =          1; f =         -987.0435435
+lambda =    0.33333; f =         -373.8097153
+lambda =    0.11111; f =         -986.1008108
+lambda =   0.037037; f =         -991.9073308
+lambda =   0.071599; f =         -992.5630891
+Norm of dx    0.23652
+----
+Improvement on iteration 4 =        5.519540903
+normal step
+-----------------
+f at the beginning of new iteration,      -992.5630890792
+Predicted improvement:        1.604746661
+lambda =          1; f =         -994.9854062
+lambda =     1.9332; f =         -995.7612678
+Norm of dx  0.0052815
+----
+Improvement on iteration 5 =        3.198178722
+normal step
+-----------------
+f at the beginning of new iteration,      -995.7612678010
+Predicted improvement:        1.309663827
+lambda =          1; f =         -997.2873406
+Norm of dx  0.0037461
+----
+Improvement on iteration 6 =        1.526072751
+normal step
+-----------------
+f at the beginning of new iteration,      -997.2873405524
+Predicted improvement:        0.074873930
+lambda =          1; f =         -997.3434529
+Norm of dx  0.0014395
+----
+Improvement on iteration 7 =        0.056112322
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3434528746
+Predicted improvement:        0.004799968
+lambda =          1; f =         -997.3487660
+Norm of dx  0.0004044
+----
+Improvement on iteration 8 =        0.005313128
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3487660021
+Predicted improvement:        0.000691585
+lambda =          1; f =         -997.3499345
+lambda =     1.9332; f =         -997.3506950
+lambda =     3.7372; f =         -997.3512517
+Norm of dx 0.00040981
+----
+Improvement on iteration 9 =        0.002485663
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3512516647
+Predicted improvement:        0.000891023
+lambda =          1; f =         -997.3523986
+Norm of dx 0.00058302
+----
+Improvement on iteration 10 =        0.001146963
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3523986281
+Predicted improvement:        0.000169367
+lambda =          1; f =         -997.3525390
+Norm of dx  0.0002598
+----
+Improvement on iteration 11 =        0.000140365
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3525389933
+Predicted improvement:        0.000001261
+lambda =          1; f =         -997.3525424
+lambda =     1.9332; f =         -997.3525431
+lambda =     3.7372; f =         -997.3525379
+lambda =     2.5164; f =         -997.3525424
+Norm of dx 7.7963e-06
+----
+Improvement on iteration 12 =        0.000004127
+normal step
+-----------------
+f at the beginning of new iteration,      -997.3525431207
+Predicted improvement:        0.000001337
+lambda =          1; f =         -997.3525424
+lambda =    0.33333; f =         -997.3525432
+lambda =    0.11111; f =         -997.3525432
+lambda =   0.037037; f =         -997.3525431
+lambda =   0.012346; f =         -997.3525431
+lambda =  0.0041152; f =         -997.3525431
+lambda =  0.0013717; f =         -997.3525431
+lambda = 0.00045725; f =         -997.3525431
+lambda = 0.00015242; f =         -997.3525431
+lambda = 5.0805e-05; f =         -997.3525431
+lambda = 1.6935e-05; f =         -997.3525431
+lambda =  5.645e-06; f =         -997.3525431
+lambda = 1.8817e-06; f =         -997.3525431
+Norm of dx 6.5849e-06
+----
+Improvement on iteration 13 =        0.000000068
+improvement < crit termination
+normal step
+
+Final value of minus the log posterior (or likelihood):-997.352543 
+
+RESULTS FROM POSTERIOR ESTIMATION
+parameters
+           prior mean     mode    s.d.  prior pstdev
+
+rho            0.6000   0.6976  0.0036   beta 0.1000 
+kap            0.1000   0.0842  0.0265   gamm 0.0300 
+
+standard deviation of shocks
+           prior mean     mode    s.d.  prior pstdev
+
+e_u            0.0100   0.0088  0.0013   invg    Inf 
+e_r            0.0100   0.0046  0.0003   invg    Inf 
+
+
+Log data density [Laplace approximation] is 975.916471.
+
+Estimation::mcmc: Multiple chains mode.
+Estimation::mcmc: Searching for initial values...
+Estimation::mcmc: Initial values found!
+
+Estimation::mcmc: Write details about the MCMC... Ok!
+Estimation::mcmc: Details about the MCMC are available in c/metropolis/c_mh_history_0.mat
+
+RW Metropolis-Hastings (1/2) Current acceptance ratio 0.450   5% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.500  10% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.517  15% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.487  20% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.440  25% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.425  30% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.429  35% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.438  40% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.411  45% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.395  50% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.386  55% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.392  60% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.392  65% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.393  70% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.393  75% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.394  80% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.400  85% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.408  90% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.405  95% doneRW Metropolis-Hastings (1/2) Current acceptance ratio 0.410 100% done
+RW Metropolis-Hastings (2/2) Current acceptance ratio 0.500   5% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.450  10% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.383  15% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.388  20% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.420  25% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.392  30% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.393  35% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.381  40% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.367  45% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.380  50% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.391  55% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.392  60% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.396  65% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.400  70% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.397  75% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.409  80% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.406  85% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.394  90% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.397  95% doneRW Metropolis-Hastings (2/2) Current acceptance ratio 0.393 100% done
+
+Estimation::mcmc: Number of mh files: 1 per block.
+Estimation::mcmc: Total number of generated files: 2.
+Estimation::mcmc: Total number of iterations: 400.
+Estimation::mcmc: Current acceptance ratio per chain:
+                                                       Chain  1: 41%
+                                                       Chain  2: 39.25%
+Estimation::mcmc: Total number of MH draws per chain: 400.
+Estimation::mcmc: Total number of generated MH files: 1.
+Estimation::mcmc: I'll use mh-files 1 to 1.
+Estimation::mcmc: In MH-file number 1 I'll start at line 201.
+Estimation::mcmc: Finally I keep 200 draws per chain.
+
+
+
+MCMC Inefficiency factors per block
+Parameter       Block 1     Block 2
+SE_e_u            6.608       4.980
+SE_e_r           15.130      13.284
+rho               3.136       7.898
+kap               6.603       5.350
+
+marginal density: I'm computing the posterior mean and covariance...  Done!
+marginal density: I'm computing the posterior log marginal density (modified harmonic mean)... Done!
+
+
+ESTIMATION RESULTS
+
+Log data density (Modified Harmonic Mean) is 975.721387.
+parameters
+             prior mean   post. mean        90% HPD interval    prior       pstdev
+
+rho               0.600       0.6980      0.6934      0.7038     beta       0.1000
+kap               0.100       0.0979      0.0471      0.1363     gamm       0.0300
+
+standard deviation of shocks
+             prior mean   post. mean        90% HPD interval    prior       pstdev
+
+e_u               0.010       0.0095      0.0071      0.0114     invg          Inf
+e_r               0.010       0.0045      0.0040      0.0049     invg          Inf
+Taking posterior subdraws...   1% doneTaking posterior subdraws...   2% doneTaking posterior subdraws...   4% doneTaking posterior subdraws...   5% doneTaking posterior subdraws...   6% doneTaking posterior subdraws...   8% doneTaking posterior subdraws...   9% doneTaking posterior subdraws...  10% doneTaking posterior subdraws...  11% doneTaking posterior subdraws...  12% doneTaking posterior subdraws...  14% doneTaking posterior subdraws...  15% doneTaking posterior subdraws...  16% doneTaking posterior subdraws...  18% doneTaking posterior subdraws...  19% doneTaking posterior subdraws...  20% doneTaking posterior subdraws...  21% doneTaking posterior subdraws...  22% doneTaking posterior subdraws...  24% doneTaking posterior subdraws...  25% doneTaking posterior subdraws...  26% doneTaking posterior subdraws...  28% doneTaking posterior subdraws...  29% doneTaking posterior subdraws...  30% doneTaking posterior subdraws...  31% doneTaking posterior subdraws...  32% doneTaking posterior subdraws...  34% doneTaking posterior subdraws...  35% doneTaking posterior subdraws...  36% doneTaking posterior subdraws...  38% doneTaking posterior subdraws...  39% doneTaking posterior subdraws...  40% doneTaking posterior subdraws...  41% doneTaking posterior subdraws...  42% doneTaking posterior subdraws...  44% doneTaking posterior subdraws...  45% doneTaking posterior subdraws...  46% doneTaking posterior subdraws...  48% doneTaking posterior subdraws...  49% doneTaking posterior subdraws...  50% doneTaking posterior subdraws...  51% doneTaking posterior subdraws...  52% doneTaking posterior subdraws...  54% doneTaking posterior subdraws...  55% doneTaking posterior subdraws...  56% doneTaking posterior subdraws...  57% doneTaking posterior subdraws...  59% doneTaking posterior subdraws...  60% doneTaking posterior subdraws...  61% doneTaking posterior subdraws...  62% doneTaking posterior subdraws...  64% doneTaking posterior subdraws...  65% doneTaking posterior subdraws...  66% doneTaking posterior subdraws...  68% doneTaking posterior subdraws...  69% doneTaking posterior subdraws...  70% doneTaking posterior subdraws...  71% doneTaking posterior subdraws...  72% doneTaking posterior subdraws...  74% doneTaking posterior subdraws...  75% doneTaking posterior subdraws...  76% doneTaking posterior subdraws...  78% doneTaking posterior subdraws...  79% doneTaking posterior subdraws...  80% doneTaking posterior subdraws...  81% doneTaking posterior subdraws...  82% doneTaking posterior subdraws...  84% doneTaking posterior subdraws...  85% doneTaking posterior subdraws...  86% doneTaking posterior subdraws...  88% doneTaking posterior subdraws...  89% doneTaking posterior subdraws...  90% doneTaking posterior subdraws...  91% doneTaking posterior subdraws...  92% doneTaking posterior subdraws...  94% doneTaking posterior subdraws...  95% doneTaking posterior subdraws...  96% doneTaking posterior subdraws...  98% doneTaking posterior subdraws...  99% doneTaking posterior subdraws... 100% done
+Estimation::mcmc: Smoothed variables
+Estimation::mcmc: Smoothed variables, done!
+Estimation::mcmc: Smoothed shocks
+Estimation::mcmc: Smoothed shocks, done!
+Estimation::mcmc: Trend coefficients
+Estimation::mcmc: Trend coefficients, done!
+Estimation::mcmc: Init State
+Estimation::mcmc: Init State, done!
+Estimation::mcmc: Smoothed constant
+Estimation::mcmc: Smoothed constant, done!
+Estimation::mcmc: Smoothed trend
+Estimation::mcmc: Smoothed trend, done!
+Estimation::mcmc: Updated Variables
+Estimation::mcmc: Updated Variables, done!
+Estimation::mcmc: Forecasted variables (mean)
+Estimation::mcmc: Forecasted variables (mean), done!
+Estimation::mcmc: Forecasted variables (point)
+Estimation::mcmc: Forecasted variables (point), done!

@@ -1,0 +1,12 @@
+var y pi r u; varexo e_u; parameters bet kap sig phi rho;
+bet=0.99; kap=0.1; sig=1; phi=1.5; rho=0.7;
+model(linear);
+y = y(+1) - (r - pi(+1))/sig;
+pi = bet*pi(+1) + kap*y + u;
+r = phi*pi;
+u = rho*u(-1) + e_u;
+end;
+shocks; var e_u; stderr 0.01; end;
+optim_weights; y 1; pi 2; end;
+osr_params phi;
+osr(irf=0, order=1) y pi;

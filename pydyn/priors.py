@@ -40,6 +40,11 @@ class PriorError(ValueError):
     pass
 
 
+def _reflapack():
+    from . import reflapack
+    return reflapack
+
+
 # ------------------------------------------------------------------ (mean, variance) -> hyper-parameters
 def beta_specification(mu, sigma2, lb=0.0, ub=1.0):
     """Shape parameters (a, b) of a beta distribution on [lb, ub]."""
@@ -67,6 +72,10 @@ def gamma_specification(mu, sigma2, lb=0.0):
 
 
 def _ig1fun(nu, mu2, sigma2):
+    if _reflapack().exact():
+        # std::lgamma and the C library's logarithm: the root at machine precision depends on the last digits
+        from .octave_specfun import _log, gammaln as lgam
+        return _log(2 * mu2) - _log((sigma2 + mu2) * (nu - 2)) + 2 * (lgam(nu / 2) - lgam((nu - 1) / 2))
     return np.log(2 * mu2) - np.log((sigma2 + mu2) * (nu - 2)) + 2 * (gammaln(nu / 2) - gammaln((nu - 1) / 2))
 
 
@@ -439,7 +448,7 @@ class Prior:
         return self._logpdf_each_np(x)
 
     def __getstate__(self):
-        return {k: v for k, v in self.__dict__.items() if k not in ("_plan", "_plan_density", "_plan_last")}         # functions made on the spot do not travel
+        return {k: v for k, v in self.__dict__.items() if k not in ("_plan", "_plan_density", "_plan_last", "_bounds_kept")}         # functions made on the spot do not travel
 
     def _density_plan(self):
         """One function of a float per element, with the terms that do not depend on the parameter worked out, and the elements of
@@ -602,6 +611,14 @@ class Prior:
     def bounds(self, prior_trunc=0.0):
         """Support of each prior (``prior_bounds.m``); with ``prior_trunc`` > 0 the quantiles
         ``prior_trunc`` and ``1 - prior_trunc``."""
+        from . import reflapack as _rl
+        key = (prior_trunc, _rl.exact(), *(a.tobytes() for a in (self.shape, self.p3, self.p4, self.p6, self.p7)))
+        kept = self.__dict__.get("_bounds_kept")            # (identification asks at every prior draw)
+        if kept is None or kept[0] != key:
+            kept = self.__dict__["_bounds_kept"] = (key, *self._bounds(prior_trunc))
+        return kept[1].copy(), kept[2].copy()
+
+    def _bounds(self, prior_trunc):
         n = len(self)
         lb, ub = np.full(n, -np.inf), np.full(n, np.inf)
         q = prior_trunc

@@ -144,7 +144,7 @@ def test_estimation_writes_the_mode_file_and_reads_it_back(tmp_path):
     mf = tmp_path / "a" / "Output" / "a_mode.mat"
     d = loadmat(mf, squeeze_me=True)
     names = [str(x) for x in np.atleast_1d(d["parameter_names"])]
-    assert names == ["SE_e", "rho"]
+    assert names == ["stderr e", "rho"]          # bayestopt_.name of Dynare 7.2
     np.testing.assert_allclose(d["xparam1"], np.asarray(r.oo_["posterior"]["optimization"]["mode"]).ravel(), rtol=1e-12)
     assert d["hh"].shape == (2, 2) and np.isfinite(float(d["fval"]))
     (tmp_path / "b.mod").write_text(DATA_AR + "estimation(datafile=data, mode_compute=0, mode_file='a/Output/a_mode', nograph, order=1);\n")
@@ -214,7 +214,7 @@ def test_estimation_without_estimated_params_and_filter_initial_state_with_the_d
     block is the smoother at the calibration, here with filter_initial_state and kalman_algo 1 to 4 (diffuse ones applying T twice
     to the prescribed state in the diffuse phase).  Dynare 7.2 under Octave 8.4 (last statement, kalman_algo=4):
     oo_.Smoother.Init_State.m = 0.008861811422829371, oo_.SmoothedVariables.m(1:3) = [0.00548296 0.00756979 0.0190458].  pydyn gives
-    these with replicate_dynare_bugs=True; by default it corrects the period-0 state (README, Dynare bugs pydyn corrects) and
+    these with replicate_dynare_bugs=True; by default it corrects the period-0 state (docs/DYNARE_BUGS.md) and
     nothing else changes."""
     (tmp_path / "kalman_initial_state").mkdir()
     (tmp_path / "fs2000").mkdir()
@@ -314,12 +314,15 @@ def test_isequaln_treats_nan_as_equal():
     assert [bool(I.base.vars[k]) for k in ("r1", "r2", "r3", "r4", "r5", "r6")] == [False, True, False, True, False, True]
 
 
-def test_skew_entries_in_estimated_params_are_refused_not_read_as_stderr():
-    """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON; pydyn's entry keys would
-    otherwise read it as `stderr eta_a`."""
-    import pytest
+def test_skew_entries_in_estimated_params_are_not_read_as_stderr():
+    """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON, and the keys of `stderr eta_a` otherwise: two
+    different parameters."""
     from pydyn.declared import Declared
-    with pytest.raises(NotImplementedError, match="skew_exo"):
-        Declared(None).execute({"statementName": "estimated_params", "params": [{"var": "eta_a", "type": "skewness", "init_val": "NaN", "lower_bound": "(-Inf)",
-                                "upper_bound": "Inf", "prior_distribution": 3, "mean": "1", "std": "0.10", "p3": "NaN",
-                                "p4": "NaN", "jscale": "NaN"}]})
+    d = Declared(None)
+    e = {"var": "eta_a", "init_val": "NaN", "lower_bound": 0, "upper_bound": 1, "prior_distribution": 3, "mean": 1, "std": 0.1, "p3": "NaN",
+         "p4": "NaN", "jscale": "NaN"}
+    d.execute({"statementName": "estimated_params", "params": [{**e, "type": "skewness"}, e]})
+    d.execute({"statementName": "estimated_params_init", "params": [{"var": "eta_a", "type": "skewness", "init_val": 0.5}]})
+    assert [x["init_val"] for x in d.estimated][0] == 0.5 and d.estimated[1]["init_val"] != 0.5
+    d.execute({"statementName": "estimated_params_remove", "params": [{"var": "eta_a"}]})
+    assert [x.get("type") for x in d.estimated] == ["skewness"]

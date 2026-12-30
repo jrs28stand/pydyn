@@ -235,10 +235,14 @@ SIMUL_ILU = {"type": "ilutp", "droptol": 1e-12, "udiag": True}
 STEADY_ILU = {"type": "ilutp", "droptol": 1e-10, "udiag": True}
 
 
+#: lin_solve.m: below this norm of the right-hand side the solution is taken as zero
+LIN_SOLVE_ZERO = float(np.sqrt(_EPS))
+
+
 def zero_step(b, o):
     """lin_solve.m's ``if norm(b) < sqrt(eps), x = 0``: True where the step is zero.  With ``dynatol.f`` below that and a residual that
     has not met it, Newton's method would stand still (registered bug lin-solve-zero-step)."""
-    if not np.linalg.norm(b) < np.sqrt(_EPS):
+    if not np.linalg.norm(b) < LIN_SOLVE_ZERO:
         return False
     tolf = o.get("dynatol.f")
     if tolf is not None and np.max(np.abs(b), initial=0.0) >= tolf:

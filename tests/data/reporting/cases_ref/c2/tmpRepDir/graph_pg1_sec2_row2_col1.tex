@@ -1,0 +1,72 @@
+% Graph Object written DATE
+\begin{tikzpicture}[baseline]\begin{axis}[%
+xminorticks=true,
+yminorticks=true,
+xticklabels={2001y,2005y,},
+xtick={1,5},
+y tick label style={
+/pgf/number format/.cd,
+fixed,
+zerofill,
+precision=0,
+/tikz/.cd
+},
+x tick label style={rotate=0.000000},
+width=6.000000in,
+height=4.500000in,
+scale only axis,
+unbounded coords=jump,
+axis lines=box,
+enlarge x limits=false,
+enlarge y limits=true,
+xmin = 1,
+xmax = 5,
+legend style={draw=none,font=\tiny,legend columns=-1,},
+legend pos=south east,
+tick label style={font=\normalsize},
+xmajorgrids=true,
+ymajorgrids=true,
+]
+%series a_one
+\addplot[ybar,ybar legend,color=red,fill=gray,line width=3.000000pt,opacity=0.5]
+table[row sep=crcr]{
+x y\\
+1 1.500000\\
+2 3.000000\\
+3 4.500000\\
+4 6.000000\\
+5 7.500000\\
+};
+\addlegendentry{bars\_here}
+%series a_two
+\addplot[color=blue,dotted,line width=2.000000pt,line join=round,mark=square*,mark size=2.500000,every mark/.append style={draw=blue,fill=blue}]
+table[row sep=crcr]{
+x y\\
+1 -2.000000\\
+2 -1.000000\\
+3 0.000000\\
+4 1.000000\\
+5 2.000000\\
+};
+\addlegendentry{a\_two}
+%series a_two
+\addplot[color=black,,line width=0.500000pt,line join=round,mark=o,mark size=1.000000,every mark/.append style={draw=green,fill=red}]
+table[row sep=crcr]{
+x y\\
+1 -2.000000\\
+2 -1.000000\\
+3 0.000000\\
+4 1.000000\\
+5 2.000000\\
+};
+\addlegendentry{a\_two}
+%Horizontal Line
+\begin{pgfonlayer}{axis lines}
+\addplot[color=red,solid,line width=0.500000pt,line join=round]coordinates {(\pgfkeysvalueof{/pgfplots/xmin},2.500000)(\pgfkeysvalueof{/pgfplots/xmax},2.500000)};
+\end{pgfonlayer}
+%Vertical Line
+\begin{pgfonlayer}{axis lines}
+\draw[color=black,dashed,line width=0.500000pt,line join=round](axis cs:3,\pgfkeysvalueof{/pgfplots/ymin}) -- (axis cs:3,\pgfkeysvalueof{/pgfplots/ymax});
+\end{pgfonlayer}
+\end{axis}
+\end{tikzpicture}%

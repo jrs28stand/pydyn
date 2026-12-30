@@ -1,0 +1,12 @@
+var y pi r u; varexo e_u; parameters bet kap rho;
+bet=0.99; kap=0.1; rho=0.7;
+model(linear);
+pi = bet*pi(+1) + kap*y + u;
+y = y(+1) - (r - pi(+1));
+u = rho*u(-1) + e_u;
+end;
+shocks; var e_u; stderr 0.01; end;
+planner_objective pi^2 + y^2;
+ramsey_model(planner_discount=0.99);
+stoch_simul(order=1, irf=0);
+evaluate_planner_objective;

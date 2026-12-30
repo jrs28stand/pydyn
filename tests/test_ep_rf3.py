@@ -26,7 +26,8 @@ def runs(tmp_path_factory):
     for c in CASES:
         shutil.copy(REF / f"{c}.mod", d / f"{c}.mod")
         shutil.copy(REF / "fsdat_simul.m", d / "fsdat_simul.m")
-        out[c] = pydyn.dynare(d / f"{c}.mod")
+        # the variances Dynare leaves at zero with smoother_redux (smoother-redux-zero-variances) are compared as Dynare gives them
+        out[c] = pydyn.dynare(d / f"{c}.mod", replicate_dynare_bugs=c == "smoother_redux_fs")
     return out
 
 
@@ -56,6 +57,7 @@ def test_matlab_variables(runs, case):
         if n.startswith("oo") and r.dtype.names:       # the saved copies of oo_: the fields filled at the time (initval_series is skipped)
             r = r[[f for f in r.dtype.names if f != "initval_series"]]
         T._diff(r, ws[n], n, out, TOL.get(case, 1e-6))
+    out = [d for d in out if not d[0].endswith(".initval_series")]                # an empty dseries in the saved copy
     assert not out, out
 
 

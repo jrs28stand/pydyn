@@ -1,0 +1,117 @@
+Final value of minus the log posterior (or likelihood):-994.407535 
+
+RESULTS FROM POSTERIOR ESTIMATION
+parameters
+           prior mean     mode    s.d.  prior pstdev
+
+rho            0.6000   0.6977  0.0036   beta 0.1000 
+
+standard deviation of shocks
+           prior mean     mode    s.d.  prior pstdev
+
+e_u            0.0100   0.0095  0.0005   invg 2.0000 
+e_r            0.0050   0.0045  0.0003   invg 2.0000 
+
+
+Log data density [Laplace approximation] is 975.728520.
+
+
+
+
+Estimation::mcmc: Number of mh files: 1 per block.
+Estimation::mcmc: Total number of generated files: 2.
+Estimation::mcmc: Total number of iterations: 2500.
+Estimation::mcmc: Current acceptance ratio per chain:
+                                                       Chain  1: 38.32%
+                                                       Chain  2: 37.28%
+Estimation::mcmc: Total number of MH draws per chain: 2500.
+Estimation::mcmc: Total number of generated MH files: 1.
+Estimation::mcmc: I'll use mh-files 1 to 1.
+Estimation::mcmc: In MH-file number 1 I'll start at line 1251.
+Estimation::mcmc: Finally I keep 1250 draws per chain.
+
+
+
+MCMC Inefficiency factors per block
+Parameter       Block 1     Block 2
+SE_e_u            7.666      14.194
+SE_e_r            9.271      10.650
+rho              11.007      11.820
+
+
+
+Convergence diagnostics results for chain 1.
+
+Geweke (1992) Convergence Tests, based on means of draws 1250 to 1500 vs 1875 to 2500 for chain 1.
+p-values are for Chi2-test for equality of means.
+Parameter         Post. Mean        Post. Std   p-val No Taper   p-val 4% Taper   p-val 8% Taper  p-val 15% Taper
+SE_e_u                 0.010            0.001            0.005            0.238            0.297            0.273
+SE_e_r                 0.005            0.000            0.000            0.088            0.146            0.182
+rho                    0.697            0.004            0.173            0.593            0.642            0.660
+
+
+
+
+Raftery/Lewis (1992) Convergence Diagnostics, based on quantile q=0.025 with precision r=0.005 with probability s=0.950 for chain 1.
+Variables          M (burn-in)     N (req. draws)  N+M (total draws)       k (thinning)
+SE_e_u                      14              14952              14966                  1
+SE_e_r                      26              31973              31999                  1
+rho                         22              23506              23528                  1
+Maximum                     26              31973              31999                  1
+
+
+Convergence diagnostics results for chain 2.
+
+Geweke (1992) Convergence Tests, based on means of draws 1250 to 1500 vs 1875 to 2500 for chain 2.
+p-values are for Chi2-test for equality of means.
+Parameter         Post. Mean        Post. Std   p-val No Taper   p-val 4% Taper   p-val 8% Taper  p-val 15% Taper
+SE_e_u                 0.009            0.001            0.157            0.533            0.577            0.598
+SE_e_r                 0.005            0.000            0.002            0.218            0.279            0.328
+rho                    0.698            0.004            0.000            0.042            0.074            0.088
+
+
+
+
+Raftery/Lewis (1992) Convergence Diagnostics, based on quantile q=0.025 with precision r=0.005 with probability s=0.950 for chain 2.
+Variables          M (burn-in)     N (req. draws)  N+M (total draws)       k (thinning)
+SE_e_u                      22              24298              24320                  1
+SE_e_r                      21              23491              23512                  1
+rho                         23              25918              25941                  1
+Maximum                     23              25918              25941                  1
+Univariate convergence diagnostic, Brooks and Gelman (1998):
+
+
+
+ESTIMATION RESULTS
+
+Log data density (Modified Harmonic Mean) is 975.737807.
+parameters
+             prior mean   post. mean        90% HPD interval    prior       pstdev
+
+rho               0.600       0.6973      0.6912      0.7028     beta       0.1000
+
+standard deviation of shocks
+             prior mean   post. mean        90% HPD interval    prior       pstdev
+
+e_u               0.010       0.0095      0.0087      0.0103     invg       2.0000
+e_r               0.005       0.0045      0.0041      0.0050     invg       2.0000
+
+
+Posterior mean variance decomposition (in percent)
+         e_u     e_r
+y      99.58    0.42
+pi     99.97    0.03
+
+
+
+
+Posterior mean conditional variance decomposition (in percent) Period 1
+         e_u     e_r
+y      99.19    0.81
+pi     99.94    0.06
+
+
+Posterior mean conditional variance decomposition (in percent) Period 4
+         e_u     e_r
+y      99.56    0.44
+pi     99.97    0.03

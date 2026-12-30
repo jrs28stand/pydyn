@@ -64,6 +64,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
+from .dynare_bugs import dynare_bug
 from . import options as _opt
 from . import blocks as _blk
 from . import block_decomposed as _bd
@@ -1043,8 +1044,10 @@ def exo_path(model, periods):
 def _get_power_deriv_vec(x, p, k):
     """get_power_deriv for arrays (one element per period)."""
     dxp = x ** (p - k)
-    for i in range(int(k)):
-        dxp = dxp * (p - i)
+    q = p
+    for _ in range(int(k)):                    # getPowerDeriv.m lowers the exponent one at a time (expr._get_power_deriv)
+        dxp = dxp * q
+        q = q - 1
     special = (np.abs(x) < 1e-12) & (p >= 0) & (k > p) & (np.abs(p - np.round(p)) < 1e-12)
     return np.where(special, 0.0, dxp) if np.any(special) else dxp
 
@@ -1637,8 +1640,14 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
     A = problem.assemble(np.tile(vals, (periods, 1)), periods)
     if cp is not None:
         A = _controlled_substitute(model, problem, A, np.tile(ss, (periods, 1)), ss, ss, np.tile(xss, (periods, 1)), cp)
-    if int(o["stack_solve_algo"]) in (2, 3):
+    small = np.linalg.norm(res) < _iter.LIN_SOLVE_ZERO and np.any(res)
+    if small and dynare_bug("lin-solve-zero-step", o.get("replicate_dynare_bugs", False)):
+        step = np.zeros((periods, n))           # lin_solve.m returns x = 0; there is no second iteration, whatever dynatol.f
+    elif int(o["stack_solve_algo"]) in (2, 3) and not small:
         step = -np.asarray(_iter.lin_solve(A, res, o, None, periods=periods, model=model)[0]).reshape(periods, n)
+    elif small and int(o["stack_solve_algo"]) in (2, 3):         # the model is linear: the solution scales with the shocks
+        scale = float(np.max(np.abs(res)))
+        step = -scale * np.asarray(_iter.lin_solve(A, res / scale, o, None, periods=periods, model=model)[0]).reshape(periods, n)
     else:
         step = -_newton_solve(A, res).reshape(periods, n)
         if not o["simul.allow_nonfinite_values"]:
@@ -1680,6 +1689,8 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
     check_dynare_solve_algo(algo, "perfect_foresight (purely backward / forward / static model)")
     if True:
         pair = model.stacked_evaluator(fixed_lag, fixed_lead, x, params, ss, n, 2 * n)
+        if pair is not None and algo != 4:            # blocks of one equation evaluated alone: checked for trust_region.m only
+            pair.part = None
         with np.errstate(all="ignore"):               # once for all the evaluations of the solve
             z, err, restarted = dynare_solve(pair or (lambda z: (f(z), jac(z))), guess, tolf, o["dynatol.x"], maxit, algo,
                                              stream=o.get("_rng"),
@@ -2749,6 +2760,8 @@ def perfect_foresight(model, periods=None, params=None, exo=None, y_init=None, y
             if opts is not None:
                 raise ValueError(f"{caller.lower()}_options given without {caller.lower()}_series")
             continue
+        _opt.check_names(opts or (), ("datafile", "filename", "series", "nobs", "first_obs", "last_obs", "first_simulation_period",
+                                      "last_simulation_period"), f"{caller.lower()}_options")
         opts = dict(opts or {})
         if isinstance(data, dict):
             src = data

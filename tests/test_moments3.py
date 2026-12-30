@@ -24,7 +24,8 @@ try:
     HAVE_LIB = True
 except FileNotFoundError:
     HAVE_LIB = False
-pytestmark = pytest.mark.skipif(not HAVE_LIB, reason="libpydyn_korder.so not built")
+pytestmark = [pytest.mark.skipif(not HAVE_LIB, reason="libpydyn_korder.so not built"),
+              pytest.mark.usefixtures("dynare_order3_autocovariances")]          # Dynare's references (tests/conftest.py)
 
 
 class Case:

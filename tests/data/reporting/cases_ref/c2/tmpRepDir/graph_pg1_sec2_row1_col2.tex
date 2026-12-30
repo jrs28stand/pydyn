@@ -1,0 +1,70 @@
+% Graph Object written DATE
+\begin{tikzpicture}[baseline]\begin{axis}[%
+xminorticks=true,
+yminorticks=true,
+xticklabels={2001m11,2002m12,},
+xtick={1,14},
+y tick label style={
+/pgf/number format/.cd,
+fixed,
+zerofill,
+precision=0,
+/tikz/.cd
+},
+x tick label style={rotate=0.000000},
+width=6.000000in,
+height=4.500000in,
+scale only axis,
+unbounded coords=jump,
+axis lines=box,
+title style={align=center},
+title=Monthly,
+enlarge x limits=false,
+enlarge y limits=true,
+xmin = 1,
+xmax = 14,
+tick label style={font=\normalsize},
+xmajorgrids=true,
+ymajorgrids=true,
+]
+\pgfplotsset{every axis title/.append style={}}=[font=\normalsize]
+%series m1
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 1.000000\\
+2 2.000000\\
+3 3.000000\\
+4 4.000000\\
+5 5.000000\\
+6 6.000000\\
+7 7.000000\\
+8 8.000000\\
+9 9.000000\\
+10 10.000000\\
+11 11.000000\\
+12 12.000000\\
+13 13.000000\\
+14 14.000000\\
+};
+%series m2
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 -0.333333\\
+2 -0.666667\\
+3 -1.000000\\
+4 -1.333333\\
+5 -1.666667\\
+6 -2.000000\\
+7 -2.333333\\
+8 -2.666667\\
+9 -3.000000\\
+10 -3.333333\\
+11 -3.666667\\
+12 -4.000000\\
+13 -4.333333\\
+14 -4.666667\\
+};
+\end{axis}
+\end{tikzpicture}%

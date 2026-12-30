@@ -137,3 +137,16 @@ def test_lapack_blas_binding_failure_falls_back(monkeypatch):
             assert rl.available() is False
     finally:
         rl._LIBS = saved
+
+
+def test_inverse_above_order_64():
+    """LAPACK's blocked algorithms start above order 64: a general and a symmetric matrix of order 70, checked against Octave 8.4's inv by the
+    hash of the bytes."""
+    import hashlib
+    i, j = np.meshgrid(np.arange(70.0), np.arange(70.0), indexing="ij")
+    A = np.mod(i * 7919 + j * 104729 + i * j * 31, 1009) / 1009
+    S = rl.mtimes(A, A, ta=True, same=True)
+    S = (S + S.T) / 2 + np.eye(70)
+    digest = [hashlib.sha256(np.asarray(rl.inv(M), order="F").tobytes(order="F")).hexdigest() for M in (A, S)]
+    assert digest == ["beb3e47c563065ecf2e74ae5e7554166e2250f50f757e818387aace9192b8544",
+                      "ef0b4e3458620ed7ee1737ab60d0dca5c1bfba4171d9ba2538821539ae22af79"]

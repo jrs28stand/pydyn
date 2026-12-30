@@ -165,20 +165,9 @@ class _Gen:
         for o in outs:
             if o not in self.env:
                 raise _Ineligible("unassigned output")
-        # A NaN result is re-computed by the interpreter: which of two NaN operands an operation returns (hence the sign of the NaN
-        # in the result) is the machine code's choice and differs between numpy's scalar operators and its ufuncs.  Without a NaN
-        # in a result no NaN can have influenced it, and the values are those of the IEEE operations.
-        for o in list(self.positions) + [o for o in outs if self.env[o] == ("S",)]:
-            kind = self.env[o]
-            if kind == ("S",):
-                self.emit(f"if {self.var(o)} != {self.var(o)}:\n        raise _Mismatch")
-            elif kind[0] == "A" and self.positions.get(o):
-                pos = sorted(self.positions[o])
-                if len(pos) == kind[1][0] * kind[1][1]:
-                    self.emit(f"if np.isnan({self.var(o)}_f).any():\n        raise _Mismatch")
-                else:
-                    self.consts[("pos", o)] = (f"_pos_{o}", np.array(pos, dtype=np.intp))
-                    self.emit(f"if np.isnan({self.var(o)}_f[_pos_{o}]).any():\n        raise _Mismatch")
+        # A result may hold NaN (Newton steps that leave the domain of a power or a logarithm give whole periods of them).  Which of two NaN
+        # operands an operation returns, hence the sign bit of the NaN, is the machine code's choice and may differ from the interpreter's; that
+        # bit is not a value: nothing in the subset, and no function of MATLAB, tells one NaN from another.
         self.emit("return [" + ", ".join(self.var(o) for o in outs) + "]")
         src = f"def _fn({', '.join(params)}):\n" + "\n".join(self.lines) + "\n"
         return src
@@ -371,6 +360,8 @@ class _Gen:
 
 def build(interp, f, funcs, sig, nargout):
     """The compiled function for the argument signature ``sig`` and ``nargout``, or None if the function is outside the subset."""
+    if any(type(x) is not _ml.FuncDef for x in funcs.values()):          # nested functions: the interpreter's scopes
+        return None
     g = _Gen(interp, f, funcs, sig, nargout)
     try:
         src = g.run(sig)
@@ -392,6 +383,8 @@ def try_call(interp, f, funcs, args, nargout):
     """The outputs of ``f(args)`` as the interpreter's ``call_user`` returns them, or None when the interpreter must run it."""
     ent = _CACHE.get(id(f))
     if ent is None or ent[0] is not f or ent[1] != id(funcs):
+        if len(_CACHE) > 3000:
+            _CACHE.clear()
         ent = _CACHE[id(f)] = (f, id(funcs), {})
     key = (nargout, signature(args))
     fn = ent[2].get(key, False)

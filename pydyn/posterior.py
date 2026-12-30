@@ -54,6 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from .options import check_names
 from ._lazy import stats
 from .dynare_bugs import dynare_bug
 from . import reflapack as _rl
@@ -62,7 +63,7 @@ __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statist
            "kernel_density_estimate", "optimal_bandwidth", "RepeatedDraws", "repeated_draws",
            "repeated_draws_correction_groups", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
            "model_comparison", "inefficiency_factors", "mcmc_ifac", "geweke_moments", "geweke", "raftery_lewis",
-           "raftery_lewis_diagnostics", "brooks_gelman", "convergence_diagnostics", "jumping_covariance",
+           "raftery_lewis_diagnostics", "brooks_gelman", "convergence_diagnostics", "convergence_table", "ConvergenceTable", "jumping_covariance",
            "tune_jscale", "save_chains", "load_chains", "posterior_subsample", "number_of_subdraws", "irf_shocks",
            "irf_at", "posterior_irf", "PosteriorIRF", "moments_along_draws", "lower_cholesky_covariance",
            "mode_check", "mode_check_grid", "prior_density"]
@@ -215,7 +216,7 @@ def repeated_draws_correction_groups(theta) -> float:
 
 
 class RepeatedDraws:
-    """The repeats of the draws behind a set of kernel densities (see the README, ``#dynare-bug-kernel-density-repeated-draws-
+    """The repeats of the draws behind a set of kernel densities (see docs/DYNARE_BUGS.md, ``#dynare-bug-kernel-density-repeated-draws-
     tolerance``): Dynare's ``mh_optimal_bandwidth.m`` counts as repeats the sorted values of each series that lie within
     ``2*eps`` (an absolute tolerance) of one another; pydyn counts the groups of identical parameter vectors ``theta``
     (draws on axis 0) behind the values, once for every series computed from them. ``replicate`` (Dynare's rule) and ``run``
@@ -285,9 +286,18 @@ def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian", correction=
     return float((correction * mu02 / (n * ihat2 * mu21 ** 2)) ** (1 / 5))
 
 
-def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kernel_function="gaussian"):
+def _grid_steps(ng, replicate, run=None) -> int:
+    """The number of steps from the first grid point to the last, by which the draws are placed on the grid: ``ng - 1``, as the grid
+    is labelled; Dynare uses ``ng`` (bug ``kernel-density-grid-shift``)."""
+    return ng if dynare_bug("kernel-density-grid-shift", replicate, run) else ng - 1
+
+
+def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kernel_function="gaussian", replicate_dynare_bugs=False,
+                            run=None):
     """Kernel density estimate on a regular grid by fast Fourier transform (``kernel_density_estimate.m``).
-    Returns ``(abscissa, density)``; the grid extends a third of the data range beyond both extremes."""
+    Returns ``(abscissa, density)``; the grid extends a third of the data range beyond both extremes.  Dynare places the draws on
+    the grid as if it had one step more than it has, which moves the curve up by up to one step; ``replicate_dynare_bugs=True``
+    does the same."""
     d = np.asarray(data, float).ravel()
     ng = int(number_of_grid_points)
     if ng < 2 or ng & (ng - 1):
@@ -297,7 +307,7 @@ def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kerne
     lo, hi = d.min() - (d.max() - d.min()) / 3, d.max() + (d.max() - d.min()) / 3
     abscissa = np.linspace(lo, hi, ng)
     inc = abscissa[1] - abscissa[0]
-    xa = (d - lo) / (hi - lo) * ng
+    xa = (d - lo) / (hi - lo) * _grid_steps(ng, replicate_dynare_bugs, run)
     indx = np.floor(xa).astype(int)
     temp = xa - indx
     xi = np.zeros(ng)
@@ -325,7 +335,13 @@ def _octave_var(x, axis=0):
     return np.where(np.isfinite(np.take(x, 0, axis=axis)), 0.0, np.nan).reshape(shape)
 
 
-def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> dict:
+def _replicate(replicate_dynare_bugs, repeats) -> bool:
+    """The ``replicate_dynare_bugs`` argument of a call, by default that of its ``repeats`` (:class:`RepeatedDraws`), else False."""
+    default = {None: getattr(repeats, "replicate", False)}
+    return bool(default.get(replicate_dynare_bugs, replicate_dynare_bugs))
+
+
+def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None, replicate_dynare_bugs=None) -> dict:
     """Moments of one series of draws as computed by Dynare (``posterior_moments.m``).
 
     Returns ``mean``, ``median``, ``variance`` (N - 1; 0 for one draw, as Octave's var), ``hpd`` (lower, upper: the shortest interval
@@ -333,7 +349,8 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     ``density`` (grid points x 2: abscissa, kernel density estimate; NaN if the variance is below
     1e-12). ``kernel_options``: dict with ``gridpoints`` (512), ``bandwidth`` (0) and
     ``kernel_function`` ('gaussian'). ``repeats``: the :class:`RepeatedDraws` of the parameter draws behind the values
-    (one per value, in the order of ``draws``), whose repeats correct the bandwidth; without it Dynare's rule on the values."""
+    (one per value, in the order of ``draws``), whose repeats correct the bandwidth; without it Dynare's rule on the values.
+    ``replicate_dynare_bugs``: for the density's grid (:func:`kernel_density_estimate`); by default that of ``repeats``, else False."""
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
     if _rl.exact() and n > 1:
@@ -357,6 +374,7 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
         out["deciles"] = xx[np.array([_iround(q * n) for q in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]) - 1]
     else:
         out["deciles"] = np.full(9, np.nan)
+    check_names(kernel_options or (), ("gridpoints", "bandwidth", "kernel_function"), "kernel_options")
     if density:
         ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
         ko.update(kernel_options or {})
@@ -364,7 +382,8 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
             h = optimal_bandwidth(xx, ko["bandwidth"], ko["kernel_function"],
                                   correction=None if repeats is None else repeats.correction_for(xx))
             out["bandwidth"] = h
-            out["density"] = np.column_stack(kernel_density_estimate(xx, h, ko["gridpoints"], ko["kernel_function"]))
+            out["density"] = np.column_stack(kernel_density_estimate(
+                xx, h, ko["gridpoints"], ko["kernel_function"], _replicate(replicate_dynare_bugs, repeats), getattr(repeats, "run", None)))
         else:
             out["density"] = np.full((int(ko["gridpoints"]), 2), np.nan)
     return out
@@ -415,7 +434,7 @@ def _repeated_draws_corrections(xs):
     return out
 
 
-def _densities(xs, h, ng, kernel):
+def _densities(xs, h, ng, kernel, steps):
     """``kernel_density_estimate`` of every row (sorted, finite) of ``xs`` with the bandwidths ``h``: (rows, ng, 2).  The operations are
     those of the function for one series, along contiguous rows."""
     m, n = xs.shape
@@ -425,7 +444,7 @@ def _densities(xs, h, ng, kernel):
     absc = np.arange(0.0, ng) * ((hi - lo) / (ng - 1)) + lo
     absc[:, -1:] = hi
     inc = absc[:, 1:2] - absc[:, :1]
-    xa = (xs - lo) / (hi - lo) * ng
+    xa = (xs - lo) / (hi - lo) * steps                # _grid_steps
     indx = np.floor(xa).astype(int)
     temp = xa - indx
     indx += np.arange(m)[:, None] * (2 * ng)
@@ -438,16 +457,18 @@ def _densities(xs, h, ng, kernel):
     return np.stack([absc, np.real(f[:, :ng])], axis=2)
 
 
-def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> list:
+def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None,
+                             replicate_dynare_bugs=None) -> list:
     """``[posterior_moments(draws[:, j], ...) for j in ...]`` with the density of many series computed at once, bit for bit the same."""
     x = np.asarray(draws, float)
     n, m = x.shape
     ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
+    check_names(kernel_options or (), ("gridpoints", "bandwidth", "kernel_function"), "kernel_options")
     ko.update(kernel_options or {})
     kern, ng = str(ko["kernel_function"]).lower(), int(ko["gridpoints"])
     if m < 4 or n < 2 or not density or ko["bandwidth"] != 0 or kern not in _KERNELS or ng < 2 or ng & (ng - 1) or not np.isfinite(x).all() \
             or (repeats is not None and repeats.n != n):
-        return [posterior_moments(x[:, j], mh_conf_sig, density, kernel_options, repeats) for j in range(m)]
+        return [posterior_moments(x[:, j], mh_conf_sig, density, kernel_options, repeats, replicate_dynare_bugs) for j in range(m)]
     out = []
     mu02, mu21 = _KERNEL_CONSTANTS[kern]
     size = max(4, min(64, 200_000 // max(n, 2 * ng)))
@@ -469,7 +490,8 @@ def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_optio
             corr = [repeats.correction_for(v, c) for v, c in zip(xs, corr)]
         sigma = np.std(xs, axis=1, ddof=1)
         h = np.array([float(2 * s * (np.sqrt(np.pi) * mu02 / (12 * mu21 ** 2 * n)) ** (1 / 5) * c ** (1 / 5)) for s, c in zip(sigma, corr)])
-        dens = _densities(xs, h, ng, _KERNELS[kern])
+        dens = _densities(xs, h, ng, _KERNELS[kern], _grid_steps(ng, _replicate(replicate_dynare_bugs, repeats),
+                                                                 getattr(repeats, "run", None)))
         for i, j in enumerate(some):
             moms[j]["bandwidth"] = float(h[i])
             moms[j]["density"] = dens[i].copy()
@@ -531,18 +553,20 @@ def mh_mode(mc, log_posterior=None):
 
 
 def posterior_statistics(mc, est=None, mh_conf_sig=None, drop=None, density=True, names=None,
-                         log_posterior=None) -> PosteriorStatistics:
+                         log_posterior=None, replicate_dynare_bugs=None) -> PosteriorStatistics:
     """Posterior mean, median, standard deviation, HPD interval, deciles and kernel density of every
     parameter from the kept draws of all chains (``GetPosteriorParametersStatistics.m``).
 
     ``est`` (an ``Estimation``) supplies the prior columns of the table and the default
-    ``mh_conf_sig`` (the ``.mod`` option, else 0.9)."""
+    ``mh_conf_sig`` (the ``.mod`` option, else 0.9).  ``replicate_dynare_bugs``: by default that of ``est``, else False."""
     d, lp, _ = _unpack(mc, log_posterior)
     if mh_conf_sig is None:
         mh_conf_sig = float(est.options.get("mh_conf_sig", 0.9)) if est is not None else 0.9
     x = pooled_draws(mc, drop)
     n = x.shape[1]
     rd = repeated_draws(x, est) if density else None
+    if density:
+        rd.replicate = _replicate(replicate_dynare_bugs, rd)
     res = posterior_moments_series(x, mh_conf_sig, density=density, repeats=rd)
     names = list(names or getattr(mc, "names", None) or (est.names if est is not None else [f"p{j}" for j in range(n)]))
     mode, mlp = mh_mode(mc, lp) if lp is not None else (np.full(n, np.nan), np.nan)
@@ -911,6 +935,70 @@ def brooks_gelman(mc, log_posterior=None, drop=None) -> dict:
     return {"x": x, "univariate": np.stack(uni, axis=2), "multivariate": multi}
 
 
+def _split_rhat(k):
+    """Gelman and Rubin's potential scale reduction with every chain cut into two halves (kept draws (chains, T, n))."""
+    half = k.shape[1] // 2
+    s = np.concatenate([k[:, :half], k[:, k.shape[1] - half:]], axis=0)
+    W = s.var(axis=1, ddof=1).mean(axis=0)
+    B = half * s.mean(axis=1).var(axis=0, ddof=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.sqrt(((half - 1) / half * W + B / half) / W)
+
+
+def _effective_size(k):
+    """Effective number of independent draws of every parameter: each chain's autocorrelations summed in pairs while
+    they stay positive and do not rise (Geyer's initial monotone sequence), the chains' sizes added."""
+    out = np.zeros(k.shape[2])
+    T = k.shape[1]
+    size = 1 << int(np.ceil(np.log2(2 * T)))
+    for chain in k:
+        x = chain - chain.mean(axis=0)
+        f = np.fft.rfft(x, size, axis=0)
+        acov = np.fft.irfft(f * np.conj(f), size, axis=0)[:T]
+        for j in range(k.shape[2]):
+            if not acov[0, j] > 0:
+                continue                                        # a chain that never moved counts for nothing
+            rho = acov[:, j] / acov[0, j]
+            pairs = rho[0:T - 1:2] + rho[1:T:2]
+            stop = np.flatnonzero(pairs <= 0)
+            pairs = np.minimum.accumulate(pairs[:stop[0] if stop.size else pairs.size])
+            tau = -1 + 2 * pairs.sum()
+            out[j] += T / max(tau, 1.0)
+    return out
+
+
+class ConvergenceTable(dict):
+    """Per parameter name: ``rhat``, ``ess``, ``inefficiency``, ``dynare_inefficiency``.  Printing gives the table."""
+
+    def __str__(self):
+        width = max([len(n) for n in self] + [9])
+        lines = [f"{'parameter':<{width}}  {'R-hat':>7}  {'ESS':>9}  {'ineff.':>8}  {'ineff. (Dynare)':>15}"]
+        lines += [f"{n:<{width}}  {v['rhat']:7.3f}  {v['ess']:9.0f}  {v['inefficiency']:8.1f}  {v['dynare_inefficiency']:15.1f}"
+                  for n, v in self.items()]
+        return "\n".join(lines)
+
+    __repr__ = __str__
+
+
+def convergence_table(mc, est=None, drop=None, names=None) -> ConvergenceTable:
+    """One line per parameter from the kept draws (a pydyn extension; Dynare prints nothing like it).
+
+    ``rhat``: the potential scale reduction of the chains, each cut in two halves (near 1 when they agree).  ``ess``:
+    the effective number of independent draws, all chains together.  ``inefficiency``: kept draws over ``ess``.
+    ``dynare_inefficiency``: the mean over the chains of :func:`inefficiency_factors`, Dynare's measure, which is about
+    3 for independent draws."""
+    k = kept_draws(mc, drop)
+    if k.shape[1] < 4:
+        raise ValueError("convergence_table needs at least four kept draws per chain")
+    if names is None:
+        names = getattr(mc, "names", None) or getattr(est, "names", None) or [f"parameter {j + 1}" for j in range(k.shape[2])]
+    r, ess, dyn = _split_rhat(k), _effective_size(k), inefficiency_factors(mc, drop).mean(axis=0)
+    total = k.shape[0] * k.shape[1]
+    return ConvergenceTable({n: {"rhat": float(r[j]), "ess": float(ess[j]),
+                                 "inefficiency": float(total / ess[j]) if ess[j] > 0 else float("inf"),
+                                 "dynare_inefficiency": float(dyn[j])} for j, n in enumerate(names)})
+
+
 def convergence_diagnostics(mc, est=None, drop=None, geweke_interval=None, taper_steps=None,
                             raftery_lewis_qrs=None, log_posterior=None) -> dict:
     """All diagnostics Dynare computes after Metropolis-Hastings (``oo_.convergence`` and the
@@ -944,14 +1032,14 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=None, re
 
     Dynare 7.2 treats a matrix loaded from a file as a *Hessian*: it uses its inverse as the
     covariance, although the manual describes the file as holding the covariance matrix. pydyn
-    follows the manual and uses the matrix as the covariance (``mcmc-jumping-covariance-file`` in the README, section
-    "Dynare bugs pydyn corrects"); ``replicate_dynare_bugs=True`` reproduces Dynare's inversion, with a ``DynareBugWarning`` when
+    follows the manual and uses the matrix as the covariance (``mcmc-jumping-covariance-file`` in docs/DYNARE_BUGS.md); ``replicate_dynare_bugs=True`` reproduces Dynare's inversion, with a ``DynareBugWarning`` when
     the inversion changes the matrix. ``as_dynare=True/False`` is an explicit override that never warns."""
     n = est.n
     if isinstance(kind, str) and kind == "hessian":
         if inv_hessian is None:
-            raise ValueError("mcmc_jumping_covariance='hessian' needs the inverse Hessian: pass cov=... or a "
-                             "ModeResult with an inverse Hessian")
+            raise ValueError("mcmc_jumping_covariance='hessian' needs the inverse of the Hessian at the mode, and there is "
+                             "none: the Hessian is not positive definite or was not computed (cova_compute=0, or no mode). "
+                             + est.NOT_PD_REMEDY)
         return np.asarray(inv_hessian, float)
     if isinstance(kind, str) and kind == "prior_variance":
         p2 = np.asarray(est.prior.p2, float)

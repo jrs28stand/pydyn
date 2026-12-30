@@ -1,0 +1,56 @@
+
+% Page Number 1 written DATE
+\setcounter{page}{7}
+\thispagestyle{empty}
+\begin{landscape}
+\blfootnote{\tiny 1. first note}\blfootnote{\tiny 2. second\_note}
+\addcontentsline{toc}{subsection}{One}
+\begin{tabular}[t]{c}
+\multicolumn{1}{c}{\large\bfseries One}\\
+\multicolumn{1}{c}{\large\bfseries Two is a longer subtitle}\\
+% Section Object written DATE
+\setlength\sectionheight{0.4\textheight}%
+\maxsizebox{\linewidth}{\sectionheight}{%
+\begin{tabular}[t]{l}
+ \par \medskip  \par \medskip  \par \medskip \\
+\noindent\makebox[\linewidth]{\rule{\linewidth}{0.4pt}}\\\noindent\makebox[\linewidth]{\rule{\linewidth}{0.4pt}}\\\\
+\end{tabular}}\\
+% End Section Object
+
+% Section Object written DATE
+\maxsizebox{\linewidth}{!}{%
+\begin{tabular}[t]{c}
+% Paragraph Object written DATE
+\multicolumn{1}{p{\linewidth}}{%
+A heading\newline \newline
+Some text.}
+% End Paragraph Object
+
+\\
+% Paragraph Object written DATE
+\multicolumn{1}{p{\linewidth}}{%
+\begin{multicols*}{2}%
+[Heading over both
+]
+\hspace{4ex}Two balanced columns.\end{multicols*}
+}
+% End Paragraph Object
+
+\\
+% Paragraph Object written DATE
+\multicolumn{1}{p{\linewidth}}{%
+\begin{multicols}{3}%
+\hspace{4ex}Unbalanced.\end{multicols}
+}
+% End Paragraph Object
+
+\\
+\end{tabular}}\\
+% End Section Object
+
+% Section Object written DATE
+\end{tabular}
+\end{landscape}
+\clearpage
+% End Page Object
+

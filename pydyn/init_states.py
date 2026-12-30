@@ -60,6 +60,8 @@ class InitStates:
         # OccBin's piecewise Kalman filter is the likelihood (options_.occbin.likelihood.status)
         self.occbin = bool(getattr(est, "uses_piecewise_kalman_filter", lambda: False)())
         self.last_occbin_smoother = None
+        self._tied = False
+        self.last_draw = None                               # the corrected draw's last call: proposals and acceptances by kind
         self.n_calls = {"pstar": 0, "set_init_state": 0, "draw": 0, "smoother": 0}
 
     # ------------------------------------------------------------------ pieces of Dynare's workspace
@@ -235,9 +237,77 @@ class InitStates:
         sd = np.sqrt(D)
         WR = sd * 3
         rth = np.column_stack([[norminv(1e-10, 0.0, x) for x in sd], [norminv(1 - 1e-10, 0.0, x) for x in sd]])
+        in_logs = self.loglinear and not dynare_bug("slice-loglinear-initial-states-in-levels", self.replicate_bugs)
+        if in_logs:
+            # the covariance and the density of the states are those of their logs: the logs move along the eigenvectors, which also
+            # keeps the relations between tied states
+            def levels(y):
+                x = np.array(y, float)
+                x[self.index] = _exp(x[self.index])
+                return x
+            in_levels, reject_levels = logpost, rejection
+
+            def logpost(y):
+                return in_levels(levels(y))
+            if rejection is not None:
+                def rejection(y, threshold):
+                    return reject_levels(levels(y), threshold)
+            theta = np.array(theta, float)
+            theta[self.index] = _log(theta[self.index])
         th, fx, nev = rotated_slice_iteration(logpost, theta, lb, ub, V1, WR, r, rejection=rejection,
                                               rejection_penalty=rejection_penalty, rthetaprior=rth)
+        if in_logs:
+            th = levels(th)
         return th, fx, nev[:nslice]
+
+    def tied(self, theta):
+        """Whether the states obey exact relations (a singular unconditional covariance) at ``theta``: the parameter steps of the slice
+        samplers then go through :meth:`standardised` (Dynare bug slice-initial-states-fixed-values), from the first time on."""
+        if not self._tied:
+            Pstar, info = self.get_pstar(theta)
+            self._tied = not info and len(self._range(Pstar)[1]) < len(self.mf0)
+        return self._tied and not dynare_bug("slice-initial-states-fixed-values", self.replicate_bugs)
+
+    def _range(self, Pstar):
+        """The eigenvectors and the variances of the states' unconditional covariance above set_init_state.m's tolerances."""
+        P0 = Pstar[np.ix_(self.mf0, self.mf0)]
+        UP, sv = np.linalg.svd(0.5 * (P0 + P0.T))[:2]
+        keep = np.flatnonzero(sv > self.kalman_tol)
+        keep = keep[:int(np.sum(sv[keep] / sv[keep[0]] > self.eps))] if keep.size else keep
+        return UP[:, keep], sv[keep]
+
+    def standardised(self, theta, r):
+        """For a step in the other parameters: the states in deviations from the steady state (logs under loglinear) are
+        ``a = P^(1/2) c``, ``P`` their unconditional covariance and ``c`` standard normal a priori, and ``c`` is held fixed while
+        the parameters move.  Returns ``trial(theta) -> (theta with the states that belong to it, minus the log prior density of
+        the states)``: the posterior density of the parameters given ``c`` is the log posterior plus that number, with no
+        Jacobian, and every trial point satisfies the relations between the states of its own parameters.  ``trial`` gives
+        ``-inf`` where the model has no solution or a state leaves its bounds.  The components of ``c`` that do not enter ``a`` are drawn
+        from their distribution."""
+        IB, sv_ = self.index, self.state_var
+
+        def steady(x):
+            ys = self.ys_of(x)[sv_]
+            return _log(ys) if self.loglinear else ys
+
+        def trial(x):
+            x = np.array(x, float)
+            Pstar, info = self.get_pstar(x)
+            if info:
+                return x, -np.inf
+            U, var = self._range(Pstar)
+            w = U.T @ c
+            v = steady(x) + U @ (np.sqrt(var) * w)
+            x[IB] = _exp(v) if self.loglinear else v
+            if not (np.all(x[IB] >= self.slb[IB]) and np.all(x[IB] <= self.sub[IB])):
+                return x, -np.inf
+            return x, 0.5 * float(np.sum(np.log(var)) + w @ w)
+        x0 = np.asarray(theta, float)
+        U, var = self._range(self.get_pstar(x0)[0])
+        a = (_log(x0[IB]) if self.loglinear else x0[IB]) - steady(x0)
+        z = np.asarray(r.randn(len(IB)), float).reshape(-1)
+        c = U @ (U.T @ a / np.sqrt(var)) + z - U @ (U.T @ z)
+        return trial
 
     def _occbin_smoothed_initial_state(self, theta):
         """``occbin.DSGE_smoother`` at ``theta`` as draw_init_state_from_smoother.m runs it (``lik_init = 1``, the estimated initial
@@ -272,8 +342,15 @@ class InitStates:
             got = self._smoothed_initial_state_octave(np.asarray(theta, float))
             if got is not None:
                 return got
-        sm = smoother.smooth(est.model, estimation=est, theta=np.asarray(theta, float), lik_init=1,
-                             smoothed_state_uncertainty=True, _no_init_states=True)
+        constraints = getattr(est.model, "occbin_constraints", None)
+        try:
+            if constraints:
+                est.model.occbin_constraints = []               # OccBin: the linear smoother of the reference regime, deliberately
+            sm = smoother.smooth(est.model, estimation=est, theta=np.asarray(theta, float), lik_init=1,
+                                 smoothed_state_uncertainty=True, _no_init_states=True)
+        finally:
+            if constraints:
+                est.model.occbin_constraints = constraints
         a0 = np.asarray(sm.init_state, float)[self.state_var]
         V0 = np.asarray(sm.Init_State_uncertainty, float)[np.ix_(self.state_var, self.state_var)]
         return a0, V0
@@ -477,12 +554,14 @@ class InitStates:
     # ------------------------------------------------------------------ draw_init_state_from_smoother.m
     def draw(self, init, xparam1, logpost0, r):
         """``[xparam1, logpost0, ~, ~, neval] = draw_init_state_from_smoother(init, ...)``: a Metropolis-Hastings draw of the
-        initial states around the smoothed (or the previous) ones.  ``init``: ``True`` (initialisation: one draw, no
+        initial states around the smoothed (or the previous) ones (corrected: :meth:`_draw_exact`).  ``init``: ``True`` (initialisation: one draw, no
         acceptance step, the stationary covariance in place of the smoother's) or ``(False, n)`` / ``False`` (``n`` accepted draws,
         default 5).  ``r``: the random source (Dynare's global stream); ``logpost0``: the log posterior at ``xparam1``.
         Returns ``(xparam1, logpost0, neval)``."""
         self.n_calls["draw"] += 1
         est = self.est
+        if not (isinstance(init, (bool, np.bool_)) and init) and not dynare_bug("init-state-draw-no-proposal-density", self.replicate_bugs):
+            return self._draw_exact(5 if isinstance(init, (bool, np.bool_)) else int(init[1]), xparam1, logpost0, r)
         target = 5
         if not isinstance(init, (bool, np.bool_)):
             target = int(init[1])
@@ -633,4 +712,129 @@ class InitStates:
                 break
             if naccepted == 0:
                 S = S * 0.66
+        return x, logpost0, neval
+
+    # ------------------------------------------------------------------ the corrected draw (init-state-draw-no-proposal-density)
+    def _proposal_moments(self, theta):
+        """The smoothed period-0 state and its covariance without the estimated initial states, functions of the other parameters
+        only: ``(alphahat0, V0, evaluations)``.  OccBin: its smoother, or the linear one where the likelihood without the initial states does not
+        exist or the smoother fails (Dynare compares that likelihood with the posterior at the current draw, which would make the
+        proposal depend on the current states)."""
+        neval = 0
+        if self.occbin:
+            from .occbin_filter import OccbinError
+            neval = 1
+            if np.isfinite(self.est.unconditional_log_posterior(theta, bounds=(self.mlb, self.mub))):
+                try:
+                    a0, V0 = self._occbin_smoothed_initial_state(theta)
+                    if np.all(np.isfinite(a0)) and np.all(np.isfinite(V0)):
+                        return a0, V0, neval
+                except (OccbinError, np.linalg.LinAlgError):
+                    pass
+        a0, V0 = self._smoothed_initial_state(theta)
+        return a0, V0, neval
+
+    def _draw_exact(self, n, xparam1, logpost0, r):
+        """A draw of the initial states given the other parameters whose Markov kernel leaves their posterior invariant
+        (docs/DYNARE_BUGS.md, init-state-draw-no-proposal-density): ``n + 1`` Metropolis-Hastings steps, a number fixed in advance,
+        alternately a random walk and an independence proposal from the smoother's normal distribution, the last one independent.
+
+        Coordinates: the deviations (logs under loglinear) of the states from the steady state are ``a = B*u``, ``B`` the scaled
+        eigenvectors of their unconditional covariance above set_init_state.m's tolerances, so ``u`` has the prior N(0, I), every proposal satisfies the
+        exact relations between the states and densities are on the space the posterior lives on."""
+        est = self.est
+        x = np.array(xparam1, float)
+        sv_, IB = self.state_var, self.index
+        slb, sub = self.slb, self.sub
+        self.last_draw = tally = {"independent": [0, 0], "random walk": [0, 0]}        # proposals, acceptances
+        Pstar, info = self.get_pstar(x)
+        if info:
+            return x, logpost0, 0
+        P0 = Pstar[np.ix_(self.mf0, self.mf0)]
+        UP, sv = np.linalg.svd(0.5 * (P0 + P0.T))[:2]
+        keep = np.flatnonzero(sv > self.kalman_tol)
+        if keep.size == 0:
+            raise InitStateError("the states have no unconditional variance above kalman_tol: there is no initial state to draw")
+        keep = keep[:int(np.sum(sv[keep] / sv[keep[0]] > self.eps))]
+        sd = np.sqrt(sv[keep])
+        B, Bi, null = UP[:, keep] * sd, (UP[:, keep] / sd).T, UP[:, len(keep):]
+        ys = self.ys_of(x)[sv_]
+        if self.loglinear:
+            ys = _log(ys)
+
+        def value(u):
+            xp = x.copy()
+            xp[IB] = _exp(ys + B @ u) if self.loglinear else ys + B @ u
+            return xp
+
+        def inside(xp):
+            return bool(np.all(xp >= slb) and np.all(xp <= sub))
+
+        a = (_log(x[IB]) if self.loglinear else x[IB]) - ys
+        u = Bi @ a
+        a0, V0, neval = self._proposal_moments(x)
+        if null.shape[1] and np.max(np.abs(null.T @ a)) > self.kalman_tol:
+            # the current states violate the relations between them (outside the posterior's support: the steady state moved since they
+            # were drawn): start from their projection
+            xp = value(u)
+            if inside(xp):
+                lp = est.log_posterior(xp, bounds=(self.mlb, self.mub))
+                neval += 1
+                if np.isfinite(lp):
+                    x, logpost0 = xp, lp
+        m = Bi @ a0
+        W = Bi @ V0 @ Bi.T
+        w, E = np.linalg.eigh(0.5 * (W + W.T))
+        # the posterior variance is at most the prior's; the floor keeps the proposal's density defined where the data (nearly) reveal a
+        # combination of the states
+        S = E * np.sqrt(np.clip(w, 1e-12, 1.0))
+        Si = (E / np.sqrt(np.clip(w, 1e-12, 1.0))).T
+        d = len(m)
+
+        def logq(v):
+            z = Si @ (v - m)
+            return -0.5 * float(z @ z)
+
+        def normal():
+            return np.asarray(r.randn(d), float).reshape(-1)
+
+        for k in range(n, -1, -1):
+            independent = k % 2 == 0
+            xp = None
+            if independent:
+                # redrawn (10 times at most) until inside the bounds: this multiplies the density by a number that does not depend on the
+                # current states, so it drops out of the ratio
+                for _ in range(10):
+                    v = m + S @ normal()
+                    if inside(value(v)):
+                        xp = value(v)
+                        break
+                dq = logq(u) - logq(v)
+            else:
+                # symmetric: the smoother's covariance or the prior's, each at three sizes; a proposal outside the bounds is a rejection
+                pick = min(int(6 * float(r.rand())), 5)
+                step = normal() * (2.38 / math.sqrt(d)) * (1.0, 0.25, 0.0625)[pick % 3]
+                v = u + (S @ step if pick < 3 else step)
+                if inside(value(v)):
+                    xp = value(v)
+                dq = 0.0
+            count = tally["independent" if independent else "random walk"]
+            count[0] += 1
+            lnrand = math.log(r.rand())
+            if xp is None:
+                continue
+            need = logpost0 + lnrand - dq                          # accepted if the log posterior is above this number
+            if self.fast_rejection:
+                # an upper bound below the threshold stops the filter: the decision is the same
+                lp = est.rejection_log_posterior(xp, need - 10, bounds=(self.mlb, self.mub))
+                neval += 1
+                if lp >= need - 10:
+                    lp = est.log_posterior(xp, bounds=(self.mlb, self.mub))
+                    neval += 1
+            else:
+                lp = est.log_posterior(xp, bounds=(self.mlb, self.mub))
+                neval += 1
+            if lp > -np.inf and lp > need:
+                x, u, logpost0 = xp, v, lp
+                count[1] += 1
         return x, logpost0, neval

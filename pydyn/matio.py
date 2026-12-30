@@ -37,6 +37,7 @@ _PACK_FLAGS = struct.Struct("<IIII").pack
 _MI_MATRIX, _MI_INT8, _MI_INT32, _MI_UINT32 = 14, 1, 5, 6
 _MX_STRUCT = 2
 _EMPTY_NAME = struct.pack("<II", _MI_INT8, 0)        # the small-data element of an empty name: tag 1, 4 zero bytes (count 0)
+_HEADS: dict = {}                                    # (dtype, shape, oned_as) -> the bytes before and after the numbers of an array
 _DIM_PACK = {n: struct.Struct(f"<{n}i").pack for n in range(2, 9)}
 
 if _OK:
@@ -46,6 +47,11 @@ if _OK:
                 return
             if (type(arr) is np.ndarray and arr.dtype.kind in _FAST_KINDS and arr.dtype.isnative and not self._var_is_global
                     and self._var_name in ("", b"") and self.oned_as in ("row", "column")):
+                kept = _HEADS.get((arr.dtype.str, arr.shape, self.oned_as))
+                if kept is not None:                         # an array of this type and shape has been written: all but its numbers
+                    self._var_name = ""
+                    self.file_stream.write(b"".join((kept[0], arr.tobytes(order="F"), kept[1])))
+                    return
                 dstr = arr.dtype.str[1:]
                 mclass = NP_TO_MXTYPES.get(dstr)
                 if mclass is not None and arr.size * arr.itemsize < 2 ** 31:
@@ -57,14 +63,18 @@ if _OK:
                         mdtype = NP_TO_MTYPES[dstr]
                         raw = arr.tobytes(order="F")
                         if bc <= 4:
-                            data = _PACK_HDR((bc << 16) + mdtype, 0)[:4] + raw + b"\x00" * (4 - bc)
+                            tag, pad = _PACK_HDR((bc << 16) + mdtype, 0)[:4], b"\x00" * (4 - bc)
                         else:
-                            data = _PACK_HDR(mdtype, bc) + raw + (b"\x00" * (8 - bc % 8) if bc % 8 else b"")
+                            tag, pad = _PACK_HDR(mdtype, bc), b"\x00" * (8 - bc % 8) if bc % 8 else b""
                         dbc = 4 * nd
                         dim = _PACK_HDR(_MI_INT32, dbc) + pack(*dims) + (b"\x00" * (8 - dbc % 8) if dbc % 8 else b"")
-                        body = _PACK_FLAGS(_MI_UINT32, 8, mclass, 0) + dim + _EMPTY_NAME + data
+                        head = _PACK_FLAGS(_MI_UINT32, 8, mclass, 0) + dim + _EMPTY_NAME + tag
+                        head = _PACK_HDR(_MI_MATRIX, len(head) + bc + len(pad)) + head
+                        if len(_HEADS) >= 4096:
+                            _HEADS.clear()
+                        _HEADS[arr.dtype.str, arr.shape, self.oned_as] = head, pad
                         self._var_name = ""
-                        self.file_stream.write(_PACK_HDR(_MI_MATRIX, len(body)) + body)
+                        self.file_stream.write(b"".join((head, raw, pad)))
                         return
             super().write(arr)
 

@@ -64,7 +64,9 @@ def test_a_listed_test_that_runs_is_compared_never_excluded(tmp_path):
 
 
 def test_heterogeneity_is_a_builtin_excluded_entry(tmp_path):
-    ref, port = _case(tmp_path, "heterogeneity/x", "ok", port_has_mat=True)
+    ref, port = _case(tmp_path, "heterogeneity/y", "ok", port_has_mat=True)
+    assert C.compare_one("heterogeneity/y", port, ref)["verdict"] in ("match", "partial")       # run by the port: compared
+    ref, port = _case(tmp_path / "r", "heterogeneity/x", "refused", "heterogeneous agents")
     r = C.compare_one("heterogeneity/x", port, ref)
     assert r["verdict"] == "excluded" and "heterogeneous" in r["feature"]
     assert C.compare_one("heterogeneity/x", port, ref, include_heterogeneity=True)["verdict"] != "excluded"

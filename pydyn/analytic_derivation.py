@@ -32,8 +32,7 @@ gradient evaluates exactly the same objective as one without.  The ``full`` anal
 second derivatives of the solution, is replaced by central differences of the analytic score (see
 :meth:`Estimation.analytic_hessian`).
 
-Dynare mistakes corrected here (reproduced with ``replicate_dynare_bugs``): see the README, section "Dynare bugs pydyn
-corrects" (the steady-state part of the filters accumulates the score of the presample periods, the initial covariance of
+Dynare mistakes corrected here (reproduced with ``replicate_dynare_bugs``): see docs/DYNARE_BUGS.md (the steady-state part of the filters accumulates the score of the presample periods, the initial covariance of
 ``lik_init=2`` with ``Harvey_scale_factor=0`` is taken as constant, csminwel and the other optimisers' re-evaluation of the
 gradient is done at the wrong point).
 """
@@ -78,6 +77,11 @@ def check_options(est):
     if o.get("estimate_initial_states_endogenous_prior"):
         raise EstimationError("estimation option conflict: estimate_initial_states_endogenous_prior isn't available "
                               "for analytic_derivation")
+    from . import options as _opt
+    hess = _opt.matlab_option(est.model, "analytic_Hessian", default="")
+    if not (isinstance(hess, str) and hess in ("", "full", "opg", "asymptotic")) and np.size(hess):
+        # the four values give the same estimates in Dynare 7.2; only an unknown one matters
+        raise EstimationError("options_.analytic_Hessian must be one of: '', 'full', 'opg', 'asymptotic'")
     if o["conditional_likelihood"]:
         raise EstimationError("The analytic_derivation and conditional_likelihood are not compatible!")
     if o["dsge_var"] is not None and o["dsge_var"] is not False:

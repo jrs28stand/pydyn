@@ -16,8 +16,7 @@
 # GNU General Public License (file LICENSE) for details.
 """Dynare's nonlinear filters for models approximated at order 2 and above.
 
-``gf``, ``gmf``, ``nlkf``, ``cpf`` and ``apf`` of Dynare 7.2 have defects in their likelihoods (README, section "Dynare bugs pydyn
-corrects"; docs/NONLINEAR_FILTERS.md). By default the corrected filters of :mod:`pydyn.nonlinear_filters_corrected` run; with
+``gf``, ``gmf``, ``nlkf``, ``cpf`` and ``apf`` of Dynare 7.2 have defects in their likelihoods (docs/DYNARE_BUGS.md; docs/NONLINEAR_FILTERS.md). By default the corrected filters of :mod:`pydyn.nonlinear_filters_corrected` run; with
 ``replicate_bugs`` the functions of this file whose names start with ``_dynare_`` reproduce Dynare 7.2. ``sis`` is one function.
 
 Missing observations (``NaN`` in ``Y``) are accepted by all the filters, except with ``replicate_bugs`` (Dynare 7.2 refuses them).
@@ -101,7 +100,7 @@ class ParticleOptions:
     def must_resample(self, weights, sample_size):
         """Resample? ``systematic``: always; ``generic``: when the effective number of particles is below ``resampling_threshold``
         times the number of particles. Dynare multiplies by ``sample_size``, the number of PERIODS (``sequential_importance_particle_filter.m``
-        line 113 and the other filters), against the manual (``particle-resampling-threshold`` in the README): reproduced with
+        line 113 and the other filters), against the manual (``particle-resampling-threshold`` in docs/DYNARE_BUGS.md): reproduced with
         ``replicate_dynare_bugs``."""
         if self.resampling == "systematic":
             return True
@@ -142,10 +141,14 @@ class ReducedForm:
     ghuss: np.ndarray = None
     use_k_order_solver: bool = False
     k_dr: dict = None              # the fields of dr local_state_space_iteration_k reads (order_var, ys, restrict_var_list)
-    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_)
+    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_), or None: made when it is needed
     k_M: dict = None               # nstatic, npred, nboth, nfwrd, exo_nbr
     k_options: dict = None         # order, threads.local_state_space_iteration_k
     replicate_bugs: bool = False   # replicate_dynare_bugs: iterate_law_of_motion's shocks at order > 3
+    params: np.ndarray = None      # the parameters after the steady state (observation trends)
+    #: heteroskedastic_filter (pydyn.nonlinear_options): the reduced form of every period, one object per different covariance matrix
+    #: of the shocks; None: this one in all periods.  The initial distribution is always that of this one.
+    path: list = None
 
     def pruned_state_rows(self):
         """``mf0_`` of the particle filters: the rows of the pruned output that hold the state variables (order 3: the three
@@ -195,6 +198,31 @@ def _mex(name, nlhs, *args):
         raise NonlinearFilterError(f"{name}: {exc}") from None
 
 
+def unfolded_dr(k_dr, k_M, k_options):
+    """``folded_to_unfolded_dr(dr, M_, options_)``."""
+    return _mex("folded_to_unfolded_dr", 1, k_dr, k_M, k_options)[0]
+
+
+def _in_blocks(X, epsilon, rf, pruning, X_):
+    """:func:`iterate_law_of_motion` by :mod:`pydyn._pfold`, or None."""
+    from . import _pfold, reflapack
+    if not reflapack.regroup() or X.shape[1] != epsilon.shape[1]:
+        return None
+    if rf.use_k_order_solver:
+        if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs):
+            return None
+        y = _pfold.iterate_k(rf, X, epsilon)
+        return None if y is None else (y, None)
+    if rf.order == 2:
+        return _pfold.iterate_2(rf, X, epsilon, X_) if _pfold.worthwhile_2(rf, X.shape[1]) and pruning == (X_ is not None) else None
+    if not pruning:
+        y = _pfold.iterate_3(rf, X, epsilon, False)
+        return None if y is None else (y, None)
+    if X_ is None or X_.shape[1] != epsilon.shape[1]:
+        return None
+    return _pfold.iterate_3(rf, X_, epsilon, True)
+
+
 def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False, StateVectors_=None):
     """Particles at t+1 (all restricted variables, levels); with ``pruning`` also the pruned states.
 
@@ -202,13 +230,19 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
     file (pruned: on the three-block state), above 3 (``use_k_order_solver``) local_state_space_iteration_k. Dynare 7.2
     passes ``zeros(exo_nbr, 1)`` as the shocks there, so that the MEX file stops ("epsilon and yhat don't have the same
     number of columns") with more than one particle and ignores the shocks with one: pydyn passes the shocks
-    (``replicate_dynare_bugs`` reproduces Dynare's call)."""
+    (``replicate_dynare_bugs`` reproduces Dynare's call). The default mode takes the particles in blocks (:mod:`pydyn._pfold`; at order
+    2 where that is faster)."""
+    out = _in_blocks(StateVectors, epsilon, rf, pruning, StateVectors_)     # equal up to rounding
+    if out is not None:
+        return out
     ssv = rf.state_variables_steady_state[:, None]
     yhat = StateVectors - ssv
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
     if rf.use_k_order_solver:
         eps = np.zeros((epsilon.shape[0], 1)) if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs) else epsilon
+        if rf.k_udr is None:
+            rf.k_udr = unfolded_dr(rf.k_dr, rf.k_M, rf.k_options)
         dr = {k: v for k, v in rf.k_dr.items() if k[:2] != "g_"}         # (the MEX file reads the tensors from k_udr)
         x = _mex("local_state_space_iteration_k", 1, yhat, eps, dr, rf.k_M, rf.k_options, rf.k_udr)[0]
         return x, None
@@ -388,7 +422,7 @@ def _rcond(H):
 def traditional_resampling(particles, weights, noise, replicate_bugs=False):
     """Kitagawa's systematic resampling (scalar ``noise``) or the "stratified" variant (one uniform per particle; sorted uniforms by
     the cumulative products of ``noise.^(1./(N:-1:1))``). In Dynare ``noise`` is a column, so that power broadcasts to an N x N matrix and the sorted
-    uniforms are the cumulative products of the uniforms (nearly all particles get index 1; ``particle-stratified-resampling`` in the README):
+    uniforms are the cumulative products of the uniforms (nearly all particles get index 1; ``particle-stratified-resampling`` in docs/DYNARE_BUGS.md):
     ``replicate_bugs`` reproduces that. ``particles=None`` returns the 0-based indices."""
     weights = np.asarray(weights, float).ravel()
     noise = np.asarray(noise, float).ravel()
@@ -441,7 +475,7 @@ def univariate_smooth_resampling(weights, particles, number_of_new_particles, u)
 
 def multivariate_smooth_resampling(particles, weights, rng, symmetric=None):
     """Dynare 7.2's ``multivariate_smooth_resampling.m`` (components paired by rank, uncentred unweighted moments:
-    ``particle-smooth-resampling`` in the README); ``symmetric`` forces the choice of eigensolver (default:
+    ``particle-smooth-resampling`` in docs/DYNARE_BUGS.md); ``symmetric`` forces the choice of eigensolver (default:
     the symmetric one if the product is exactly symmetric, as MATLAB/Octave)."""
     N = len(weights)
     s = particles.shape[1]
@@ -497,6 +531,18 @@ def _lower_chol(X, what):
         raise NonlinearFilterError(f"chol: {what} is not positive definite (Dynare stops with an error)") from None
 
 
+def _period_root(Q):
+    """The factor of the shock covariance matrix of a period, which may be singular (a shock switched off)."""
+    try:
+        return _chol_upper(Q).T
+    except np.linalg.LinAlgError:
+        from .nonlinear_filters_corrected import semidefinite_root
+        L = semidefinite_root(Q)
+        if L is None:
+            raise NonlinearFilterError("the covariance matrix of the shocks of a period is not positive semi-definite") from None
+        return L
+
+
 def _refuse_missing(Y, replicate):
     if replicate and np.isnan(Y).any():
         raise NonlinearFilterError("initial_estimation_checks:: particle filtering does not support missing observations "
@@ -508,7 +554,7 @@ def initial_particles(rf, S0, N, rng, pruning, replicate_bugs=False, mm=np.matmu
 
     The components must add up to the state: first-order part = the Gaussian deviation (mean zero), second-order part = the
     constant ``StateVectorMean - steady state``, third-order part = 0. Dynare 7.2 sets every component to the whole state
-    (``particle-pruned-initial-state`` in the README): at order 3 the pruned system then starts at three times the deviation."""
+    (``particle-pruned-initial-state`` in docs/DYNARE_BUGS.md): at order 3 the pruned system then starts at three times the deviation."""
     dev = mm(S0, rng.randn(S0.shape[1], N))
     X = dev + rf.StateVectorMean[:, None]
     if not pruning:
@@ -559,7 +605,8 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             return np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
     const_lik, allobs, Hfull = constant(H, p), np.asarray(mf1), H
     S0 = _initial_root(rf, opts.replicate_bugs)
-    Qc = _lower_chol(rf.Q, "Q")
+    path, current = rf.path, None
+    Qc = _lower_chol(rf.Q, "Q") if path is None else None
     mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
     pruning = bool(opts.pruning)
@@ -567,10 +614,16 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     mf0_ = rf.pruned_state_rows()
     from . import _ckernel
     compiled = _ckernel.lib() is not None and N > 1
-    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled else None
+    from . import _pfold
+    blocks = rf.order == 2 and _rl.regroup() and _pfold.worthwhile_2(rf, N)             # iterate_law_of_motion then takes them in blocks
+    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks and path is None else None
     work = np.empty(2 * p * N)
     uniform = weights
     for t in range(T):
+        if path is not None and path[t] is not current:
+            current = rf = path[t]             # the model of period t (heteroskedastic_filter)
+            Qc = _period_root(rf.Q)
+            step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks else None
         z = rng.randn(q, N)
         out = None if step is None else step.move(z, StateVectors, StateVectors_)
         tmp, tmp_ = iterate_law_of_motion(StateVectors, mm(Qc, z), rf, pruning, StateVectors_) if out is None else out
@@ -1204,7 +1257,7 @@ def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
         return _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng)
     if int(opts.mixture_structural_shocks) > 1:
         raise NonlinearFilterError("gaussian_mixture_filter: mixtures for the structural shocks are not implemented (Dynare 7.2's do "
-                                   "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in the README)")
+                                   "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in docs/DYNARE_BUGS.md)")
     from . import nonlinear_filters_corrected as nlc
     return nlc.gaussian_mixture_filter(rf, Y, start, opts, rng)
 

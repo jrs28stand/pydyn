@@ -12,7 +12,12 @@ or by the inversion filter (``occbin_setup(likelihood_inversion_filter)``).
 """
 from __future__ import annotations
 
+import contextlib
+import functools
+import os
+import tempfile
 import warnings
+import weakref
 
 import numpy as np
 
@@ -20,6 +25,7 @@ from . import kalman
 from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
+from . import occbin_ppf as _ppf
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
@@ -54,7 +60,7 @@ class OccbinEstimation(Estimation):
     its cheap checks did not decide (default 0: none; the trial point has failed, as in OccBin).
 
     Not supported (raise): ``loglinear``, the diffuse filter (``lik_init = 3``), univariate filters
-    (``kalman_algo = 2, 4``), particle filtering options.
+    (``kalman_algo = 2, 4``).  Dynare's particle filter (``occbin={'filter.particle.status': True, ...}``) is :mod:`pydyn.occbin_ppf`.
     """
 
     handles_occbin = True
@@ -75,6 +81,19 @@ class OccbinEstimation(Estimation):
             self._obc_method = value
         if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
+        self._periodic_note()
+
+    def _periodic_note(self):
+        """What ``likelihood.periodic_solution = true`` does with this method and filter, said once per model."""
+        if "occbin_options" not in self.__dict__ or not self.occbin_options["likelihood.periodic_solution"]:
+            return
+        text = _PERIODIC_NEWS if self._obc_method == "news" else \
+            _PERIODIC if not self.inversion_filter and self.obc_filter not in SIMULATED else None
+        said = self.model.__dict__.setdefault("_periodic_solution_said", set())
+        if text is not None and text not in said:
+            from .dynare_bugs import warn_outer
+            said.add(text)
+            warn_outer(text, UserWarning, stacklevel=4)
 
     @property
     def obc_horizon(self):
@@ -176,30 +195,40 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] in (2, 4) and not self._ivf_requested(occbin):
             raise EstimationError("the piecewise Kalman filter is incompatible with univariate filters "
                                   "(kalman_algo = 2, 4)")
+        if o["kalman_algo"] == 5:
+            raise EstimationError("the pruned skewed Kalman filter (kalman_algo = 5) is not available with OccBin (Dynare 7.2 runs the piecewise "
+                                  "Kalman filter for normal shocks)")
         if self.obc_filter in ("inversion", "piecewise_kalman") + SIMULATED:
             occbin = {k: v for k, v in dict(occbin or {}).items()
                       if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}
             occbin["likelihood_inversion_filter"] = self.obc_filter == "inversion"
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
-        for k in ("filter.particle.status", "filter.init_periods_using_particles"):
-            if ob.get(k):
-                raise NotImplementedError("particle filtering for OccBin models is not implemented")
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        if self.inversion_filter and self._endo_prior is not None and self._dynare_ignores_endogenous_prior("IVF_posterior.m"):
+            self._endo_prior = None
+        self._periodic_note()
+        #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
+        self.ppf_figures = {}
+        if _ppf.requested(ob):
+            if self.obc_filter in SIMULATED:
+                raise EstimationError(f"options_.occbin.filter.particle.status (Dynare's particle filter) and obc_filter='{self.obc_filter}' "
+                                      "(pydyn's own) exclude each other")
+            from .dynare_bugs import warn_outer            # pydyn.dynare() builds this object with warnings off
+            if self.inversion_filter:
+                warn_outer("Dynare's OccBin particle filter has no effect with the inversion filter "
+                           "(options_.occbin.filter.particle.status, .init_periods_using_particles)", UserWarning)
+            elif any(ob.get("filter.particle." + k) for k in ("empirical_data_density.status", "diagnostics.status")):
+                warn_outer("the particle filter's diagnostics: Dynare 7.2 computes densities and particle statistics and throws them away; "
+                              "what remains are its QQ plots (diagnostics.nograph=false). pydyn keeps, per period, est.last_result.particles",
+                           UserWarning)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
-            if mapping is None or np.size(mapping) == 0:
-                mapping = np.flatnonzero(np.diag(S) != 0)
-            else:
-                mapping = _of.ivf_mapping(model, mapping)
-                if np.any(np.diag(S)[mapping] == 0):
-                    raise EstimationError("IVF-filter: an observable is mapped to a zero variance shock.")
+            mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
             if np.any(self._H0 != 0) or self._groups["vn"]:
                 raise EstimationError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
-            if len(mapping) != len(self.varobs):
-                raise EstimationError("The IVF requires exactly as many shocks as observables.")
-            self.ivf_mapping = np.asarray(mapping, int)
+            self.ivf_mapping = self._ivf_shocks(mapping)
         self.last_filter = "inversion filter" if self.inversion_filter else "piecewise Kalman filter"
         if self.obc_filter in SIMULATED:
             self.last_filter = "ensemble Kalman filter" if self.obc_filter == "enkf" else "particle filter"
@@ -211,6 +240,12 @@ class OccbinEstimation(Estimation):
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
         self.last_result = None
+        #: how many parameter vectors the piecewise Kalman filter has run at, and at how many the regime search cycled
+        self._periodic_counts = _Counts()
+        #: the last report of :meth:`mode` or :meth:`sample`: dict(evaluated, cycled, mode_periods)
+        self.periodic_report = None
+        #: the parameter vector whose evaluation is the result (pydyn.dynare() with mode_compute=0 and no chains), else None
+        self.periodic_final = None
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
@@ -255,7 +290,22 @@ class OccbinEstimation(Estimation):
         Z[np.arange(len(self.varobs)), self._mf] = 1.0
         ctx = _of._PKFContext(ob, r, Z, Hm, Q, dict(self.occbin_options,
                               rescale_prediction_error_covariance=self.options["rescale_prediction_error_covariance"]))
+        ctx.Qv = self._qvec(Q)
+        if ctx.Qv is not None and _ppf.requested(self.occbin_options):
+            raise NotImplementedError("the OccBin particle filter with heteroskedastic_filter is not supported by pydyn (its "
+                                      "particles are drawn with constant shock variances)")
         return ctx, Q, Hm
+
+    def _qvec(self, Q):
+        """heteroskedastic_filter: the shock covariances by period (get_Qvec_heteroskedastic_filter.m), else None."""
+        if not self.options["heteroskedastic_filter"]:
+            return None
+        from . import heteroskedastic
+        key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
+        if getattr(self, "_het_key", None) != key:
+            self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
+            self._het_key = key
+        return heteroskedastic.qvec(Q, *self._het_arrays)
 
     def _observations(self, ob):
         """Data minus the steady state (and trends) of the observed variables, (pp x T)."""
@@ -322,7 +372,12 @@ class OccbinEstimation(Estimation):
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
         if lik_init == 1:
-            P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            from . import reflapack as _rl
+            if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
+                RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
+                P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            else:
+                P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
         elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
@@ -333,10 +388,11 @@ class OccbinEstimation(Estimation):
         return np.zeros(mm), P
 
     # ------------------------------------------------------------------ filters
-    def run_filter(self, theta):
+    def run_filter(self, theta, periods=True):
         """Run the OccBin filter at ``theta`` and return its result: an
         :class:`pydyn.occbin_filter.InversionFilterResult` or :class:`~pydyn.occbin_filter.PKFResult`
-        (with ``.occbin`` the model at ``theta``). Raises ``_Rejected`` when the filter fails."""
+        (with ``.occbin`` the model at ``theta``). Raises ``_Rejected`` when the filter fails.
+        ``periods=False``: a value for the sum only is enough (``obc_filter='enkf'``, and ``'particle'`` with series that begin late: less time)."""
         theta = np.asarray(theta, float)
         self.last_failure = None
         Q, Hm = self.covariances(theta)
@@ -344,15 +400,15 @@ class OccbinEstimation(Estimation):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)", 43)
         if self.obc_filter == "enkf" and not self.inversion_filter:
             from . import enkf_estimation
-            return enkf_estimation.run(self, theta)
+            return enkf_estimation.run(self, theta, means=periods)
         if self.obc_filter == "particle" and not self.inversion_filter:
             from . import obc_pf
-            return obc_pf.run(self, theta)
+            return obc_pf.run(self, theta, periods)
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
-                                       solver=solver, **self._rng_kw())
+                                       solver=solver, check=False, **self._rng_kw())
             ivf.occbin = ob
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
@@ -394,15 +450,21 @@ class OccbinEstimation(Estimation):
                 lninit = self._init_prior().logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
                 base_value = base_value - lnendo + lninit
         Y = self._observations(ctx.ob)
-        res = _of.piecewise_kalman_filter(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
-                                          base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
+        filt = _of.piecewise_kalman_filter
+        if _ppf.requested(self.occbin_options):
+            filt = _ppf.particle_filter
+        kw = dict(first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
+        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
+        self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
                             f"(occbin error {res.error_code}; info 320)", 320, 0.1)
         if not np.isfinite(res.LIK):
             raise _Rejected("the likelihood is NaN or Inf (info 320)", 320, 0.1)
+        if filt is _of.piecewise_kalman_filter and not res.rejected_at:
+            self._periodic_counts.add(bool(len(res.periodic_periods)))
         return res
 
     def _news_solver(self, ob):
@@ -417,10 +479,15 @@ class OccbinEstimation(Estimation):
                                                  formulation=self.obc_formulation)
         return self.last_news_solver
 
+    #: ``options_.occbin.likelihood.status = false``: the likelihood is the linear filter's, as in Dynare (the smoother stays OccBin's)
+    linear_likelihood = False
+
     def _minus_loglik(self, theta, return_lik=False):
+        if self.linear_likelihood:
+            return super()._minus_loglik(theta, return_lik=return_lik)
         try:
             with np.errstate(all="ignore"):
-                res = self.run_filter(theta)
+                res = self.run_filter(theta) if return_lik or self.obc_filter not in SIMULATED else self.run_filter(theta, periods=False)
         except OccbinError as exc:
             raise _Rejected(f"OccBin solver: {exc}", 320, 0.1) from None
         self.last_result = res
@@ -428,6 +495,103 @@ class OccbinEstimation(Estimation):
             return res.LIK, np.asarray(res.lik)[int(self.options["presample"]):]
         return res.LIK
 
+
+class _Counts:
+    """Evaluations of the filter and those with a cycle, counted also in forked worker processes: a byte per evaluation appended to
+    an unnamed temporary file (atomic)."""
+
+    def __init__(self, evaluated=0, cycled=0):
+        self.files = []
+        for n in (evaluated, cycled):
+            f = tempfile.TemporaryFile("a+b", buffering=0)
+            f.write(b"." * n)
+            weakref.finalize(self, f.close)
+            self.files.append(f)
+
+    def add(self, cycled):
+        self.files[0].write(b".")
+        if cycled:
+            self.files[1].write(b".")
+
+    def read(self):
+        return tuple(os.fstat(f.fileno()).st_size for f in self.files)
+
+    def __reduce__(self):
+        return _Counts, self.read()
+
+
+@contextlib.contextmanager
+def _periodic_reporting(self, what, x=None):
+    """Around a mode search or chains: count the evaluations with a periodic solution and report at the end.  Yields a dict; the mode
+    is its ``"x"``.  Nested uses report once, at the outermost."""
+    found = {"x": x}
+    if self.__dict__.get("_periodic_busy"):
+        yield found
+        return
+    before = self._periodic_counts.read()
+    self._periodic_busy = True
+    try:
+        yield found
+        after = self._periodic_counts.read()
+        self._report_periodic(what, after[0] - before[0], after[1] - before[1], getattr(found["x"], "x", found["x"]))
+    finally:
+        self._periodic_busy = False
+
+
+def _with_periodic_report(method, what):
+    """:meth:`Estimation.mode` / ``sample`` inside :func:`_periodic_reporting`."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kw):
+        with self.periodic_reporting(what, None if what == "mode search" else kw.get("mode", args[2] if len(args) > 2 else None)) as found:
+            out = method(self, *args, **kw)
+            if what == "mode search":
+                found["x"] = out
+        return out
+    return wrapper
+
+
+def _report_periodic(self, what, evaluated, cycled, x):
+    """Warn how many of the vectors evaluated in ``what`` had a cycle, and whether the mode ``x`` has one and where."""
+    if not evaluated or self.periodic_final is not None:      # no piecewise Kalman filter; or the first warning is about the result
+        return
+    if getattr(self.model, "_replicate_dynare_bugs", False):
+        return
+    periods = None
+    if x is not None:
+        try:
+            with np.errstate(all="ignore"):
+                periods = getattr(self.run_filter(np.asarray(x, float)), "periodic_periods", None)
+        except (_Rejected, OccbinError):
+            pass
+    self.periodic_report = dict(evaluated=evaluated, cycled=cycled, mode_periods=periods)
+    if not cycled and (periods is None or not len(periods)):
+        return
+    first = getattr(self, "first_date", None)
+    at_mode = "" if periods is None else (
+        f" The mode itself has one, in period(s) {_of.period_names(periods, first)}: see docs/DYNARE_BUGS.md, "
+        "#dynare-bug-pkf-cycle-two-states." if len(periods) else " The mode itself has none.")
+    from .dynare_bugs import warn_outer
+    warn_outer(f"piecewise Kalman filter, {what}: the regime search cycled (a periodic solution) at {cycled} of {evaluated} evaluated "
+               f"parameter vectors.{at_mode}", _of.PeriodicSolutionWarning)
+
+
+def _is_periodic_final(self, theta):
+    return self.periodic_final is not None and np.array_equal(theta, self.periodic_final)
+
+
+OccbinEstimation._is_periodic_final = _is_periodic_final
+OccbinEstimation.periodic_reporting = _periodic_reporting
+OccbinEstimation._report_periodic = _report_periodic
+OccbinEstimation.mode = _with_periodic_report(Estimation.mode, "mode search")
+OccbinEstimation.sample = _with_periodic_report(Estimation.sample, "chains")
+
+
+_PERIODIC = ("likelihood_periodic_solution = true: where the search for the regimes does not converge, the filter goes on, as Dynare's does, "
+             "with regimes that violate the constraint. The likelihood of such a parameter vector is finite but can be hundreds or thousands "
+             "of log points too low. Without the option such a vector is rejected (docs/OBC_ESTIMATION.md)")
+
+_PERIODIC_NEWS = ("likelihood_periodic_solution = true is not used with obc_method = 'news': the news solver has no such mode. Parameter vectors for which it "
+                  "finds no solution are rejected, also those that OccBin's solver would accept with this option (docs/OBC_ESTIMATION.md)")
 
 #: filters that move simulated states: any order, news method, unconditional start
 SIMULATED = ("enkf", "particle")
@@ -495,6 +659,20 @@ def _ispd(A):
         return False
 
 
+def _occbin_ivf_shocks(self, mapping):
+    """:func:`pydyn.occbin_filter.ivf_shocks` for this estimation: a shock has a variance if the model gives it one or it is estimated."""
+    variance = np.diag(np.array(self.model.Sigma_e, float)) != 0
+    for _, k, _ in self._groups["vx"]:
+        variance[k] = True
+    try:
+        return _of.ivf_shocks(self.model, variance, mapping, list(self.varobs))
+    except _of.OccbinError as exc:
+        raise EstimationError(str(exc)) from None
+
+
+OccbinEstimation._ivf_shocks = _occbin_ivf_shocks
+
+
 def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=False, want_V=False):
     """OccBin smoother at ``theta`` (Dynare's ``calib_smoother``/``estimation(smoother)`` with
     OccBin): the piecewise Kalman smoother (``occbin.DSGE_smoother``), or the inversion filter when
@@ -515,9 +693,9 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     if ivf:
         mapping = getattr(self, "ivf_mapping", None)
         if mapping is None:
-            mapping = np.flatnonzero(np.diag(np.array(self.model.Sigma_e, float)) != 0)
+            mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
-                                   solver=self._news_solver(ob), **self._rng_kw())
+                                   solver=self._news_solver(ob), check=False, **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
@@ -529,7 +707,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         a0 = self._init_state_deviation(theta, ob.ys)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
-                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V)
+                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
+                               Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
@@ -551,7 +730,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True)
+                               want_V=True, Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

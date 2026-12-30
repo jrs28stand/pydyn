@@ -1,0 +1,83 @@
+% Graph Object written DATE
+\begin{tikzpicture}[baseline]\begin{axis}[%
+xticklabels={2001q2,2001q3,2001q4,2002q1,2002q2,2002q3,2002q4,2003q1,2003q2,2003q3,2003q4,2004q1,2004q2,2004q3,},
+xtick={1,2,3,4,5,6,7,8,9,10,11,12,13,14},
+y tick label style={
+/pgf/number format/.cd,
+fixed,
+zerofill,
+precision=0,
+/tikz/.cd
+},
+x tick label style={rotate=0.000000},
+width=6.000000in,
+height=4.500000in,
+scale only axis,
+unbounded coords=jump,
+axis lines=box,
+enlarge x limits=false,
+enlarge y limits=true,
+xmin = 1,
+xmax = 14,
+tick label style={font=\normalsize},
+xmajorgrids=true,
+ymajorgrids=true,
+]
+%series out_gap
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 2.803333\\
+2 3.030000\\
+4 -2.523333\\
+5 -3.196667\\
+6 -0.930000\\
+7 2.190000\\
+8 3.296667\\
+9 1.373333\\
+10 -1.813333\\
+11 -3.333333\\
+12 -1.790000\\
+13 1.400000\\
+14 3.303333\\
+};
+%series infl_rate
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 1.254286\\
+2 0.771429\\
+3 0.101429\\
+4 -0.594286\\
+5 0.000000\\
+6 -1.414286\\
+7 -1.337143\\
+8 -0.934286\\
+9 -0.301429\\
+10 0.405714\\
+11 1.012857\\
+12 1.371429\\
+13 1.395714\\
+14 1.077143\\
+};
+%series trend
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 -0.857143\\
+2 -0.714286\\
+3 -0.571429\\
+4 -0.428571\\
+5 -0.285714\\
+6 -0.142857\\
+7 0.000000\\
+8 0.142857\\
+9 0.285714\\
+10 0.428571\\
+11 0.571429\\
+12 0.714286\\
+13 0.857143\\
+14 1.000000\\
+};
+\end{axis}
+\end{tikzpicture}%

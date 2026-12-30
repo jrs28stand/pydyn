@@ -1,0 +1,31 @@
+
+
+                       OLS Estimation of equation 'eq'
+
+    Dependent Variable: y
+    No. Independent Variables: 2
+    Observations: 10 from 1Y to 10Y
+
+                    Estimates          t-statistic          Std. Error   
+                 ________________    ________________    ________________
+
+    a                      1.2346         -1.2345e-05          1.2346e+05
+    beta_long                 NaN                 Inf                   3
+
+    R^2: 0.5
+    s^2: 1
+_________________________________________________________________________
+
+
+
+Bayesian estimation (with Gibbs sampling) of equation 'a very long tag of an equation that is wider than the column row'
+
+    x
+          Posterior mean      Posterior std. 
+         ________________    ________________
+
+    p                   1                   2
+
+    y
+_____________________________________________
+

@@ -1,0 +1,16 @@
+var y pi r u; varexo e_u e_r; parameters bet kap sig phi rho;
+bet=0.99; kap=0.1; sig=1; phi=1.5; rho=0.7;
+model(linear);
+y = y(+1) - (r - pi(+1))/sig;
+pi = bet*pi(+1) + kap*y + u;
+r = phi*pi + e_r;
+u = rho*u(-1) + e_u;
+end;
+shocks; var e_u; stderr 0.01; var e_r; stderr 0.005; end;
+varobs y pi;
+estimated_params;
+stderr e_u, uniform_pdf, , , 0.001, 0.05;
+stderr e_r, uniform_pdf, , , 0.001, 0.03;
+rho, normal_pdf, 0.6, 0.1;
+end;
+estimation(datafile='simdata', posterior_sampling_method='dsmh', posterior_sampler_options=('H',15,'N',10,'G',20,'M',10,'K',5,'tau',2), smoother, filtered_vars, filter_step_ahead=[1 2], forecast=4, nograph) y pi;

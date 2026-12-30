@@ -1,0 +1,14 @@
+var c k y; varexo e u; parameters alpha beta delta;
+alpha=0.33; beta=0.99; delta=0.025;
+model;
+1/c=beta/c(+1)*(alpha*exp(e(+1))*k^(alpha-1)+1-delta);
+y=exp(e)*k(-1)^alpha + u;
+c+k=y+(1-delta)*k(-1);
+end;
+initval; k=28; c=2.3; y=3; end;
+shocks; var e; stderr 0.007; var u; stderr 0.01; end;
+steady(nocheck);
+stoch_simul(order=1, irf=0, loglinear);
+stoch_simul(order=1, irf=0, bandpass_filter=[6 32], nofunctions, nomodelsummary);
+x = 3; disp(x); fprintf('value %d\n', x);
+[info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, {'c'});

@@ -1,0 +1,17 @@
+var y pi r u g w z h x; varexo e_u e_r e_g; parameters bet kap sig phi rho;
+bet=0.99; kap=0.1; sig=1; phi=1.5; rho=0.7;
+model(linear);
+y = y(+1) - (r - pi(+1))/sig + g;
+pi = bet*pi(+1) + kap*y + u;
+r = phi*pi + 0.5*r(-1) + e_r;
+u = u(-1) + e_u;
+g = 0.5*g(-1) + e_g;
+w = y + 2*pi;
+z = 0.3*u(-1) + 0.1*g(-1) + e_r;
+h = 0.5*e_r + e_g;
+x = h(-1) + 0.2*z;
+end;
+shocks; var e_u; stderr 0.01; var e_r; stderr 0.005; var e_g; stderr 0.004; end;
+varobs y pi;
+options_.smoothed_state_uncertainty=true;
+calib_smoother(datafile='simdata', smoother_redux, diffuse_filter, filter_covariance, filtered_vars, filter_step_ahead=[1 2]) y pi r u g w z h x;

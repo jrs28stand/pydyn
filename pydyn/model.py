@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dates as _dates
-from . import external, matlab, resid_m
+from . import _one_equation, external, matlab, resid_m
 from .declared import Declared, DeclaredError
 from .dynare_bugs import dynare_bug
 from .preprocessor import RESID_M_FILE
@@ -64,6 +64,15 @@ def _pairs(items, key_a, key_b):
 
 
 _OSR_STICKY = ("optim_opt", "osr.opt_algo", "osr.maxit", "osr.tolf", "analytic_derivation")
+
+
+def with_skewness(table, triple, value, keep_zero=False):
+    """``M_.Skew_e`` with the coefficient of the shocks ``triple`` (one-based, any order) set to ``value``: the old row is dropped and a
+    new one appended (none for a zero, unless ``keep_zero``)."""
+    ix = sorted(triple)
+    table = np.asarray(table, float).reshape(-1, 4)
+    table = table[~np.all(table[:, :3] == ix, axis=1)]
+    return np.vstack([table, [*ix, value]]) if value != 0 or keep_zero else table
 
 
 class ModelError(Exception):
@@ -150,6 +159,9 @@ class Model:
                     mangled = "__".join(parts)
                     self.package_names[dotted] = mangled
                     self.matlab_functions[mangled] = self.functions[mangled] = matlab.MatlabFunction(f)
+        if str(json_dir).lower().endswith((".mod", ".dyn")) and Path(json_dir).is_file():
+            raise ModelError(f"Model() takes the folder of the preprocessor's JSON output, not {str(json_dir)!r}: use "
+                             "Model(pydyn.run_preprocessor('file.mod'))")
         text = (json_dir / "modfile.json").read_text()
         try:
             mf = json.loads(text)
@@ -164,13 +176,21 @@ class Model:
             text = re.sub(r'("period2"\s*:\s*"[^"\n]*")"', r"\1", text)
             # ... the same after a number in shock_paths blocks: "period2" :1", "value": ...
             text = re.sub(r'("period2"\s*:\s*-?\d+)"(?=\s*,\s*"value")', r"\1", text)
-            # ... a missing comma in model_comparison lists, a missing quote in matched_irfs_weights ...
-            text = re.sub(r'("name":\s*"[^"\n]*")("prior":)', r"\1, \2", text)
+            # ... model_comparison lists: no comma before "prior", and one object with a repeated "name" for all the models ...
+            pair = r'"name":\s*"[^"\n]*",?\s*"prior":\s*"[^"\n]*"'
+            text = re.sub(r'"filename_list":\s*\{((?:' + pair + r'(?:,\s*)?)+)\}', lambda mo: '"filename_list": [' + ", ".join(
+                '{"name": "%s", "prior": "%s"}' % m for m in re.findall(r'"name":\s*"([^"\n]*)",?\s*"prior":\s*"([^"\n]*)"', mo.group(1)))
+                + "]", text)
+            # ... a missing quote in matched_irfs_weights ...
             text = re.sub(r'("exo\d":\s*)([A-Za-z_]\w*")', r'\1"\2', text)
+            # ... the restrictions of markov_switching, repeated as an object without a name after the options: }, {{...}, {...}} ...
+            text = re.sub(r'("statementName": "markov_switching", "options": \{[^{}]*\}), \{\{.*\}\}\}', r"\1}", text)
             # ... an unquoted MATLAB variable as the colormap option of plot_shock_decomposition ...
             text = re.sub(r'("[\w.]*colormap":\s*)([A-Za-z_]\w*)(?=\s*[,}])', r'\1"\2"', text)
             # ... an unquoted Inf as a numeric option value (estimation(dsge_var=Inf)) ...
             text = re.sub(r'(":\s*)(-?Inf)(?=\s*[,}\]])', r'\1"\2"', text)
+            # ... and as an element of a numeric option (sensitivity(threshold_redform=[0.05 Inf])) ...
+            text = re.sub(r'([\[,]\s*-?)Inf(?=\s*[,\]])', r'\1Infinity', text)
             # ... evaluate_planner_objective(options) written with its options before the statement ...
             text = re.sub(r'\n\s*,\s*"options":\s*(\{[^{}]*\})\s*\{"statementName":\s*"evaluate_planner_objective"\}',
                           r'\n{"statementName": "evaluate_planner_objective", "options": \1}', text)
@@ -199,10 +219,10 @@ class Model:
         self.n_exo_det = len(self.exo_det_names)
         self._ixd = {v: i for i, v in enumerate(self.exo_det_names)}
 
-        if self.n_endo == 0 and mf.get("heterogeneous_symbols"):
-            raise ModelError("heterogeneous-agent models (heterogeneity_dimension, heterogeneity= blocks) are not supported")
+        #: a model with heterogeneous agents (heterogeneity_dimension): its equations are evaluated by pydyn.heterogeneity
+        self.heterogeneous = bool(mf.get("heterogeneous_symbols"))
         info = mf["model_info"]
-        lli = np.array(info["lead_lag_incidence"], dtype=int).reshape(self.n_endo, -1)
+        lli = np.array(info["lead_lag_incidence"], dtype=int).reshape(self.n_endo, -1 if self.n_endo else 3)
         # the preprocessor omits the lag (lead) column for models without lags (leads)
         cols = [lli[:, 0] if info["maximum_endo_lag"] > 0 else np.zeros(self.n_endo, int)]
         cols.append(lli[:, 1 if info["maximum_endo_lag"] > 0 else 0])
@@ -217,6 +237,9 @@ class Model:
         self._mark_estimated_params_overwrite()
         self._deriv_keys = [k for k in mf if k.startswith("dynamic_g") and k.endswith("_sparse_indices")]
         self.unhandled_statements: list[str] = []
+        #: options_.endogenous_prior_restrictions: the irf_calibration and moment_calibration blocks (``irf``, ``moment``: lists of
+        #: rows) with ``relative_irf`` (:mod:`pydyn.endogenous_restrictions`)
+        self.endogenous_restrictions = None
 
         self._compile()
         self._load_steady_state_model()
@@ -377,7 +400,31 @@ class Model:
                                              dtype=np.int32).reshape(len(entries), order - 1))
         return "\n".join(lines), meta
 
+    def _compile_heterogeneous(self):
+        """Dynare's commands for one representative model do not run on a model with heterogeneous agents (the preprocessor stops at them);
+        the functions of this class that evaluate the equations raise."""
+        raw = self.raw
+        self.source, self._ext_names, self._det_view = "", [], None
+        rows, cols = (np.array(raw.get(f"dynamic_g1_sparse_{k}", []), dtype=np.intp) - 1 for k in ("rowval", "colval"))
+        self.jac_dims, self.jac_rows, self.jac_cols = (self.n_endo, 3 * self.n_endo + self.n_exo), rows, cols
+        self._meta = {"dynamic_jac": (self.jac_dims, rows, cols)}
+        if raw.get("dynamic_g2_sparse_indices"):
+            idx = np.array(raw["dynamic_g2_sparse_indices"], dtype=np.int32).reshape(-1, 3) - 1
+            self._meta["dynamic_hess"] = (idx[:, 0], idx[:, 1:])
+        self._jac_entries = list(zip(rows.tolist(), cols.tolist()))
+        self.max_deriv_order = 2 if "dynamic_g2_sparse_indices" in raw else 1
+
+        def stop(*_a, **_k):
+            raise ModelError("this command does not run on a model with heterogeneous agents (in Dynare 7.2 neither); use heterogeneity_solve and "
+                             "heterogeneity_simulate (docs/HETEROGENEITY.md)")
+        names = [f"{b}_{f}" for b in ("static", "dynamic") for f in ("resid", "jac", "hess", "third")]
+        self._fn, self._ff = ({**ns, **dict.fromkeys(names, stop)} for ns in (NAMESPACE, FAST_NAMESPACE))
+        self._code, self._fv, self._vfail, self._vok = None, None, 0, 0
+
     def _compile(self):
+        if self.heterogeneous:
+            self._compile_heterogeneous()
+            return
         dyn_b = (self.json_dir / "dynamic.json").read_bytes()
         sta_b = (self.json_dir / "static.json").read_bytes()
         mfiles = {}
@@ -593,6 +640,8 @@ class Model:
         #: Dynare's M_.Correlation_matrix: set by 'corr' statements of shocks blocks only (not by
         #: 'var e, u = ...'); estimation rebuilds Sigma_e from it when standard deviations are estimated
         self.Correlation_matrix = np.eye(self.n_exo)
+        #: Dynare's M_.Skew_e: rows (i, j, k, value) of the non-zero (co-)skewness coefficients, one-based i <= j <= k
+        self.Skew_e = np.zeros((0, 4))
         self.measurement_errors: dict[str, float] = {}     # M_.H diagonal: variances by observed variable
         #: M_.H off-diagonal entries and M_.Correlation_matrix_ME (set by 'corr' statements only), keyed by the pair of
         #: observed variables in sorted-name order
@@ -685,10 +734,14 @@ class Model:
         """Facts of the macro-expanded source that the 7.2 JSON drops (pydyn.preprocessor writes them next to modfile.json):
         ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
         the source was not available or its homotopy_setup blocks cannot be matched with the JSON's), and the ``overwrite`` option
-        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read)."""
+        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read), and the number of lags
+        and the identification of the ``bvar_*`` statements as ``nlags`` and ``identification``, and the driver's lines of the
+        ``svar_identification`` block as ``driver_lines`` (the JSON has the restrictions without their lags)."""
         homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
         sups = [st for st in mf.get("statements", []) if st.get("statementName") == "shocks" and st.get("surprise")]
-        if not homs and not sups:
+        bvars = [st for st in mf.get("statements", []) if st.get("statementName") in ("bvar_density", "bvar_forecast", "bvar_irf")]
+        svars = [st for st in mf.get("statements", []) if st.get("statementName") == "svar_identification"]
+        if not homs and not sups and not bvars and not svars:
             return
         facts = {}
         f = Path(json_dir) / "pydyn_macro_facts.json"
@@ -697,6 +750,14 @@ class Model:
                 facts = json.loads(f.read_text())
             except ValueError:
                 facts = {}
+        for st in svars:
+            st["driver_lines"] = facts.get("svar_identification")
+        given = facts.get("bvar")
+        if given is not None and [g[0] for g in given] == [st["statementName"] for st in bvars]:
+            for st, g in zip(bvars, given):
+                st["nlags"] = g[1]
+                if len(g) > 2 and g[2] is not None:
+                    st["identification"] = g[2]
         flags = facts.get("homotopy_setup")
         if flags is None or len(flags) != len(homs):
             flags = [None] * len(homs)
@@ -884,6 +945,37 @@ class Model:
             pass                                   # applied above (pydyn.declared)
         elif kind == "heteroskedastic_shocks":
             pass                                   # kept in self.declared (heteroskedastic_filter)
+        elif kind in ("irf_calibration", "moment_calibration"):
+            # Shocks.cc: options_.endogenous_prior_restrictions.irf / .moment = {...} (a second block replaces the first)
+            spec = dict(self.endogenous_restrictions or {"irf": [], "moment": [], "relative_irf": False})
+
+            def span(s):                                   # 3, -2:2 or -(1:4)
+                sign, s = (-1.0, s.strip()[2:-1]) if s.strip().startswith("-(") else (1.0, s.strip().strip("()"))
+                ends = [int(x) for x in s.split(":")]
+                return sign * np.arange(ends[0], ends[-1] + 1, dtype=float)
+            if kind == "irf_calibration":
+                spec["irf"] = [(d["endogenous"], d["exogenous"], span(d["periods"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                               for d in st.get("irf_restrictions", [])]
+                if (st.get("options") or {}).get("relative_irf"):
+                    spec["relative_irf"] = True
+            else:
+                spec["moment"] = [(d["endogenous1"], d["endogenous2"], span(d["lags"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                                  for d in st.get("moment_calibration_criteria", [])]
+            self.endogenous_restrictions = spec
+        elif kind in ("bvar_density", "bvar_forecast", "bvar_irf"):
+            from .options import warn_once
+            warn_once(self, f"{kind}: the Bayesian VARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/BVAR.md)", stacklevel=2)
+        elif kind.startswith("ms_sbvar_") or kind in ("sbvar", "svar", "svar_identification", "svar_global_identification", "markov_switching"):
+            from .options import warn_once
+            warn_once(self, "the Markov-switching SBVARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/MS_SBVAR.md)", stacklevel=2)
+        elif kind.startswith("heterogeneity_"):
+            from .options import warn_once
+            warn_once(self, "models with heterogeneous agents are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/HETEROGENEITY.md)",
+                      stacklevel=2)
+        elif kind == "sensitivity":
+            from .options import warn_once
+            warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",
+                      stacklevel=2)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
         elif kind == "set_time":
@@ -954,6 +1046,10 @@ class Model:
             self.measurement_errors.clear()
             self.me_cov.clear()
             self.me_corr.clear()
+            declared = {tuple(sorted(ix[d[k]] + 1 for k in ("name", "name2", "name3"))) for d in st.get("skewness", [])}
+            if any(tuple(row) not in declared for row in self.Skew_e[:, :3].astype(int).tolist()):       # (the others are replaced below)
+                if not dynare_bug("skew-overwrite-keeps-skewness", getattr(self, "_replicate_dynare_bugs", False), self):
+                    self.Skew_e = np.zeros((0, 4))
         for key, power in (("variance", 1), ("stderr", 2)):
             for d in st.get(key, []):
                 val = self._value(d[key]) ** power
@@ -989,9 +1085,10 @@ class Model:
                     self.det_shocks_exo_det.append((self._ixd[d["var"]], p1, p2, val))
                     continue
                 self.det_shocks.append((ix[d["var"]], p1, p2, val))
-        for key in ("skewness", "coskewness"):
-            if st.get(key):
-                self.unhandled_statements.append(f"shocks: {key}")
+        for d in st.get("skewness", []):            # Shocks.cc writeSkewShocks: the old row goes, the new one is appended
+            self.Skew_e = with_skewness(self.Skew_e, [ix[d[k]] + 1 for k in ("name", "name2", "name3")], self._value(d["skewness"]), True)
+        if st.get("skewness"):
+            self.Skew_e = self.Skew_e[self.Skew_e[:, 3] != 0]
 
     # ------------------------------------------------------------------ measurement errors
     def me_H(self, varobs=None) -> np.ndarray:
@@ -1086,6 +1183,13 @@ class Model:
         only, so the covariances with other shocks are kept (their correlation changes)."""
         i = self._ix[name]
         self.Sigma_e[i, i] = float(value) ** 2
+
+    def set_shock_skew(self, *args) -> None:
+        """Counterpart of Dynare's ``set_shock_skew_value``: ``(shock, value)`` or ``(shock1, shock2, shock3, value)``."""
+        names, value = args[:-1], float(args[-1])
+        if len(names) not in (1, 3):
+            raise ModelError("set_shock_skew: (shock, value) or (shock1, shock2, shock3, value)")
+        self.Skew_e = with_skewness(self.Skew_e, [self._ix[n] + 1 for n in (names if len(names) == 3 else names * 3)], value)
 
     # ------------------------------------------------------------------ evaluation
     def _values(self, fn, y, x, params, ss):
@@ -1322,6 +1426,32 @@ class Model:
 
             def __len__(self):
                 return 2
+
+        def part(j1, j2, z):
+            """The same for a block of one equation and one unknown (``steady._own_periods``): ``g(u) -> ([residual], [[derivative]])``
+            with the other unknowns at ``z``, or None (see :mod:`pydyn._one_equation`)."""
+            if len(j1) != 1 or len(j2) != 1 or keep is not None:
+                return None
+            i, j = int(j1[0]), int(j2[0])
+            of = _one_equation.of(self)
+            fs = None if of is None else of.pair(i, first + j)
+            if fs is None:
+                return None
+            f, df = fs
+            v = lag + z.tolist() + lead
+            at = len(lag) + j
+
+            def g(u):
+                v[at] = u.item(0)
+                try:
+                    return (f(v, xl, pl, sl),), np.array([[df(v, xl, pl, sl)]], dtype=float)
+                except FAST_ERRORS:              # a division by zero: numpy's result, from the full evaluation
+                    zz = z.copy()
+                    zz[j] = u[0]
+                    out = _Pair(zz)
+                    return out[0][j1], out[1][i:i + 1, j:j + 1]
+            return g
+        _Pair.part = staticmethod(part)
         return _Pair
 
     def dynamic_full_derivs(self, order, yy, x=None, params=None, ss=None):

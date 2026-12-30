@@ -11,23 +11,27 @@
 from __future__ import annotations
 
 import re
+import contextlib
+import math
 import warnings
 from pathlib import Path
 
 import numpy as np
 
 from . import matlab as _ml
+from . import options as _opt
 from .dynare_bugs import dynare_bug
 from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
+from .samplers import SamplerError as _SamplerError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
-from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
+from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin, \
+    ModelComparisonMixin
 
 
 def _R():
     from . import results
     return results
-
 
 def R_empty():
     return np.zeros((0, 0))
@@ -44,7 +48,8 @@ def _num2str_value(x):
     return float("%.*g" % (d, x))
 
 
-class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
+class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin,
+                      ModelComparisonMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
         """oo_.SmoothedVariables, ... as matlab/kalman/store_smoother_results.m writes them (columns, T x 1)."""
@@ -292,6 +297,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
         m = self.model
         occ = self._occbin_run_options("estimation")
+        if not len(m.Skew_e) or self._opt_scalar("kalman_algo") == 5:      # (dynare_estimation_init.m stops otherwise)
+            self.update_csn("estimation")                                  # dynare_estimation_1.m: set_all_parameters
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -314,6 +321,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
 
     # ------------------------------------------------------------------ OccBin smoother (occbin.DSGE_smoother)
+    def _occbin_linear_likelihood(self):
+        """``options_.occbin.likelihood.status = false``: an estimation of an OccBin model with the linear filter."""
+        status = self.opt("occbin.likelihood.status", None)
+        return status is not None and not bool(np.all(status))
+
     def _occbin_run_options(self, what):
         """The OccBin options of an estimation / calib_smoother run (``occbin_setup`` and ``occbin_solver`` statements run so far,
         and ``options_.occbin.*`` lines of the .mod file), or None for a model without occbin_constraints.  As
@@ -325,10 +337,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         over = {}
         for k in _of.DEFAULTS:                     # options_.occbin as it stands: occbin_setup and occbin_solver have written theirs
             v = self.opt(f"occbin.{k}", None)
-            if v is not None and not k.endswith("status"):
+            if v is not None:
                 over[k] = v
         stm = list(getattr(self, "_occ_stmts", []))
         o = _of.occbin_options(m, over, what=what, statements=stm)
+        from . import occbin_ppf as _ppf
+        if what == "calib_smoother" and _ppf.requested(o):
+            from .dynare_bugs import warn_outer
+            warn_outer("calib_smoother: options_.occbin.filter.particle.status and .init_periods_using_particles act on the likelihood "
+                       "of the piecewise Kalman filter only; the smoother does not use them (as in Dynare 7.2)", UserWarning)
         self._delete_surprise_shocks()
         if o.get("smoother.inversion_filter"):
             # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
@@ -423,6 +440,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin = R.rstruct("oo_.occbin.linear_smoother")
         c0 = np.tile(ys, (T, 1))
         c0[:, res.obs_index] = res.obs_constant
+        c0 = c0 + np.column_stack([res.Trend[v] for v in m.endo_names])       # observation_trends
         lin["SmoothedVariables"] = cols(sm.linear_smoothed + c0, None)
         lin["UpdatedVariables"] = cols(sm.linear_updated + c0, None)
         lsh = R.rstruct("x")
@@ -434,14 +452,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["epsilonhat"] = R.mat((np.asarray(res.data, float) - sm.linear_smoothed[:, res.obs_index]).T)
         lin["ahat"] = R.mat(d["lin_ahat"])
         lin["SteadyState"] = R.col(ys)
-        lin["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
-        lin["aK"] = d["lin_aK"][None]                        # nk x endo_nbr x (T + nk) with nk = 1
+        lin["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
+        lin["aK"] = d["lin_aK"]                              # nk x endo_nbr x (T + nk)
         lin["T0"] = R.mat(d["T0"])
         lin["R0"] = R.mat(d["R0"])
         lin["decomp"] = R.empty()
         lin["alphahat0"] = R.col(d["lin_alphahat0"])
         lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
-        occ["linear_smoother"] = lin
+        # DSGE_smoother.m: the linear smoother's results with options_.occbin.smoother.linear_smoother only, the piecewise
+        # smoother's variables, shocks and matrices with .store_results only
+        if self.opt("occbin.smoother.linear_smoother", None) is None or self.opt_flag("occbin.smoother.linear_smoother"):
+            occ["linear_smoother"] = lin
         sm_ = R.rstruct("oo_.occbin.smoother")
         sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
         sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
@@ -451,7 +472,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                       grids[0].fields)
         sm_["error_flag"] = _F(float(sm.error_flag))
         sm_["warning_flag"] = _F(float(sm.warning_flag))
-        if sm.error_flag == 0:
+        store = self.opt("occbin.smoother.store_results", None) is None or self.opt_flag("occbin.smoother.store_results")
+        if sm.error_flag == 0 and store:
             for fld, src, dst in (("SmoothedVariables", res.SmoothedVariables, m.endo_names),
                                   ("UpdatedVariables", res.UpdatedVariables, m.endo_names),
                                   ("SmoothedShocks", res.SmoothedShocks, m.exo_names)):
@@ -464,8 +486,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             sm_["epsilonhat"] = R.mat(np.asarray(res.measurement_errors, float).T)
             sm_["ahat"] = R.mat(d["ahat"])
             sm_["SteadyState"] = R.col(ys)
-            sm_["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
-            sm_["aK"] = d["aK"][None]
+            sm_["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
+            sm_["aK"] = d["aK"]
             if d["TT"] is not None:
                 sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
                 sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
@@ -724,24 +746,29 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
-        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "online":
-            raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
-                                 "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
+        method_ = self.opt("posterior_sampler_options.posterior_sampling_method", None)
+        online = method_ == "online"
+        dime = method_ == "dime_mcmc" or online       # (treated alike below: no mode search, mh_replic = 0)
+        if online:                                    # check_posterior_sampler_options.m
+            mh_replic = 0
+            self.set_options("mh_replic", _F(0.0))
+            left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "cova_compute": _F(0.0),
+                         "mh_replic": _F(0.0)})
+        if method_ == "dime_mcmc":                                    # dynare_estimation_1.m: issmc, no mode search and no load_mh_file
+            mh_replic = 0                           # (issmc: options_.mh_replic = 0, so the classical smoother runs too)
+            self.set_options("mh_replic", _F(0.0))
+            left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "mh_replic": _F(0.0)})
+            if float(self.opt("prior_trunc", 1e-10) or 0):
+                print("estimation: DIME requires no prior truncation. Resetting options_.prior_trunc=0.")
+                self.set_options("prior_trunc", _F(0.0))
+                left.update({"prior_trunc": _F(0.0)})
         if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
             left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
         if smc:
             left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
-        if smc and self.opt("mode_file", None):
-            raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
-        if smc:
-            for key in ("bayesian_irf", "moments_varendo", "smoother", "filtered_vars", "dsge_var"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"estimation: {key} with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare() "
-                                         "(the posterior analyses of the particles)")
-            if self.opt("filter_step_ahead", None) or int(self.opt("forecast", 0) or 0) > 0:
-                raise R.ResultsError("estimation: filter_step_ahead / forecast with an SMC sampler (hssmc, dsmh) is not "
-                                     "supported by pydyn.dynare()")
+        if smc and self.opt_flag("dsge_var"):
+            raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -751,17 +778,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
                     est.k_order_solver = self.opt_flag("k_order_solver")   # e.g. left by an earlier stoch_simul(order=3)
+                    self._refuse_outputs_without_extensions(est, h_fc)
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     self._occbin_estimation_checks()
                     est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
+                    est.linear_likelihood = self._occbin_linear_likelihood()
                     est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
+                if online and not particle:          # order 1: the filter still reads options_.particle
+                    est.online_particle = (float(self.opt("particle.resampling.threshold", 0.5)),
+                                           (int(self.opt("particle.initialization", 1)),
+                                            float(self.opt("particle.initial_state_prior_std", 0.1))))
+                if (smc or dime) and est.options["mode_file"]:
+                    # check_mode_file.m: xparam1 is the file's; these samplers compute no mode, so oo_ gets none
+                    est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
+                if getattr(m, "occbin_constraints", None) and not particle and str(est.options["mode_compute"]) == "0" \
+                        and not ((mh_replic > 0 or smc or dime or self.opt_flag("load_mh_file")) and est.prior.is_bayesian):
+                    # no optimiser and no chain: the evaluation at the given vector is the result (a periodic solution says so)
+                    est.periodic_final = np.array(est.load_mode(est.options["mode_file"], partial=True)[0]
+                                                  if est.options["mode_file"] else est.x0, float)
                 self._initial_estimation_checks(est)
-                if particle and not smc and str(est.options["mode_compute"]) != "11":
+                if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]
@@ -769,7 +810,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         and est.particle.filter_algorithm == "enkf":
                     from .dynare_bugs import warn_outer
                     warn_outer("estimation: the smoother option does nothing with filter_algorithm=enkf: call smoother(theta) of a "
-                               "pydyn.estimation.NonlinearEstimation object for the ensemble smoother", UserWarning)
+                               "pydyn.nonlinear_estimation.NonlinearEstimation object for the ensemble smoother", UserWarning)
                 theta = est.x0
                 mode = None
                 x_start = None
@@ -785,14 +826,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     out_ = (theta < est.lb) | (theta > est.ub)
                     theta[out_] = est.prior.p1[out_]
                     mc_, mode_file = 0, None
-                if smc:
+                if smc or dime:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
+                est.optimizer_options = self.options_
                 if isinstance(mc_, str) and not mc_.strip().lstrip("-").isdigit():
                     # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
                     theta = mode.x
-                elif int(mc_) != 0 or mode_file:
+                elif int(mc_) != 0 or (mode_file and not (smc or dime)):
                     # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
                     x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
                     h_start = None
@@ -819,15 +861,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 qv, qs = heteroskedastic.q_arrays(est.model, est.nobs, int(est.options_first_obs),
                                                   getattr(est, "first_date", None))
             except ValueError as exc:
-                raise R.ResultsError(f"estimation: {exc}") from None
+                raise R.ResultsError(f"estimation: {exc}", matlab_message=str(exc)) from None
             self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
             self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
+            if self.opt("forecast", 0):
+                heteroskedastic.forecast_note(est.model, qv, qs, np.asarray(self.M_["Sigma_e"], float), self)
         self._set_likelihood_at_initial_parameters(est, mode_file)
         self._set_prior(est)
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):
             self.fig_priors(est)
         mc = None
-        if mh_prior_start or smc:       # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m stores the mode only if ~issmc)
+        if mh_prior_start or smc or online:  # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m: mode only if ~issmc)
             post = R.rstruct("oo_.posterior")
             opt = R.rstruct("oo_.posterior.optimization")
             for k_ in ("mode", "Variance", "log_density"):
@@ -838,7 +882,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and self._mode_compute_is_zero(mc_))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
-        elif particle and not smc and not mh_prior_start:
+        elif particle and not smc and not dime and not mh_prior_start:
             # dynare_estimation_1.m with a nonlinear filter and mode_compute=0: the smoother branch is for order 1 only, so the
             # function goes on; the mode is the starting value, without density or Hessian (cova_compute must be off)
             if est.options.get("cova_compute", True):
@@ -858,19 +902,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._add_oo(nm, tree)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
         # (order 1 only; the nonlinear filters go on)
-        early = mode is None and not smc and not slice_prior and not particle
+        early = mode is None and not smc and not dime and not slice_prior and not particle
         self._est_left["early"] = early or particle
-        load_mh = bool(self.opt_flag("load_mh_file")) and not smc
-        if (mh_replic > 0 or smc or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
+        load_mh = bool(self.opt_flag("load_mh_file")) and not smc and not dime
+        if (mh_replic > 0 or smc or dime or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
+                    if (smc or dime) and self.opt_flag("smc_posterior_mode_estimation"):
+                        self._smc_mode_only(est, mc, old_dr, mc_)
+                        return
                     theta = self._set_posterior(est, mc, mode)
-                    if not smc and ("posterior_mode" not in self.oo_ or mh_replic > 0
+                    if not smc and not dime and ("posterior_mode" not in self.oo_ or mh_replic > 0
                                     and est.options["posterior_sampling_method"] == "slice"):
                         self._set_mh_mode(est, mc)
-            except (EstimationError, NotImplementedError, ValueError) as exc:
+            except (EstimationError, NotImplementedError, ValueError, _SamplerError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
         theta_final = theta
         if mh_prior_start:
@@ -886,6 +933,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
                     C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
                 m.Correlation_matrix = C
+            if "Skew_e" in cal:
+                m.Skew_e = np.array(cal["Skew_e"], float)
+            self.update_csn("estimation")                  # set_all_parameters.m, with or without skewed shocks
             Hc = cal.get("H")
             if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
                 # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
@@ -913,12 +963,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
-        if mc is not None and not smc:
+        if dime and mc is not None:
+            if online:
+                self._set_metropolis_smc(mc)             # GetPosteriorMeanVariance.m: sums over the particles / their number
+                self.fig_online(mc.online)
+            else:
+                self._set_metropolis_dime(est, mc)
+            self.tex_posterior_mean(est)
+            self.fig_prior_posterior(est)
+        elif mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
+            self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
+        pending, self._pending_table = getattr(self, "_pending_table", None), None
+        if pending is not None:
+            self.print_posterior_table(*pending)
         if mc is not None and not smc and load_mh and self.opt_flag("load_results_after_load_mh"):
             self._load_results_after_load_mh()
         if mc is not None:
@@ -929,14 +991,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if mc is not None and (self.opt_flag("smoother") or self.opt("filter_step_ahead") or self.opt_flag("filtered_vars")
                                    or h_fc > 0):
                 raise R.ResultsError("estimation: Particle Smoothers are not yet implemented.")
+            if mc is None:
+                self._warn_no_particle_outputs(est, h_fc)
             self._partial_dr(old_dr)
             self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
             self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}
+            self.fig_occbin_ppf(est)
             self._install_dataset_objects()
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        bayes_smoother = mc is not None and self.opt_flag("smoother")
+        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
+        # overwrites its results
+        if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 self.model):
+            bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
@@ -944,7 +1014,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # before estimation left, plus the state-space ordering of dynare_estimation_init
             self._partial_dr(old_dr)
         else:                         # options_.frequentist_smoother is true by default: classical smoother at the estimates
-            if not self.opt_flag("frequentist_smoother"):
+            if not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information"):        # (dynare_estimation_1.m)
                 if h_fc > 0 and mc is None:
                     raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
                 # dynare_estimation_1.m: without the classical smoother nothing recomputes oo_.dr either
@@ -970,13 +1040,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     if keep_ss is not None:
                         self.set_oo("steady_state", keep_ss)
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
-                if h_fc > 0 and mc is None:
+                if h_fc > 0 and (mc is None or dime or smc):
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+        self.fig_occbin_ppf(est)
         self._install_dataset_objects()
 
-    def _load_results_after_load_mh(self):
+    def _load_results_after_load_mh(self, folder="Output", suffix="_results", inside=None):
         """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
         mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
         GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
@@ -984,11 +1055,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
         from scipy.io import loadmat
         R = _R()
-        path = self.dname_dir() / "Output" / f"{self.name}_results.mat"
+        path = self.dname_dir() / folder / f"{self.name}{suffix}.mat"
         try:
             old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
         except (OSError, KeyError, ValueError) as exc:
             raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if inside is not None and isinstance(old, Struct):              # mom.run: the fields of oo_.mom
+            old = old.get(inside)
         if not isinstance(old, Struct):
             raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
         if "convergence" in old:
@@ -1029,7 +1102,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         cova_compute or mode_compute 5 and 6): the file the later ``mode_file=`` of the same or another .mod file reads."""
         R = _R()
         data = {"xparam1": R._to_mat_file(R.col(np.asarray(mode.x, float)), "xparam1"),
-                "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+                "parameter_names": R._to_mat_file(R.cellstr(list(est.names)), "parameter_names"),
                 "fval": float(-mode.log_posterior)}
         if mode.hessian is not None and (est.options.get("cova_compute", True) or int(est.options["mode_compute"] or 0) in (5, 6)):
             data["hh"] = np.asarray(mode.hessian, float)
@@ -1116,6 +1189,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
         if smc:
             mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+        elif est.options["posterior_sampling_method"] == "online":
+            from . import online as _online
+            res = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+            self._save_online(res)
+            mc = res.as_mcmc()
+            mc.online, mc.final_rng, mc.particles = res, res.final_rng, res.particles
+        elif est.options["posterior_sampling_method"] == "dime_mcmc":
+            from . import dime as _dime
+            res = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+            _dime.save(res, self.gfx.write_mat, self.dname_dir().name)
+            mc = res.as_mcmc()
+            mc.dime, mc.final_rng = res, res.final_rng
         else:
             # posterior_sampler.m: the chains and their files <fname>/metropolis/ (pydyn.mh_files), then CutSample.m
             from . import mh_files
@@ -1125,8 +1210,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               .get("use_mh_covariance_matrix", 0))
             if self.opt_flag("mh_tune_jscale.status"):
                 self._tune_jscale(est, mode, kw)
-            mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
-                                      bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            report = getattr(est, "periodic_reporting", None)          # OccBin: periodic solutions met by the chains
+            with report("chains", mode if mode is not None else est.x0) if report else contextlib.nullcontext():
+                mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
+                                          bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            self.print_sampler_summary(mh_files.MHStore(self).load_last_record(),
+                                       int(math.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (est.n + 2) / 8)))
             mh_files.cut_sample(self, est, float(est.options["mh_drop"]))
         fr = getattr(mc, "final_rng", None)
         if fr is not None:
@@ -1172,12 +1261,30 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ``ceil(MaxNumberOfBytes/(npar+2)/8)``; when B equals the kept draws per chain prior_posterior_statistics
         takes the first B pooled draws instead (GetAllPosteriorDraws)."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
-        drop = float(self.opt("mh_drop", 0.5))
+        drop = self._mc_drop(mc)
         first = int(np.floor(drop * total))                         # 0-based index of FirstDraw
         per_chain = total - first
+        lp = getattr(mc, "log_posterior", None)
+        self._subsample_logpost = None
         if B == per_chain and not exact_random:
             pooled = mc.draws[:, first:, :].reshape(-1, mc.draws.shape[2])
+            if hasattr(mc, "log_marginal_density"):
+                self._subsample_logpost = np.array(mc.log_posterior[:B], float)
+            elif lp is not None:
+                self._subsample_logpost = np.array(np.asarray(lp)[:, first:].ravel()[:B], float)
             return np.array(pooled[:B], float)
+        if getattr(mc, "dime", None) is not None:
+            return self._dime_subsample(mc, B)
+        if hasattr(mc, "log_marginal_density"):
+            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh (Dynare stops:
+            # dsmh-no-subsample).  Both samplers end with equally weighted particles.
+            k = np.ceil(self.rng.u.uniforms(B) * per_chain).astype(int) - 1
+            self._subsample_logpost = np.array(mc.log_posterior[k], float)
+            return np.array(mc.particles[k], float)
+        if getattr(mc, "online", None) is not None:
+            raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for the online "
+                                    "sampler ('pdraws' undefined). bayesian_irf and moments_varendo do not work with it, and "
+                                    "smoother / forecast only with sub_draws equal to the number of particles")
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         u = self.rng.u.uniforms(2 * B)
         chain = np.ceil(u[0::2] * nb).astype(int)                   # 1-based
@@ -1186,6 +1293,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         mhfile = -(-absolute // max_runs)
         order = np.lexsort((np.arange(B), chain, mhfile))           # sortrows(SampleAddress, [3 2]) is stable
         chain, absolute = chain[order], absolute[order]
+        if lp is not None:
+            self._subsample_logpost = np.array(np.asarray(lp)[chain - 1, absolute - 1], float)
         return np.array(mc.draws[chain - 1, absolute - 1, :], float)
 
     def _posterior_statistics(self, est, mc, var_list, horizon, prior_params=None):
@@ -1201,14 +1310,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             B = int(prior_params.shape[0])
             if B == 0:
                 return
-            for key in ("smoothed_state_uncertainty", "filter_covariance"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"prior_posterior_statistics: the distribution of the {key} is not implemented in "
-                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
-                                         "are not stored)")
         else:
             nb, total = mc.draws.shape[0], mc.draws.shape[1]
-            drop = float(self.opt("mh_drop", 0.5))
+            drop = self._mc_drop(mc)
             per_chain = total - int(np.floor(drop * total))
             sub = self.opt("sub_draws", None)
             B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
@@ -1218,11 +1322,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if B > per_chain * nb * nb:
                 raise R.ResultsError("estimation: I cannot compute the posterior statistics! (sub_draws is greater than "
                                      "the number of available draws in the MCMC)")
-            for key in ("smoothed_state_uncertainty", "filter_covariance"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"estimation: the posterior distribution of the {key} is not implemented in "
-                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
-                                         "are not stored)")
             if getattr(mc, "final_rng", None) is None:
                 raise R.ResultsError("estimation: the posterior statistics draw random numbers from the state the posterior "
                                      "sampler leaves; pydyn reproduces it only for the Metropolis-Hastings-type samplers")
@@ -1230,6 +1329,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fsa = [] if fsa is None else (fsa if isinstance(fsa, list) else [fsa])
         fsa = [int(k) for k in fsa if k]
         m = self.model
+        bands = [k for k in ("smoothed_state_uncertainty", "filter_covariance") if self.opt_flag(k)]
         if prior_params is not None:
             npar, params = prior_params.shape[1], np.array(prior_params, float)
         else:
@@ -1251,6 +1351,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
+        occ = self._occbin_run_options("estimation") if getattr(m, "occbin_constraints", None) else None
+        if occ is not None and horizon:
+            raise R.ResultsError("estimation: posterior forecasts of an OccBin model are not supported by pydyn.dynare()")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1265,7 +1368,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         cal_ = est.calibration(np.asarray(params[b], float))
                         first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded))
+                    r_ = self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded, occ)
+                    if r_ is not None:
+                        smoothers.append(r_)
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1277,10 +1382,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
+        if not smoothers:
+            raise R.ResultsError("estimation: the OccBin smoother failed for every draw")
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
         vl = list(var_list)
         cols = [endo.index(v) for v in vl]
         gend = smoothers[0].nobs
+        if prior_params is None and fsa:                # what a later sensitivity(ppost=1, rmse=1) reads
+            from .gsa_rmse import store_posterior_files
+            store_posterior_files(self, est, params, self._subsample_logpost, smoothers)
 
         # prior_posterior_statistics_core.m adds log(SteadyState) to every variable under loglinear, also to the auxiliary
         # variables of exogenous leads and lags (the smoother of store_smoother_results.m leaves those in levels: for a zero
@@ -1325,6 +1435,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 me = np.stack([np.column_stack([np.asarray(r.SmoothedMeasurementErrors[v], float) for v in obs])
                                for r in smoothers])
                 self._store_pm3("SmoothedMeasurementErrors", me, names, list(range(len(obs))), mcs)
+            if "smoothed_state_uncertainty" in bands:        # covariances of all variables, whatever the variable list
+                self._store_covariance_bands("State_uncertainty", [r.State_uncertainty for r in smoothers], mcs, "Smoother")
+                self._store_covariance_bands("Init_State_uncertainty", [r.Init_State_uncertainty for r in smoothers], mcs,
+                                             "Smoother")
+        if occ is not None and self.opt_flag("smoother"):
+            self._store_occbin_regimes(smoothers, mcs)
+        if "filter_covariance" in bands:
+            self._store_covariance_bands("FilterCovariance", [r.Variance for r in smoothers], mcs)
         if self.opt_flag("filtered_vars") or fsa:
             self._store_filtered(smoothers, vl, cols, fsa, mcs, gend)
         if not horizon:
@@ -1351,17 +1469,52 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                      "not supported")
             self._store_pm3("PointForecastME", pf.me_draws, sel, [obs.index(v) for v in sel], mcs, repeats=own)
 
+    def _store_covariance_bands(self, name, draws, conf, parent=None):
+        """pm3.m for the covariance arrays (FilterCovariance, Smoother.State_uncertainty and Init_State_uncertainty):
+        oo_.<name> = {Mean, Median, var, post_deciles, HPDinf, HPDsup} over the draws, with Octave's sums and quantiles
+        (no HPD interval from fewer than 3 draws, no deciles from fewer than 10)."""
+        R = _R()
+        x = np.stack([np.asarray(d, float) for d in draws], axis=-1)
+        n = x.shape[-1]
+        o = np.sort(x, axis=-1)
+
+        def total(a):
+            return np.add.accumulate(a, axis=-1)[..., -1]
+
+        def quantile(p):                      # Octave's quantile, method 5
+            t = p * n + 0.5
+            k = min(max(int(np.floor(t)), 1), n - 1)
+            f = min(max(t - k, 0.0), 1.0)
+            return (1 - f) * o[..., k - 1] + f * o[..., k]
+
+        mean = total(x) / n
+        dev = x - mean[..., None]
+        none = np.full(x.shape[:-1], np.nan)
+        s = R.rstruct(f"oo_.{name}")
+        s["Mean"] = R.mat(mean)
+        s["Median"] = R.mat((o[..., (n - 1) // 2] + o[..., n // 2]) / 2)
+        s["var"] = R.mat(total(dev * dev) / (n - 1) if n > 1 else np.zeros(x.shape[:-1]))
+        s["post_deciles"] = R.mat(np.stack([quantile(q) if n > 9 else none for q in np.arange(1, 10) * 0.1], axis=-1))
+        s["HPDinf"] = R.mat(quantile((1 - conf) / 2) if n > 2 else none)
+        s["HPDsup"] = R.mat(quantile((1 - conf) / 2 + conf) if n > 2 else none)
+        if parent is None:
+            self.set_oo(name, s)
+        else:
+            old = self.oo_[parent]
+            old.pop(name, None)                        # the classical smoother's array of this name is removed first
+            self.set_oo(parent, R.struct_set(old, name, s))
+
     def _posterior_analysis(self, est, mc, var_list, st):
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
         each drawing its sub-sample from the shared stream before the smoother and forecasts do."""
         R = _R()
-        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles; the analyses are refused
+        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles, no error flag
             sub = self.opt("sub_draws", None)
-            n = mc.particles.shape[0]
-            self.set_options("sub_draws", np.float64(min(float(self.opt("posterior_max_subsample_draws", 1200)), n)
-                                                     if sub is None else int(sub)))
-            return
-        B, too_many = self._number_of_subdraws(mc)
+            B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), mc.particles.shape[0])) if sub is None else int(sub)
+            self.set_options("sub_draws", np.float64(B))
+            too_many = False
+        else:
+            B, too_many = self._number_of_subdraws(mc)
         if B == 0:
             return
         if too_many and (self.opt_flag("bayesian_irf") or self.opt_flag("moments_varendo")):
@@ -1516,6 +1669,35 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if parent is None or name == "Trend":
             self.fig_pm3(name, s, names)
 
+    def _warn_no_particle_outputs(self, est, h_fc):
+        """``dynare_estimation_1.m`` returns after the mode when a nonlinear filter is used: the smoother, the filtered variables and
+        the forecast that were asked for are not computed, and Dynare does not say so."""
+        enkf = est.particle.filter_algorithm == "enkf"                   # (the smoother has its own message then)
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother") and not enkf),
+                                 ("filtered_vars", self.opt_flag("filtered_vars")),
+                                 ("filter_step_ahead", bool(self.opt("filter_step_ahead"))), ("forecast", h_fc > 0)) if on]
+        if asked:
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation: {', '.join(asked)} with a nonlinear filter (order={est.order}) is ignored, as in Dynare 7.2, which "
+                       "says nothing: nothing is written to oo_ for it. For these results estimate at order=1; for smoothed states "
+                       "at order 2 use the ensemble smoother (pydyn.nonlinear_estimation.NonlinearEstimation with "
+                       "filter_algorithm='enkf', then .smoother(theta)).", UserWarning)
+
+    def _refuse_outputs_without_extensions(self, est, h_fc):
+        """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
+        after the chains.  With observation_trends, heteroskedastic_filter or endogenous_prior (pydyn's extensions) that is said
+        before the run starts."""
+        ext = est.extensions
+        if not ext:
+            return
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother") and est.particle.filter_algorithm != "enkf"),
+                                 ("filtered_vars", self.opt_flag("filtered_vars")), ("filter_step_ahead", bool(self.opt("filter_step_ahead"))),
+                                 ("forecast", h_fc > 0)) if on]
+        if asked:
+            raise _R().ResultsError(f"estimation: {', '.join(asked)} with {', '.join(ext.names)} at order {est.order}: the nonlinear filters "
+                                    "have no smoother and no forecast (nor has Dynare); leave the option out. The ensemble filter "
+                                    "(options_.particle.enkf = true) has a smoother: NonlinearEstimation.smoother(theta)")
+
     def _particle_check_likelihood(self, est):
         """initial_estimation_checks.m evaluates the likelihood at the initial values (order > 1, mode_compute ~= 11).
         ``non_linear_dsge_likelihood.m`` saves Octave's generator state before the filter and restores it afterwards, so
@@ -1652,7 +1834,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_priors(est)
         return est
 
-    def _set_prior(self, est):
+    def _set_prior(self, est, definition=True):
         from .smoother import prior_mode
         R = _R()
         p = est.prior
@@ -1667,7 +1849,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h["second"] = R.col(p.p7)
         s["hyperparameters"] = h
         self.set_oo("prior", s)
-        self._write_prior_definition(est)
+        if definition:                                # set_prior.m
+            self._write_prior_definition(est)
 
     def _add_oo(self, path, tree):
         """``oo_.<path>.<field> = ...`` for every field of ``tree``: Dynare assigns them one by one, so fields that an earlier
@@ -1693,12 +1876,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 a, b = [x.strip() for x in name[5:].split(",")]
                 key = "shocks_corr" if a in self.model.exo_names else "measurement_errors_corr"
                 groups.setdefault(key, {})[f"{a}_{b}"] = float(v)
+            elif name.startswith("skew "):
+                groups.setdefault("shocks_skew", {})[name[5:]] = float(v)
             elif name.startswith("init "):                 # estimated initial states: oo_.<field>.init_state.<variable>
                 groups.setdefault("init_state", {})[name[5:]] = float(v)
             else:
                 groups.setdefault("parameters", {})[name] = float(v)
         out = R.rstruct(tag)
-        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr", "init_state"):
+        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr", "shocks_skew", "init_state"):
             if key in groups:
                 g = R.rstruct(f"{tag}.{key}")
                 for k, v in groups[key].items():
@@ -1713,6 +1898,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             return tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"]
+        if name.startswith("skew "):
+            return tree["shocks_skew"][name[5:]]
         if name.startswith("init "):
             return tree["init_state"][name[5:]]
         return tree["parameters"][name]
@@ -1725,6 +1912,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         elif name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"] = value
+        elif name.startswith("skew "):
+            tree["shocks_skew"][name[5:]] = value
         elif name.startswith("init "):
             tree["init_state"][name[5:]] = value
         else:
@@ -1775,6 +1964,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not ml and self.opt_flag("dsge_var") and not self.opt_flag("mh_posterior_mode_estimation"):
             self._dsge_var_at_mode(est, mode.x)
         self.tex_estimation_results(est, mode)           # display_estimation_results_table.m: the TeX tables (options_.TeX)
+        self._print_mode(est, mode, no_density)
 
     def _dsge_var_at_mode(self, est, theta):
         """dynare_estimation_1.m (``if options_.dsge_var``, after the posterior mode results): the objective is evaluated once more
@@ -1901,6 +2091,27 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("forecast", out)
         self.fig_forecast(fc)
 
+    def _print_mode(self, est, mode, no_density):
+        """The tables dynare_estimation_1.m prints after the mode (not for the samplers without a mode stage)."""
+        if self.opt_flag("mh_posterior_mode_estimation") or \
+                self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh"):
+            return
+        shape = np.asarray(est.prior.shape, int)
+        ml = bool(np.all(shape == 0))
+        if not ml and not np.any(shape > 0):
+            return
+        inv = mode.inv_hessian if mode.inv_hessian is not None else getattr(mode, "inv_hessian_complex", None)
+        if inv is None:
+            stdh = np.full(len(est.names), np.nan)
+        else:
+            with np.errstate(all="ignore"):
+                stdh = np.sqrt(np.diag(np.asarray(inv)).astype(complex)).real
+        computed = not (no_density or self._mode_compute_is_zero(self.opt("mode_compute", 4)))
+        self.print_mode_table(est, mode.x, stdh, "Maximum Likelihood" if ml else "Posterior",
+                              -float(mode.log_posterior) if computed else None)
+        if not ml and inv is not None:
+            self.print_laplace(float("nan") if mode.inv_hessian is None else float(mode.laplace))
+
     # ------------------------------------------------------------------ shock decompositions
     def _parameter_set(self, ps, what):
         """The arguments of :func:`pydyn.smoother.smooth` for a parameter set, as evaluate_smoother.m: dynare_estimation_init on the live
@@ -1954,6 +2165,64 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
+    # ------------------------------------------------------------------ with_epilogue
+    def _epilogue_augment(self, params=None, zss=None):
+        """``[zout, zss] = epilogue_shock_decomposition(z, M_, oo_)`` as a function of ``z`` (endo_nbr x terms x periods); and
+        ``zss``, the steady states of the endogenous and epilogue variables.  The components, in levels, go through
+        ``epilogue_dynamic`` one by one; the difference between the epilogue of the smoothed series and the sum of the
+        components is shared out in proportion to their absolute values."""
+        from .epilogue import Epilogue
+        m = self.model
+        epi = Epilogue(m, mod_file=self.mod_file)
+        used = set().union(*epi._uses)
+        ivar = [i for i, v in enumerate(m.endo_names) if v in used]              # M_.epilogue_var_list_
+        names = epi.names
+        if zss is None:
+            dr = self.oo_.get("dr")
+            zss = dr["ys"] if isinstance(dr, Struct) and "ys" in dr else self.oo_["steady_state"]
+        zss = np.asarray(farr(zss), float).ravel()
+        params = np.asarray(farr(self.M_["params"]) if params is None else params, float).ravel()
+        yss = epi.static({m.endo_names[i]: np.array([zss[i]]) for i in ivar}, params)
+        yss = np.array([np.ravel(yss[n])[0] for n in names])
+
+        def augment(z):
+            y = np.full((len(names), z.shape[1], z.shape[2]), np.nan)
+            for k in range(z.shape[1]):
+                out = epi.dynamic({m.endo_names[i]: z[i, k, :] + zss[i] for i in ivar}, params)
+                y[:, k, :] = np.vstack([out[n] for n in names]) - yss[:, None]
+            with np.errstate(all="ignore"):
+                for k in range(len(names)):
+                    t = y[k]
+                    total, size = t[0].copy(), np.abs(t[0])
+                    for r in range(1, t.shape[0] - 1):                   # sum(ytmp(1:end-1,:)), rows in order
+                        total, size = total + t[r], size + np.abs(t[r])
+                    res = t[-1] - total
+                    t[:-1] += res[None, :] * (np.abs(t[:-1]) / size[None, :])
+            return np.concatenate([z, y], axis=0)
+
+        return augment, np.concatenate([zss, yss])
+
+    def _epilogue_info(self, zss, keep=False):
+        info = self.oo_.get("shock_decomposition_info")
+        if not (keep and isinstance(info, Struct) and "epilogue_steady_state" in info):
+            self._decomp_info("epilogue_steady_state", _R().col(zss))
+
+    def _decomp_names(self, varlist):
+        """plot_shock_decomposition.m / squeeze: ``(names, epilogue)``, the variables a list may name: the endogenous variables,
+        followed by the epilogue variables when the list (or what was squeezed) has one of them."""
+        M = self.M_
+        endo = list(M["endo_names"].items)
+        info = self.oo_.get("shock_decomposition_info")
+        epi = []
+        names = M.get("epilogue_names")
+        epi = list(names.items) if isinstance(names, Cell) else []
+        squeezed = isinstance(info, Struct) and "i_var" in info and \
+            np.max(np.asarray(farr(info["i_var"]), float)) > int(M["orig_endo_nbr"])
+        if epi and (squeezed or any(v in epi for v in varlist)):
+            allv = endo + epi
+            return Cell(allv, (len(allv), 1)), True
+        return M["endo_names"], False
+
     def _decomp_info(self, path, value):
         R = _R()
         info = self.oo_.get("shock_decomposition_info")
@@ -1972,8 +2241,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               "shock_decomposition::squeezed shock decompositions are already stored in oo_")
         ft = self.opt("shock_decomp.forecast_type", None)
         ft = ft if isinstance(ft, str) and ft else None
-        if self.opt_flag("shock_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
+        epilogue = self.opt_flag("shock_decomp.with_epilogue")
         plot = not self.opt_flag("no_graph.shock_decomposition")
         if plot and (self.opt("plot_shock_decomp.init2shocks", None) or self.opt_flag("plot_shock_decomp.realtime")):
             raise R.ResultsError(f"{kind}: plot_shock_decomposition with init2shocks or realtime writes more to oo_ "
@@ -1989,7 +2257,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0))
-            self.set_oo("shock_decomposition", R.mat(sd.z))
+            z = sd.z
+            if epilogue:
+                augment, zss = self._epilogue_augment(zss=res.SteadyState)
+                z = augment(z)
+                self._epilogue_info(zss)
+            self.set_oo("shock_decomposition", R.mat(z))
             self.unrefuse("oo_", ["shock_decomposition"])
             self._decomp_info("parameter_set", ps)
         if plot:
@@ -1997,7 +2270,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             from .matlab import BUILTINS
             m = self.model
             names = list(st.get("symbol_list") or []) or list(m.endo_names[:int(self.M_["orig_endo_nbr"])])
-            i_var = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self.M_["endo_names"]], 1)
+            i_var = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self._decomp_names(names)[0]], 1)
             i_var = np.asarray(farr(i_var), float).reshape(-1, 1)
             info = self.oo_.get("plot_shock_decomposition_info")
             info = info if isinstance(info, Struct) else R.rstruct("oo_.plot_shock_decomposition_info")
@@ -2021,16 +2294,34 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         names = [str(x) for x in (st.get("symbol_list") or [])]
         info = self.oo_.get("plot_shock_decomposition_info")
         my = []
+        if self.opt_flag("shock_decomp.with_epilogue"):
+            eps_ = self.M_["epilogue_names"]
+            allnames_ = list(self.M_["endo_names"].items) + list(eps_.items)
+            endo_names = Cell(allnames_, (len(allnames_), 1))
+        else:
+            endo_names = self.M_["endo_names"]
+            allnames_ = list(endo_names.items)
         if names:
-            iv = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self.M_["endo_names"]], 1)
+            iv = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), endo_names], 1)
             my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if isinstance(info, Struct) and "i_var" in info:
             my += [int(x) for x in np.asarray(farr(info["i_var"]), float).ravel()]
+        from .q2a import q2a_of
+        chosen = [str(allnames_[i - 1]) for i in my]
+        for e in [e for e in q2a_of(self) or [] if str(e.get("qname", "")) in chosen]:
+            # the auxiliary variable of a kept variable's annual squeeze is kept too
+            if "aux" not in e and dynare_bug("q2a-entry-without-aux-stops", getattr(self.model, "_replicate_dynare_bugs", False),
+                                             self.model):
+                raise R.ResultsError("squeeze_shock_decomposition: options_.plot_shock_decomp.q2a has no field aux (Dynare "
+                                     "stops: give aux=0 where there is none)")
+            if isinstance(e.get("aux"), Struct):
+                iv = BUILTINS["varlist_indices"](self.I, [Cell([str(e["aux"]["y"])], (1, 1)), endo_names], 1)
+                my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if not my:
             print("Nothing has been squeezed: there is no list of variables for it!")
             return
-        allv = [str(self.model.endo_names[i - 1]) for i in my]
-        iv = BUILTINS["varlist_indices"](self.I, [Cell(allv, (len(allv), 1)), self.M_["endo_names"]], 1)
+        allv = [str(allnames_[i - 1]) for i in my]
+        iv = BUILTINS["varlist_indices"](self.I, [Cell(allv, (len(allv), 1)), endo_names], 1)
         iv = np.asarray(farr(iv), float).reshape(-1, 1)
         k = iv.ravel().astype(int) - 1
         self.set_oo("plot_shock_decomposition_info", R.struct_set(info if isinstance(info, Struct) else
@@ -2062,9 +2353,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("plot_shock_decomp." + key, val)
         self.set_options("shock_decomp.forecast_type", empty)
         self._refresh_options(st)
-        info_ = self.oo_.get("shock_decomposition_info")
-        if isinstance(info_, Struct) and "i_var" in info_ and self.fig_on():
-            raise R.ResultsError("plot_shock_decomposition: figures after squeeze_shock_decomposition are not supported by pydyn.dynare()")
         realtime = int(self.opt("plot_shock_decomp.realtime", 0) or 0)
         if realtime and "realtime_shock_decomposition" not in self.oo_:
             raise R.ResultsError("plot_shock_decomposition: realtime: run realtime_shock_decomposition first")
@@ -2072,9 +2360,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("plot_shock_decomposition: oo_.shock_decomposition is missing: run shock_decomposition first")
         names = list(st.get("symbol_list") or [])
         m = self.model
-        allnames = names or list(m.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self.M_["endo_names"]], 1)
-        i_var = np.asarray(farr(i_var), float).reshape(-1, 1)
+        i_var = np.asarray(self._plot_decomp_indices(names), float).reshape(-1, 1)
         info0 = self.oo_.get("shock_decomposition_info")
         if names and not (isinstance(info0, Struct) and "i_var" in info0):
             info = self.oo_.get("plot_shock_decomposition_info")
@@ -2083,8 +2369,46 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if "i_var" in info:
                 iv = np.unique(np.concatenate([i_var.ravel(), np.asarray(farr(info["i_var"]), float).ravel()])).reshape(-1, 1)
             self.set_oo("plot_shock_decomposition_info", R.struct_set(info, "i_var", R.mat(iv)))
-        if not self.opt_flag("no_graph.plot_shock_decomposition"):
-            self.fig_shock_decomposition(i_var.ravel())
+        self.fig_shock_decomposition(i_var.ravel())
+
+    def _plot_decomp_indices(self, names):
+        """The variables plot_shock_decomposition.m draws, as 1-based rows of the decomposition.  After
+        squeeze_shock_decomposition the rows are those of oo_.shock_decomposition_info.i_var."""
+        from .matlab import BUILTINS
+        allnames = names or list(self.model.endo_names[:int(self.M_["orig_endo_nbr"])])
+        kept = self.squeezed_names()
+        if kept is not None and any(n not in kept for n in allnames):
+            self._recompute_squeezed()
+            kept = None
+        among = self._decomp_names(allnames)[0] if kept is None else Cell(kept, (len(kept), 1))
+        iv = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), among], 1)
+        return np.asarray(farr(iv), float).ravel()
+
+    def _recompute_squeezed(self):
+        """plot_shock_decomposition.m, a variable whose results squeeze_shock_decomposition removed: the decompositions
+        are computed again, without figures (the initial-condition one is kept as it is, squeezed, as Dynare's is)."""
+        warnings.warn("shock decomp results for some input variable was not stored: I recompute all decompositions",
+                      stacklevel=2)
+        info = self.oo_["shock_decomposition_info"].clone()
+        del info["i_var"]
+        self.set_oo("shock_decomposition_info", info)
+        self.set_options("no_graph.shock_decomposition", np.bool_(True))
+        realtime = "realtime_shock_decomposition" in self.oo_ or \
+            bool(int(self.opt("plot_shock_decomp.realtime", 0) or 0))
+        self.st_shock_decomposition({"symbol_list": []})
+        if realtime:
+            self.st_realtime_shock_decomposition({"symbol_list": []})
+
+    def squeezed_names(self):
+        """M_.endo_names(oo_.shock_decomposition_info.i_var) (with the epilogue's names where i_var reaches them)."""
+        info = self.oo_.get("shock_decomposition_info")
+        if not (isinstance(info, Struct) and "i_var" in info):
+            return None
+        iv = np.asarray(farr(info["i_var"]), int).ravel()
+        allnames = [str(x) for x in self.M_["endo_names"].items]
+        if iv.max() > int(self.M_["orig_endo_nbr"]) and "epilogue_names" in self.M_:
+            allnames += [str(x) for x in self.M_["epilogue_names"].items]
+        return [allnames[i - 1] for i in iv]
 
     def st_initial_condition_decomposition(self, st):
         """initial_condition_decomposition.m: oo_.initval_decomposition (endo_nbr x endo_nbr + 2 x T)."""
@@ -2098,16 +2422,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("initial_condition_decomp." + key, val)         # set_default_initial_condition_decomposition_options
         self._refresh_options(st)
         kind = "initial_condition_decomposition"
-        if self.opt_flag("initial_condition_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
         if "initval_decomposition" in self.oo_:
             self._plot_initval_decomposition(st)
             return                  # Dynare keeps the decomposition it has (and only plots it again)
         res = self._decomposition_smoother(kind)
+        self._sd_initial_date = self._decomp_initial_date(res)       # options_.initial_date: the dates of the figures and xls
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             icd = initial_condition_decomposition(self.model, res)
-        self.set_oo("initval_decomposition", R.mat(icd.z))
+        z = icd.z
+        if self.opt_flag("initial_condition_decomp.with_epilogue"):
+            augment, zss = self._epilogue_augment()
+            z = augment(z)
+            self._epilogue_info(zss, keep=True)
+        self.set_oo("initval_decomposition", R.mat(z))
         self.unrefuse("oo_", ["initval_decomposition"])
         self._decomp_info("initval_decomposition.parameter_set", self._sd_ps)
         self._plot_initval_decomposition(st)
@@ -2115,7 +2443,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _plot_initval_decomposition(self, st):
         """The plot of initial_condition_decomposition.m: plot_shock_decomposition on the initial-condition decomposition
         with the endogenous variables as the components."""
-        if not self.fig_on():
+        if not (self.fig_on() or self.opt_flag("initial_condition_decomp.write_xls")):
             return
         from .matlab import BUILTINS
         for key in ("colormap", "nodisplay", "graph_format", "fig_name", "detail_plot", "init2shocks", "steadystate", "write_xls",
@@ -2126,9 +2454,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_options("plot_shock_decomp.realtime", np.float64(0))
         self.set_options("plot_shock_decomp.use_shock_groups", "")
         names = list(st.get("symbol_list") or [])
-        allnames = names or list(self.model.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self.M_["endo_names"]], 1)
-        self.fig_shock_decomposition(np.asarray(farr(i_var), float).ravel(), init_cond=True)
+        self.fig_shock_decomposition(self._plot_decomp_indices(names), init_cond=True)
 
     def st_realtime_shock_decomposition(self, st):
         """realtime_shock_decomposition.m: oo_.realtime_shock_decomposition, .conditional_shock_decomposition,
@@ -2142,16 +2468,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                      "realtime_shock_decomposition", "shock_decomposition", "conditional_shock_decomposition",
                                      "initval_decomposition"),
                               "realtime_shock_decomposition::squeezed shock decompositions are already stored in oo_")
-        if self.opt_flag("shock_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
         nobs = self.opt("nobs", None)
         if nobs is None or nobs != nobs:
             raise R.ResultsError(f"{kind}: the nobs-option must be set.", matlab_message=f"{kind}: the nobs-option must be set.")
         kw = self._decomposition_smoother(kind, run=False)
+        augment = None
+        if self.opt_flag("shock_decomp.with_epilogue"):
+            params = kw["estimation"].calibration(kw["theta"])["params"] if "theta" in kw else None
+            augment, zss = self._epilogue_augment(params=params)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                rt = realtime_shock_decomposition(self.model, **kw)
+                qz = self.opt("qz_criterium", None)                   # (check and stoch_simul leave it empty)
+                rt = realtime_shock_decomposition(self.model, epilogue=augment,
+                                                  _qz_unset=qz is None or np.size(qz) == 0, **kw)
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
@@ -2167,6 +2497,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.unrefuse("oo_", [field])
             if info:
                 self._decomp_info(f"{field}.parameter_set", self._sd_ps)
+        if augment is not None:
+            self._epilogue_info(zss, keep=True)
         put("realtime_conditional_shock_decomposition", rt.realtime_conditional, True)
         put("realtime_shock_decomposition", rt.realtime, True)
         put("conditional_shock_decomposition", rt.conditional, True)
@@ -2174,7 +2506,109 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_realtime_shock_decomposition", np.bool_(True)))
 
 
-    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None):
+    def _posterior_occbin_draw(self, run, est):
+        """prior_posterior_statistics_core.m's OccBin smoother of one draw.  With smoothed_state_uncertainty the initial state is
+        drawn from its smoothed distribution and the smoother run again from that known state (lines 273-325).  None for a draw
+        whose smoother fails (Dynare prints the reason and leaves the draw out)."""
+        res = run()
+        sm = res.occbin
+        o = est.options
+        known = int(o["lik_init"]) == 2 and float(o["Harvey_scale_factor"]) == 0
+        if not res.occbin_ivf and sm.error_flag == 0 and self.opt_flag("smoothed_state_uncertainty") and not known:
+            from . import reflapack as _rl
+            from .perturbation import dr_ordering
+            ov, _sv, cnt = dr_ordering(self.model.lead_lag_incidence)
+            state = np.asarray(ov, int)[cnt["nstatic"]:cnt["nstatic"] + cnt["npred"] + cnt["nboth"]]      # dr.state_var
+            ys = np.asarray(sm.ys, float)
+            mean = np.asarray(sm.smoothed0, float)[state]
+            V = np.asarray(res.Init_State_uncertainty, float)[np.ix_(state, state)]
+            V = 0.5 * (V + V.T)
+            if _rl.exact():
+                U, s, _ = _rl.svd_full(V)
+            else:
+                U, s, _ = np.linalg.svd(V)
+            keep = np.flatnonzero(np.asarray(s, float) > float(o["kalman_tol"]))
+            root = U[:, keep] * np.sqrt(np.asarray(s, float)[keep])[None, :]
+
+            def draw():
+                return root @ np.asarray(self.rng.randn(keep.size), float).ravel() + mean
+
+            def from_state(x, values_without_steady_state=False):
+                dev = -ys.copy()           # M_local.endo_initial_state.values is zero but for the states
+                dev[state] = x - ys[state] if values_without_steady_state else x
+                return run(_occbin_initial_state=dev, lik_init=2, Harvey_scale_factor=0.0)
+
+            x = draw() if keep.size else mean
+            niter, failed = 0, True
+            while failed and niter < 10:
+                niter += 1
+                r2 = from_state(x)
+                flag = r2.occbin.error_flag
+                if flag:
+                    if keep.size and niter == 1:      # "first check if smoother mean works": if it does, draw again (the else below)
+                        # (the draws add the steady state of the states, Dynare's retry from the mean does not)
+                        without = bool(np.any(ys[state] != 0)) and dynare_bug("occbin-mean-retry-without-steady-state", getattr(self.model, "_replicate_dynare_bugs", False), self.model)
+                        r2 = from_state(mean, without)
+                        flag = r2.occbin.error_flag
+                    if flag and niter in (1, 10):
+                        r2 = run()
+                        flag = r2.occbin.error_flag
+                    else:                             # also when the retry from the mean has just worked
+                        x = draw() if keep.size else mean
+                        flag = 1
+                failed = bool(flag)
+            res = r2
+            sm = res.occbin
+        if sm.error_flag != 0:
+            from .dynare_errors import get_error_message
+            print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                  f"{get_error_message([sm.error_flag, 0, 0, 0], self._error_options(), list(self.model.param_names))}")
+            return None
+        return res
+
+    def _store_occbin_regimes(self, smoothers, mcs):
+        """pm3.m for ``_occbin_regime`` and ``_occbin_realtime_regime``: per period, the duration and the start of the binding
+        regime over the draws.  With two constraints pm3.m's third column (duration2) is computed as a start (``j==1`` picks the
+        duration, any other column the start): registered bug occbin-posterior-duration2.  For a draw whose regimes cycle
+        (warning_flag 321) the smoother steps back to the regimes its smoothed shocks and variables belong to; Dynare's posterior
+        loop skips that step and stores the last ones tried: registered bug occbin-posterior-periodic-regimes."""
+        R = _R()
+        k = smoothers[0].occbin_model.k
+        gend = smoothers[0].nobs
+        names = ["duration", "start"] if k == 1 else ["duration1", "start1", "duration2", "start2"]
+
+        def stored(entry):                  # what the bands are built from: per constraint, the first binding period and the end
+            return [(next((st[i] for i, v in enumerate(reg) if v == 1), None), st[-1]) for reg, st in entry]
+
+        for field, attr in (("Occbin_Regime", "regime_history"), ("Occbin_Realtime_Regime", "realtime_regime_history")):
+            X = np.zeros((len(smoothers), gend, len(names)))
+            for b, r in enumerate(smoothers):
+                hist = getattr(r.occbin, attr)
+                if attr == "regime_history" and r.occbin.warning_flag == 321:
+                    # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of
+                    # the iteration before (which r.occbin.regime_history holds) is skipped and the last ones tried are stored
+                    last = r.occbin.regime_history_iter[-1]
+                    if any(stored(last[t]) != stored(hist[t]) for t in range(gend)) and dynare_bug(
+                            "occbin-posterior-periodic-regimes", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                        hist = last
+                for t in range(gend):
+                    for j in range(len(names)):
+                        reg, start = hist[t][j // 2]
+                        on = [i for i, v in enumerate(reg) if v == 1]
+                        first = start[on[0]] - 1 if on else 0
+                        if names[j].startswith("start"):
+                            X[b, t, j] = first
+                            continue
+                        X[b, t, j] = start[-1] - 1
+                        if j == 2 and first != X[b, t, j] and dynare_bug(
+                                "occbin-posterior-duration2", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                            X[b, t, j] = first
+            s = self._pm3_struct(f"Smoother.{field}", X, names, list(range(len(names))), mcs, None)
+            s.pop("density", None)
+            self.set_oo("Smoother", R.struct_set(self.oo_["Smoother"], field, s))
+            self.fig_pm3(field, s, names)
+
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None, occbin=None):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
         opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
         rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
@@ -2187,8 +2621,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         m = self.model
         kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), _loaded=loaded, **self._dsge_var_smoother_sample(est))
 
+        if occbin is not None:
+            kw["occbin"] = occbin
+
+        def plain(**more):
+            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **{**kw, **more})
+
         def run():
-            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)
+            return plain() if occbin is None else self._posterior_occbin_draw(plain, est)
         try:
             return run()
         except _BlanchardKahnError as exc:
@@ -2290,6 +2730,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             out["conditional"] = _F(float(pv.conditional))
         out["unconditional"] = _F(float(pv.unconditional))
         self.set_oo("planner_objective_value", out)
+        self.print_welfare(out)
 
     def _planner_objective_perfect_foresight(self):
         """The deterministic case of evaluate_planner_objective.m: the objective summed along oo_.endo_simul."""
@@ -2358,6 +2799,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 maxit_, tolf_ = self.opt("osr.maxit"), self.opt("osr.tolf")
                 maxit_ = None if maxit_ is None else int(float(np.ravel(maxit_)[0]))
                 tolf_ = None if tolf_ is None else _num2str_value(float(np.ravel(tolf_)[0]))
+                if self._printing():
+                    self._say("", "OPTIMAL SIMPLE RULE")
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
                           rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
@@ -2372,6 +2815,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         o["optim_params"] = p
         self.set_oo("osr", o)
         self.refuse("oo_.osr", ["optimization_info"], "optimizer run time and counters")
+        self.print_osr(res.optim_params, res.objective_function)
         self.st_stoch_simul(st)
         if self.opt("qz_criterium") is None:
             self.set_options("qz_criterium", _F(1 + 1e-6))      # +osr/run.m sets it in the options_ it returns
@@ -2383,9 +2827,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .posterior import posterior_statistics, modified_harmonic_mean
         R = _R()
         smc = hasattr(mc, "log_marginal_density")
+        dime = getattr(mc, "dime", None)
+        online = getattr(mc, "online", None)
         if smc:         # GetAllPosteriorDraws.m: all the particles (no burn-in), as one chain
             mc_smc, mc = mc, mc.as_mcmc()
-        stats = posterior_statistics(mc, est, drop=0.0 if smc else est.options.get("mh_drop"))
+        stats = posterior_statistics(mc, est, drop=0.0 if smc or dime is not None or online is not None
+                                     else est.options.get("mh_drop"))
         self._posterior_stats = stats
         for field, vals in (("posterior_mean", stats.mean), ("posterior_hpdinf", stats.hpd_inf),
                             ("posterior_hpdsup", stats.hpd_sup), ("posterior_median", stats.median),
@@ -2398,6 +2845,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._put_param(den, name, R.mat(np.asarray(stats.density[j], float)))
         self._add_oo("posterior_deciles", dec)
         self._add_oo("posterior_density", den)
+        if dime is not None:            # no marginal density; the mode is the best point of all iterations
+            self._set_dime_mode(est, dime)
+            return np.asarray(stats.mean, float)
+        if online is not None:          # no marginal density, no mode
+            self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
+            return np.asarray(stats.mean, float)
         md = self.oo_.get("MarginalDensity")
         new = R.rstruct("oo_.MarginalDensity")
         if isinstance(md, Struct):
@@ -2406,13 +2859,21 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if smc:         # dynare_estimation_1.m: oo_.MarginalDensity.hssmc / .dsmh; marginal_density.m is not called
             md[mc_smc.method] = _F(float(mc_smc.log_marginal_density))
             self.set_oo("MarginalDensity", md)
+            self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
             return np.asarray(stats.mean, float)
         try:
-            mhm = float(modified_harmonic_mean(mc, drop=est.options.get("mh_drop")).value)
+            tol = _opt.matlab_option(self.model, "marginal_data_density.harmonic_mean.tolerance", default=0.01)
+            weighting = modified_harmonic_mean(mc, drop=est.options.get("mh_drop"), tolerance=float(np.asarray(tol).ravel()[0]))
+            mhm, moments = float(weighting.value), (weighting.mean, weighting.covariance)
         except np.linalg.LinAlgError:
+            from .posterior import pooled_draws, _recursive_moments
+            moments = _recursive_moments(pooled_draws(mc, est.options.get("mh_drop")))
             mhm = np.inf                      # a singular covariance of the draws (a very short chain): Octave's inv gives Inf
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
+        from .gsa_rmse import store_posterior_mean
+        store_posterior_mean(self, est, *moments)
+        self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):
@@ -2433,6 +2894,116 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         post = new
         post["metropolis"] = met
         self.set_oo("posterior", post)
+
+    def _mc_drop(self, mc):
+        """The share of each chain Dynare discards: none of a DIME run's kept draws or of an SMC sampler's particles."""
+        if (getattr(mc, "dime", None) is not None or getattr(mc, "online", None) is not None
+                or hasattr(mc, "log_marginal_density")):
+            return 0.0
+        return float(self.opt("mh_drop", 0.5))
+
+    def _set_dime_mode(self, est, res):
+        """dynare_estimation_1.m for isdime: oo_.lprob (trace_plot_dime.m, unless nodiagnostic) and the mode of
+        compute_posterior_covariance_matrix.m: the point with the highest kernel of all iterations."""
+        R = _R()
+        if not self.opt_flag("nodiagnostic"):
+            self.set_oo("lprob", R.mat(res.lprobs[res.first:]))           # trace_plot_dime.m returns the kept rows
+            self.fig_dime_trace(res)
+        lp = res.lprobs.ravel(order="F")
+        k = int(np.nanargmax(lp))
+        niter = res.lprobs.shape[0]
+        mode = res.chains[k % niter, k // niter]
+        npar = res.chains.shape[2]
+        self._add_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self._add_oo("posterior_std_at_mode", self._param_tree(est, np.full(npar, np.nan), "oo_.posterior_std_at_mode"))
+        allc = res.chains.reshape(-1, npar, order="F")
+        from . import reflapack as _rl
+        from .dime import _mean_cov
+        cov = _mean_cov(allc)[1]
+        names = np.array(list(est.names), dtype=object).reshape(-1, 1)
+        self.gfx.write_mat(f"{self.dname_dir().name}/Output/{self.name}_mh_mode",
+                           {"xparam1": mode.reshape(-1, 1), "hh": _rl.inv(cov) if _rl.exact() else np.linalg.inv(cov), "fval": float(lp[k]),
+                            "parameter_names": names})
+
+    def _smc_mode_only(self, est, mc, old_dr, mc_):
+        """``dynare_estimation_1.m``, ``smc_posterior_mode_estimation``: ``compute_posterior_covariance_matrix`` on the particles
+        (hssmc) or on all iterations of the chains (dime_mcmc), the point with the highest kernel and the standard deviations into
+        ``oo_.posterior_mode`` and ``posterior_std_at_mode``; the function returns there.  With ``dsmh`` and ``online`` it looks for
+        Metropolis-Hastings files, which these samplers do not write, and stops."""
+        R = _R()
+        method = est.options["posterior_sampling_method"]
+        if method not in ("hssmc", "dime_mcmc"):
+            msg = f"Estimation::load_mh_file: I cannot find any mh-history file in {self.name}/metropolis!"
+            raise R.ResultsError(f"estimation: smc_posterior_mode_estimation with {method}: {msg} (Dynare 7.2 stops here)",
+                                 matlab_message=msg)
+        if method == "hssmc":
+            P = np.asarray(mc.particles, float)
+            k = int(np.argmax(np.asarray(mc.log_posterior, float)))
+            mode, dm = P[k], P - P.sum(axis=0) / len(P)
+            std = np.sqrt(np.diag(dm.T @ dm) / len(P))
+        else:
+            res = mc.dime
+            npar = res.chains.shape[2]
+            k = int(np.nanargmax(res.lprobs.ravel(order="F")))
+            niter = res.lprobs.shape[0]
+            mode = res.chains[k % niter, k // niter]
+            std = np.sqrt(np.diag(np.atleast_2d(np.cov(res.chains.reshape(-1, npar, order="F"), rowvar=False))))
+        self._add_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self._add_oo("posterior_std_at_mode", self._param_tree(est, std, "oo_.posterior_std_at_mode"))
+        if method == "hssmc":
+            md = R.rstruct("oo_.MarginalDensity")
+            md["hssmc"] = _F(float(mc.log_marginal_density))
+            self.set_oo("MarginalDensity", md)
+        try:                                               # set_state_space.m: oo_.dr.order_var, inv_order_var
+            self._solve_dr_at_current()
+        except _BlanchardKahnError:
+            pass
+        self._partial_dr(old_dr)
+        self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+        self._est_ctx = {"est": est, "mode": None, "mc": mc, "theta": np.asarray(mode, float)}
+        self._install_dataset_objects()
+
+    def _set_metropolis_dime(self, est, mc):
+        """GetPosteriorMeanVariance.m for isdime.  It divides by size(chains,1), which is the number of parameters after its
+        transpose, not the number of draws (dime-posterior-mean-divisor)."""
+        R = _R()
+        P = mc.dime.kept().T
+        n = P.shape[1]
+        if P.shape[0] != n and dynare_bug("dime-posterior-mean-divisor",
+                                          getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            n = P.shape[0]
+        mean = np.add.accumulate(P, axis=1)[:, -1] / n
+        dm = P - mean[:, None]
+        post = self.oo_.get("posterior")
+        new = R.rstruct("oo_.posterior")
+        if isinstance(post, Struct):
+            new.update(post)
+        met = R.rstruct("oo_.posterior.metropolis")
+        met["mean"] = R.col(mean)
+        met["Variance"] = R.mat(dm @ dm.T / n)
+        new["metropolis"] = met
+        self.set_oo("posterior", new)
+
+    def _save_online(self, res):
+        """``<dname>/online/parameters_particles-<t>.mat`` and ``parameters_particles_final.mat``."""
+        folder = f"{self.dname_dir().name}/online"
+        for t, x in enumerate(res.history):
+            self.gfx.write_mat(f"{folder}/parameters_particles-{t + 1}", {"xparam": x})
+        self.gfx.write_mat(f"{folder}/parameters_particles_final", {"param": res.particles.T})
+
+    def _dime_subsample(self, mc, B):
+        """get_posterior_subsample.m for isdime: ``ceil(rand(B,1)*draws)``, with replacement."""
+        res = mc.dime
+        kept = res.kept()
+        idx = np.ceil(self.rng.u.uniforms(B) * len(kept)).astype(int) - 1
+        # posterior.lprobs(DrawNumbers): an index into all iterations, while DrawNumbers counts the kept ones
+        lp = res.lprobs[res.first:].ravel(order="F")[idx]
+        theirs = res.lprobs.ravel(order="F")[idx]
+        if not np.array_equal(lp, theirs) and dynare_bug("dime-logpost-index",
+                                                         getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            lp = theirs
+        self._subsample_logpost = np.array(lp, float)
+        return np.array(kept[idx], float)
 
     # ------------------------------------------------------------------ mode_compute = a user function
     _OBJ = "__pydyn_objective__"

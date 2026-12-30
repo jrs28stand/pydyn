@@ -40,12 +40,30 @@ with csminwel, so earlier mode results are unchanged.
   `options_.occbin.obc_selection = '...';` when not given, and plain attributes (`est.obc_method = 'news'` still works; they are properties
   that validate). Default `'occbin'` / 40 / `'occbin'`; the results of the default are bit for bit what they were (test compares
   `log_posterior` with `==`). Unknown values raise `ValueError`.
+- The inversion filter needs exactly one shock with a non-zero variance (declared or estimated) for each observed variable: any other number is an
+  error in both modes, also when `IVF_shock_observable_mapping` leaves out a shock that has a variance (Dynare only prints a message and stops with an
+  unclear error later). Observe another variable, or set the variance of the extra shock to zero. A period with a missing observation drops the
+  matching shock in that period.
 - `obc_method='news'` is for the inversion filter only. With the piecewise Kalman filter (Dynare's default for an OccBin model) it raises
   `EstimationError("obc_method='news' is implemented for the inversion filter only ...")` at construction, at assignment, in `run_filter` and in the
   piecewise smoother; the inversion-filter smoother uses the news solver.
 - `Occbin.simulate(..., obc_selection=)` and `mod_options()` read the same third option (Task 3). `obc_selection` other than `'occbin'` with
   `obc_method='occbin'` is an error.
 - `obc_milp_time_limit` (attribute, default None = the solver's default 0): see 1c.
+
+**Lines `options_.occbin.<name> = value;` in the .mod file.** `OccbinEstimation(model, ...)` reads the lines for the likelihood, the filter, the smoother
+and the solver, in their order among the `occbin_setup` commands (since 25 December 2026; before, only `pydyn.dynare()` did). Arguments of the class win. It also
+reads `options_.qz_criterium`. Other lines that it does not use are named in a warning when the file is loaded.
+
+**`likelihood_periodic_solution`** (off, as in Dynare). Where the search for the regimes does not converge, the filter normally rejects the parameter
+vector. With this option it goes on with regimes that violate the constraint. The likelihood is then finite but can be hundreds or
+thousands of log points too low. Dynare does the same. pydyn warns once.
+With `obc_method = 'news'` the option has no effect: the news solver has no such mode and rejects these parameter vectors. pydyn warns once about that too.
+
+**Periodic solutions in the filter (`filter.periodic_solution`, on, as in Dynare).** Where the piecewise Kalman filter's own search for the regime
+cycles, it goes on, and its result can be off by many log points. pydyn warns, naming the periods, and counts the cases over the mode search and the chains.
+Best avoid them; `filter.periodic_solution = false` rejects such parameter vectors. `filter.periodic_solution_state = 'last_update'` is pydyn's
+alternative, off by default. See [`pkf-cycle-two-states`](DYNARE_BUGS.md#dynare-bug-pkf-cycle-two-states).
 
 ### 1b. Constraints that switch several equations
 `pydyn/obc_filter.py`: `NewsFilterSolver(ob, horizon, check_ahead, selection, milp_time_limit)` returns an `LCPFilterSolver` (one complementary pair per

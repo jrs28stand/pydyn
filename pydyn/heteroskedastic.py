@@ -20,6 +20,8 @@ the constant ``Sigma_e``.
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from .dates import Date
@@ -57,6 +59,8 @@ def q_arrays(model, nobs, first_obs=1, first_date=None):
                 periods = periods[(periods >= first_obs) & (periods <= nobs + first_obs)]
                 k = periods - first_obs
             out[i, k] = v ** 2
+    if np.any(~np.isnan(Qvalue) & ~np.isnan(Qscale)):          # dynare_estimation_init.m
+        raise ValueError('Scale and value defined for the same shock in the same period with "heteroskedastic_shocks".')
     return Qvalue, Qscale
 
 
@@ -109,3 +113,28 @@ def rqr(R, Qv):
             out[:, :, t] = done[key]
         return out
     return np.einsum("ij,jkt,lk->ilt", R, Qv, R)
+
+
+class HeteroskedasticForecastNote(UserWarning):
+    """Forecasts beyond the sample use other shock variances than the last period of the sample."""
+
+
+def forecast_note(model, Qvalue, Qscale, Sigma_e, run=None):
+    """Say, once per run, that ``forecast=`` uses the standard deviations of the ``shocks`` block (as Dynare: ``forecasts.run`` reads
+    ``M_.Sigma_e``) where ``heteroskedastic_shocks`` sets others in the last period of the sample.  Returns the text, or None."""
+    sd0 = np.sqrt(np.diag(np.atleast_2d(np.asarray(Sigma_e, float))))
+    value, scale = Qvalue[:, -2], Qscale[:, -2]                 # the last column belongs to the period after the sample
+    sd = np.where(np.isnan(value), sd0, np.sqrt(value)) * np.where(np.isnan(scale), 1.0, np.sqrt(scale))
+    idx = np.flatnonzero(np.abs(sd - sd0) > 1e-12 * np.maximum(sd, sd0))
+    owner = model if run is None else run
+    if not idx.size or getattr(owner, "_het_forecast_note", False):
+        return None
+    owner._het_forecast_note = True
+    names = list(model.exo_names)
+    text = ("forecast: the forecasts beyond the sample use the standard deviations of the shocks block (or their estimates), not those "
+            "that heteroskedastic_shocks sets for the last period of the sample (as Dynare). At the initial values: "
+            + ", ".join(f"{names[i]} {sd0[i]:.4g} in the forecast, {sd[i]:.4g} in the last period" for i in idx)
+            + ". To keep the last value in the forecast, make it the one of the shocks block and give the earlier periods in "
+              "heteroskedastic_shocks.")
+    warnings.warn(text, HeteroskedasticForecastNote, stacklevel=3)
+    return text

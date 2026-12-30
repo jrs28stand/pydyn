@@ -1,0 +1,366 @@
+figure Relative response to orthogonalized shock to rstar figure 1
+subplot 3 3 1
+plot 20 20 -k 16.299239571061065 -5.9101109467931057
+plot 2 2 -r 0 0
+xlim 1 20
+title $piw$
+subplot 3 3 2
+plot 20 20 -k -19.030338457718425 -1.8409407992733784
+plot 2 2 -r 0 0
+xlim 1 20
+title $rb$
+subplot 3 3 3
+plot 20 20 -k -132.67001430034807 -1.8409407992583078
+plot 2 2 -r 0 0
+xlim 1 20
+title $ra$
+subplot 3 3 4
+plot 20 20 -k -48.301355747426591 -8.3467332299431192
+plot 2 2 -r 0 0
+xlim 1 20
+title $tax$
+subplot 3 3 5
+plot 20 20 -k 128.19309401143281 -7.1381366154657124
+plot 2 2 -r 0 0
+xlim 1 20
+title $i$
+subplot 3 3 6
+plot 20 20 -k -106.56485854543267 15.027432598168971
+plot 2 2 -r 0 0
+xlim 1 20
+title $I$
+subplot 3 3 7
+plot 20 20 -k -133.20607318179088 17.938373575951509
+plot 2 2 -r 0 0
+xlim 1 20
+title $Q$
+subplot 3 3 8
+plot 20 20 -k -1.6474632481301339 1.6690877496075773
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+subplot 3 3 9
+plot 20 20 -k -88.593430322189704 -1.0216455399254631
+plot 2 2 -r 0 0
+xlim 1 20
+title $N$
+save figs/graphs/figs_IRF_rstar1 eps
+figure Orthogonalized shock to rstar figure 2.
+subplot 3 3 1
+plot 20 20 -k -106.56485854543267 48.187385731149092
+plot 2 2 -r 0 0
+xlim 1 20
+title $K$
+subplot 3 3 2
+plot 20 20 -k 59.170694509061214 4.5806194635283681
+plot 2 2 -r 0 0
+xlim 1 20
+title $div$
+subplot 3 3 3
+plot 20 20 -k -1745.0806841559911 278.71231564239338
+plot 2 2 -r 0 0
+xlim 1 20
+title $p$
+subplot 3 3 4
+plot 20 20 -k 18.795396007621875 -4.758757743643808
+plot 2 2 -r 0 0
+xlim 1 20
+title $pi$
+subplot 3 3 5
+plot 20 20 -k -31.251578944724134 1.0592598964842888
+plot 2 2 -r 0 0
+xlim 1 20
+title $mc$
+subplot 3 3 6
+plot 20 20 -k -19.030338457717018 -1.8409407992683213
+plot 2 2 -r 0 0
+xlim 1 20
+title $r$
+subplot 3 3 7
+plot 20 20 -k -59.36209544430988 0.43188453496121021
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 3 3 8
+plot 20 20 -k 698.70519812152133 -83.310626927994662
+plot 2 2 -r 0 0
+xlim 1 20
+title $SUM\_u$
+subplot 3 3 9
+plot 20 20 -k -1745.0806841559911 278.71231564239338
+plot 2 2 -r 0 0
+xlim 1 20
+title $SUM\_a$
+save figs/graphs/figs_IRF_rstar2 eps
+figure Relative response to orthogonalized shock to G figure 1
+subplot 3 3 1
+plot 20 20 -k 33.266781931242058 1.5435661754183458
+plot 2 2 -r 0 0
+xlim 1 20
+title $piw$
+subplot 3 3 2
+plot 20 20 -k -8.1055640024201399 0.40486974458294517
+plot 2 2 -r 0 0
+xlim 1 20
+title $rb$
+subplot 3 3 3
+plot 20 20 -k -13.580291638351326 0.40486974457876374
+plot 2 2 -r 0 0
+xlim 1 20
+title $ra$
+subplot 3 3 4
+plot 20 20 -k 69.876460158902646 2.0643426606160165
+plot 2 2 -r 0 0
+xlim 1 20
+title $tax$
+subplot 3 3 5
+plot 20 20 -k 12.008242966548313 1.7716769901040375
+plot 2 2 -r 0 0
+xlim 1 20
+title $i$
+subplot 3 3 6
+plot 20 20 -k -9.0436458331689344 -3.8731546526154235
+plot 2 2 -r 0 0
+xlim 1 20
+title $I$
+subplot 3 3 7
+plot 20 20 -k -11.304557291461165 -3.9675383152369763
+plot 2 2 -r 0 0
+xlim 1 20
+title $Q$
+subplot 3 3 8
+plot 20 20 -k 16.672449169338499 -1.3734893704674296
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+subplot 3 3 9
+plot 20 20 -k 107.44491375573892 1.1072961127137955
+plot 2 2 -r 0 0
+xlim 1 20
+title $N$
+save figs/graphs/figs_IRF_G1 eps
+figure Orthogonalized shock to G figure 2.
+subplot 3 3 1
+plot 20 20 -k -9.0436458331689344 -38.130230673479971
+plot 2 2 -r 0 0
+xlim 1 20
+title $K$
+subplot 3 3 2
+plot 20 20 -k 12.988153001824598 -0.87385632259898705
+plot 2 2 -r 0 0
+xlim 1 20
+title $div$
+subplot 3 3 3
+plot 20 20 -k -174.72293999059843 -71.126524753629994
+plot 2 2 -r 0 0
+xlim 1 20
+title $p$
+subplot 3 3 4
+plot 20 20 -k 8.0054953110322078 1.1811179934026916
+plot 2 2 -r 0 0
+xlim 1 20
+title $pi$
+subplot 3 3 5
+plot 20 20 -k 59.801964291522047 -0.55388109587369661
+plot 2 2 -r 0 0
+xlim 1 20
+title $mc$
+subplot 3 3 6
+plot 20 20 -k -8.1055640024200883 0.40486974458138431
+plot 2 2 -r 0 0
+xlim 1 20
+title $r$
+subplot 3 3 7
+plot 20 20 -k 71.993546272880891 -0.41143255462013067
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 3 3 8
+plot 20 20 -k 7.2949656919035268 33.126102550451904
+plot 2 2 -r 0 0
+xlim 1 20
+title $SUM\_u$
+subplot 3 3 9
+plot 20 20 -k -174.72293999059843 -71.126524753629994
+plot 2 2 -r 0 0
+xlim 1 20
+title $SUM\_a$
+save figs/graphs/figs_IRF_G2 eps
+figure Heterogeneity: Stochastic Simulation figure 1
+subplot 3 3 1
+plot 25 25 -k -0.011440890452290594 0.007308289094104573
+title $piw$
+xlim 1 25
+subplot 3 3 2
+plot 25 25 -k 0 0
+title $psiw$
+xlim 1 25
+subplot 3 3 3
+plot 25 25 -k 0.0017204460358817997 -0.005433074993058209
+title $rb$
+xlim 1 25
+subplot 3 3 4
+plot 25 25 -k 0.0085063065057997475 -0.026789085789669546
+title $ra$
+xlim 1 25
+subplot 3 3 5
+plot 25 25 -k 0.32753759483494976 0.3294006883210488
+title $tax$
+xlim 1 25
+subplot 3 3 6
+plot 25 25 -k 0.0078288872599010725 0.04525744622283577
+title $i$
+xlim 1 25
+subplot 3 3 7
+plot 25 25 -k 0 0
+title $psip$
+xlim 1 25
+subplot 3 3 8
+plot 25 25 -k 0.21020400222640431 0.16743156882133825
+title $I$
+xlim 1 25
+subplot 3 3 9
+plot 25 25 -k 1.0137062946209572 0.95909992363335339
+title $Q$
+xlim 1 25
+save figs/graphs/figs_simulation1 eps
+figure Heterogeneity: Stochastic Simulation figure 2
+subplot 3 3 1
+plot 25 25 -k 0.66011520275112023 0.65654002918406218
+title $w$
+xlim 1 25
+subplot 3 3 2
+plot 25 25 -k 0.98197787464583952 0.98910454847765783
+title $N$
+xlim 1 25
+subplot 3 3 3
+plot 25 25 -k 9.9729133621786925 9.9748614346394593
+title $K$
+xlim 1 25
+subplot 3 3 4
+plot 25 25 -k 0.15001143084501342 0.16576422107431432
+title $div$
+xlim 1 25
+subplot 3 3 5
+plot 25 25 -k 11.399227578428752 10.654631106306818
+title $p$
+xlim 1 25
+subplot 3 3 6
+plot 25 25 -k -0.0022859756893760675 0.00685268610951129
+title $pi$
+xlim 1 25
+subplot 3 3 7
+plot 25 25 -k 0.98055142002780094 0.97604883532013742
+title $mc$
+xlim 1 25
+subplot 3 3 8
+plot 25 25 -k 0.0067204460358790087 -0.0004330749930583546
+title $r$
+xlim 1 25
+subplot 3 3 9
+plot 25 25 -k 0.98666874911362101 0.99294964528585727
+title $Y$
+xlim 1 25
+save figs/graphs/figs_simulation2 eps
+figure Heterogeneity: Stochastic Simulation figure 3
+subplot 2 2 1
+plot 25 25 -k 4.8851943243326623 5.1038422132458363
+title $SUM\_u$
+xlim 1 25
+subplot 2 2 2
+plot 25 25 -k 13.457323697365787 12.712727225243853
+title $SUM\_a$
+xlim 1 25
+subplot 2 2 3
+plot 25 25 -k 1.1266315236544158 1.1266315236544158
+title $SUM\_b$
+xlim 1 25
+subplot 2 2 4
+plot 25 25 -k 0 0
+title $AUX\_EXO\_LEAD\_69$
+xlim 1 25
+save figs/graphs/figs_simulation3 eps
+figure Relative response to orthogonalized shock to rstar
+subplot 2 1 1
+plot 20 20 -k -59.36209544430988 0.43188453496121021
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k -1.6474632481301339 1.6690877496075773
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_rstar eps
+figure Relative response to orthogonalized shock to markup
+subplot 2 1 1
+plot 20 20 -k -88.605586038242137 -1.8787470634081618
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k -55.255203951854483 -6.2355952858046733
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_markup eps
+figure Relative response to orthogonalized shock to G
+subplot 2 1 1
+plot 20 20 -k 71.993546272880891 -0.41143255462013067
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k 16.672449169338499 -1.3734893704674296
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_G eps
+figure Relative response to orthogonalized shock to beta
+subplot 2 1 1
+plot 20 20 -k -10.593653258344235 -0.020168659238703125
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k -6.1645042850018603 -0.015415118881074866
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_beta eps
+figure Relative response to orthogonalized shock to Z
+subplot 2 1 1
+plot 20 20 -k 232.42842585985267 0.39559772358692169
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k 11.634792849672584 1.3129959579544239
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_Z eps
+figure Relative response to orthogonalized shock to rinv_shock
+subplot 2 1 1
+plot 20 20 -k 10.055429936819833 -1.980836694562325
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k 5.1218397908266606 -6.7096026735811014
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_rinv_shock eps
+figure Relative response to orthogonalized shock to markup_w
+subplot 2 1 1
+plot 20 20 -k -41.918250126506976 -0.53120994706986102
+plot 2 2 -r 0 0
+xlim 1 20
+title $Y$
+subplot 2 1 2
+plot 20 20 -k 32.302736470049147 -1.7763162527335297
+plot 2 2 -r 0 0
+xlim 1 20
+title $w$
+save figs/graphs/figs_IRF_markup_w eps

@@ -21,6 +21,9 @@ from pydyn.dseries import DSeries
 from pydyn.submodels import StructArray as SubStructArray
 from pydyn.matlab import StructArray as CoreStructArray
 
+# references with densities and order-3 autocovariances (tests/conftest.py)
+pytestmark = pytest.mark.usefixtures("dynare_density_grid", "dynare_order3_autocovariances")
+
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
 CASES = ["rbc_oo", "rbc_oo_o2", "rbc_oo_o3", "rbc_oo_pf", "rbc_oo_loop", "rbc_oo_pfloop",
          "est_smoother0", "est_mode4", "est_nm7", "est_ml", "cs1", "fc1", "occ1", "ram1", "osr1", "est_mh", "rng_oo", "nd_oo", "nd_oo2",

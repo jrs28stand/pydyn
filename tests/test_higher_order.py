@@ -216,3 +216,33 @@ def test_apf_pruning_order_3_dynare_bug(tmp_path):
         assert np.isfinite(float(np.ravel(r.oo_["likelihood_at_initial_parameters"])[0]))
         with pytest.raises(pydyn.ResultsError, match="'ghx' undefined"):
             pydyn.dynare(mod, replicate_dynare_bugs=True)
+
+
+def test_welfare_solution_is_kept_for_equal_inputs(tmp_path, monkeypatch):
+    """evaluate_planner_objective and ``k_order_welfare(oo_.dr, M_, options_)`` behind it solve once; any other input solves again."""
+    res, _, _ = _run(tmp_path, "ho_ramsey")
+    m = res.model
+    lib = korder.load_library()
+    n = []
+    real = lib.pydyn_korder_welfare
+
+    class Lib:
+        def __getattr__(self, k):
+            return (lambda *a: n.append(1) or real(*a)) if k == "pydyn_korder_welfare" else getattr(lib, k)
+    monkeypatch.setattr(korder, "_last_welfare", [None, None])
+    counting = Lib()
+    monkeypatch.setattr(korder, "load_library", lambda: counting)
+    ys = np.asarray(res.oo_["dr"]["ys"], float).ravel()
+    a = korder.k_order_welfare(m, order=3, ys=ys)
+    b = korder.k_order_welfare(m, order=3, ys=ys)
+    assert len(n) == 1 and a.keys() == b.keys()
+    assert all(a[k].tobytes("K") == b[k].tobytes("K") and a[k].flags.f_contiguous == b[k].flags.f_contiguous for k in a)
+    b["W_1"][:] = 7.0                                                     # the caller's own copy
+    assert np.array_equal(korder.k_order_welfare(m, order=3, ys=ys)["W_1"], a["W_1"]) and len(n) == 1
+    p = m.params.copy()
+    p[0] *= 1 + 1e-9
+    korder.k_order_welfare(m, order=3, ys=ys, params=p)
+    korder.k_order_welfare(m, order=2, ys=ys)
+    korder.k_order_welfare(m, order=2, ys=ys, Sigma_e=1.01 * m.Sigma_e)
+    korder.k_order_welfare(m, order=2, ys=ys, Sigma_e=1.01 * m.Sigma_e, threads=2)
+    assert len(n) == 5

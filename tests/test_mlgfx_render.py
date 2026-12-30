@@ -431,7 +431,7 @@ def test_get_simple_properties():
 
 def test_dynare_run_with_graphics_never_imports_matplotlib(tmp_path):
     mod = _mod(tmp_path, "figure; plot(Simulated_time_series.Efficiency); title('x'); hold on; bar(1:3); hist(rand(10, 1)); legend('a');")
-    code = (f"import sys, pydyn; ws = pydyn.dynare({str(mod)!r}); assert 'matplotlib' not in sys.modules; "
+    code = (f"import sys, pydyn; ws = pydyn.dynare({str(mod)!r}, quiet=True); assert 'matplotlib' not in sys.modules; "
             "assert list(ws.figures()) == [1]; print('ok')")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent))
     assert out.stdout.strip() == "ok", out.stderr

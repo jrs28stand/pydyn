@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import warnings
 
+import math
 import numpy as np
+from . import matlab as _ml
 
 from .dynare_bugs import dynare_bug
 from .matlab import Cell, Struct, Tainted, _F, farr
@@ -36,7 +38,7 @@ class PosteriorAnalysisMixin:
     def _number_of_subdraws(self, mc):
         """set_number_of_subdraws.m: options_.sub_draws (set in options_), ``B`` and the error flag."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
-        drop = float(self.opt("mh_drop", 0.5))
+        drop = self._mc_drop(mc)
         per_chain = total - int(np.floor(drop * total))
         sub = self.opt("sub_draws", None)
         B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
@@ -107,6 +109,13 @@ class PosteriorAnalysisMixin:
         except ValueError as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
         params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+        from .gsa_rmse import wants_posterior_files
+        if wants_posterior_files(self) and not gir and not dvar:          # PosteriorIRF_core1.m: read by sensitivity(ppost=1)
+            from .mh_files import MHStore
+            store = MHStore(self)
+            for p in store.glob("_param_irf*.mat"):
+                store.delete(p)
+            store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
             with warnings.catch_warnings():
@@ -264,6 +273,7 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+        self.display_moment_tables(R.struct_get(self.oo_, "PosteriorTheoreticalMoments.dsge"), res.var_names)
 
     def _reloaded_draws(self, est, mc, B):
         """The sub-draws an earlier run stored, when the chain was reloaded and not continued (check_posterior_analysis_data.m), else
@@ -285,7 +295,6 @@ class PosteriorAnalysisMixin:
         at the parameters of the draw, as pydyn builds ``oo_.dr`` (the live model, ``oo_`` and ``M_`` are left as they are)."""
         from .perturbation import first_order
         from .steady import steady_state
-        R = _R()
         m = self.model
         dr0 = self.oo_.get("dr")
         qz = self._qz()
@@ -298,17 +307,21 @@ class PosteriorAnalysisMixin:
             # dsge_simulated_theoretical_covariance.m & co. read these stored rules (no new solution): the moments use them
             from .posterior_moments import _StoredRules
             stored.append(_StoredRules(sol.as_dr()))
-            dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
-            if isinstance(dr0, Struct):               # compute_decision_rules updates the fields of the dr it is given in place
-                for k in dr:
-                    dr0 = R.struct_set(dr0, k, dr[k])
-                dr = dr0
-            # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
-            # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
-            head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
-            dr = {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
-            out.append(dr)
+            out.append(self._draw_dr(sol, ys, qz, dr0))
         return out
+
+    def _draw_dr(self, sol, ys, qz, dr0):
+        """The struct of :meth:`_posterior_draw_rules` for one solution (``ys``: the steady state in levels; ``dr0``: ``oo_.dr``)."""
+        dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
+        if isinstance(dr0, Struct):                   # compute_decision_rules updates the fields of the dr it is given in place
+            dr0 = dr0.clone()
+            for k in dr:
+                dr0[k] = dr[k]
+            dr = dr0
+        # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
+        # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
+        head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
+        return {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
 
     def _write_posterior_draws(self, est, params):
         """posterior_analysis.m / select_posterior_draws: ``<fname>/metropolis/<fname>_posterior_draws<k>.mat`` (``pdraws``: one row
@@ -385,6 +398,8 @@ def _dynare_parameter_name(est, name):
     if name.startswith("corr "):
         a, b = [x.strip() for x in name[5:].split(",")]
         return f"CC_{a}_{b}" if a in m.exo_names else f"CC_EOBS_{a}_{b}"
+    if name.startswith("skew "):
+        return "SKEW_" + name[5:]
     if name.startswith("init "):
         return "INIT_" + name[5:]
     return name
@@ -409,9 +424,14 @@ class ConvergenceMixin:
         if hasattr(mc, "method") and not hasattr(mc, "particles"):
             # record.InefficiencyFactorsPerBlock of the last <fname>_mh_history_<n>.mat (before the 2000-draws test)
             from . import mh_files
-            mh_files.store_inefficiency_factors(self, est, _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5))))
+            ifac = _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5)))
+            mh_files.store_inefficiency_factors(self, est, ifac)
+            self.tex_inefficiency_factors(est, ifac)
+            self.print_inefficiency_factors([_dynare_parameter_name(est, n) for n in est.names], ifac)
         if method != "slice" and T <= 2000:
-            return                                   # "MCMC convergence diagnostics are not computed ..."
+            warnings.warn("MCMC convergence diagnostics are not computed because the total number of iterations is not bigger "
+                          "than 2000!")
+            return
         names = [_dynare_parameter_name(est, n) for n in est.names]
         gi = self.opt("convergence.geweke.geweke_interval", [0.2, 0.5])
         gi = np.atleast_1d(np.asarray(gi, float))
@@ -419,6 +439,10 @@ class ConvergenceMixin:
         drop = float(self.opt("mh_drop", 0.5))
         gw = _post.geweke(mc, tuple(gi), tuple(ts), drop)
         items = []
+        first = max(1, int(math.ceil(drop * T)))
+        round_ = lambda v: int(math.floor(v + 0.5))                                                     # noqa: E731
+        span = (first, first + round_(gi[0] * T * (1 - drop)), first + round_(gi[1] * T * (1 - drop)), T)
+        printed_rl = []
         for b in range(nb):
             st = R.rstruct("oo_.convergence.geweke")
             for j, nm in enumerate(names):
@@ -430,6 +454,9 @@ class ConvergenceMixin:
                 e["prob_chi2_test"] = R.row(gw["prob_chi2_test"][b, j])
                 st[nm] = e
             items.append(st)
+            table = np.column_stack([gw["moments"]["posteriormean"][b], gw["moments"]["posteriorstd"][b], gw["prob_chi2_test"][b]])
+            self.tex_geweke(est, table, T, gi, ts, drop, b + 1)
+            printed_rl.append(table)
         conv = R.rstruct("oo_.convergence")
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
@@ -448,13 +475,20 @@ class ConvergenceMixin:
                 e["N_min"] = _F(float(r["N_min"]))
                 e["parameter_names"] = R.cellstr(names)
                 ritems.append(e)
+                self.tex_raftery_lewis(est, r, qrs, b + 1)
+                self.print_geweke(names, printed_rl[b], b + 1, ts, *span)
+                self.print_raftery_lewis(names, r, qrs, b + 1)
             conv["raftery_lewis"] = StructArray(ritems, "oo_.convergence.raftery_lewis is a struct array")
         if "raftery_lewis" not in conv:
+            for b in range(nb):
+                self.print_geweke(names, printed_rl[b], b + 1, ts, *span)
             # mcmc_diagnostics.m sets oo_.convergence.raftery_lewis(block).parameter_names whatever the indicator says
             conv["raftery_lewis"] = StructArray([self._rl_names_only(names) for _ in range(nb)],
                                                 "oo_.convergence.raftery_lewis is a struct array")
         self.set_oo("convergence", conv)
         if nb > 1:
+            if not self.quiet:
+                _ml._emit("Univariate convergence diagnostic, Brooks and Gelman (1998):\n\n")
             self.fig_brooks_gelman(est, mc, names)
 
 
@@ -563,6 +597,83 @@ def _g16(x):
     if x in (float("inf"), float("-inf")):
         return "Inf" if x > 0 else "-Inf"
     return f"{x:.16g}"
+
+
+class ModelComparisonMixin:
+    """``model_comparison`` (matlab/estimation/model_comparison.m): posterior probabilities of estimated models from their log
+    marginal data densities (``oo_`` of this run, and ``<model>/Output/<model>_results.mat`` of the others)."""
+
+    def st_model_comparison(self, st):
+        from scipy.io import loadmat
+        from .moments import _dyntable
+        R = _R()
+        self._refresh_options(st)
+        self.pull()
+        entries = st.get("filename_list") or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not entries:
+            raise R.ResultsError("model_comparison: no model is listed")
+        kind = (st.get("options") or {}).get("mc_marginal_density")
+        if kind is not None:
+            self.set_options("mc_marginal_density", str(kind))          # stays in options_ for a later model_comparison
+        kind = str(self.options_.get("mc_marginal_density", "laplace"))
+        if kind.lower() == "laplace":
+            kind, title = "LaplaceApproximation", "Model Comparison (based on Laplace approximation)"
+        elif kind.lower() == "modifiedharmonicmean":
+            kind, title = "ModifiedHarmonicMean", "Model Comparison (based on Modified Harmonic Mean Estimator)"
+        else:
+            raise R.ResultsError(f"model_comparison: marginal_density={kind} is neither laplace nor modifiedharmonicmean")
+
+        def short(name):
+            name = name[:-4] if name.endswith((".mod", ".dyn")) else name
+            return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+        names = [str(e["name"]) for e in entries]
+        prior = np.array([float(e["prior"]) for e in entries])
+        if abs(prior.sum() - 1) > 1e-6:
+            if not np.all(prior == 1):
+                self.warnings.append("model_comparison:: The user supplied prior distribution over models is improper; it is rescaled")
+            prior = prior / prior.sum()
+        base = self.model.json_dir.parents[2]
+        value = np.zeros(len(names))
+        for i, name in enumerate(names):
+            if short(name) == self.name:
+                oo = self.oo_
+            else:
+                if name.endswith((".mod", ".dyn")):     # Dynare builds '<m>/Output<m>_results.mat' here, without a separator
+                    path = base / name[:-4] / f"Output{name[:-4]}_results.mat"
+                else:
+                    path = base / name / "Output" / f"{name}_results.mat"
+                if not path.is_file():
+                    msg = f"Unable to find file '{path.relative_to(base).as_posix()}'"
+                    raise R.ResultsError(f"model_comparison: {msg}: run the estimation of {name} first", matlab_message=msg)
+                oo = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
+            md = oo.get("MarginalDensity")
+            if not isinstance(md, Struct) or kind not in md:
+                # Dynare prints why and returns: no oo_.Model_Comparison, the run goes on
+                what = "the Laplace approximation" if kind == "LaplaceApproximation" else "the modified harmonic mean estimate"
+                self.warnings.append("MODEL_COMPARISON: Model comparison is a Bayesian approach and does not support models "
+                                     "estimated with ML" if "mle_mode" in oo else
+                                     f"MODEL_COMPARISON: I can't find {what} associated to model {name}")
+                return
+            value[i] = float(np.asarray(farr(md[kind]), float).ravel()[0])
+        with np.errstate(all="ignore"):
+            lmpd = np.log(prior) + value
+            elmpd = np.exp(lmpd - np.max(lmpd))
+            rows = [prior, value, np.exp(lmpd - lmpd[0]), elmpd / np.sum(elmpd)]
+        fields = ["Prior", "Log_Marginal_Density", "Bayes_Ratio", "Posterior_Model_Probability"]
+        labels = ["Priors", "Log Marginal Density", "Bayes Ratio", "Posterior Model Probability"]
+        shorts = [short(n) for n in names]
+        for i, nm in enumerate(shorts):
+            for j, field in enumerate(fields):
+                self.set_oo(f"Model_Comparison.{nm}.{field}", _F(float(rows[j][i])))
+        if not self.opt_flag("noprint"):
+            print(_dyntable(title, ["Model"] + shorts, labels, np.array(rows), 0, 15, 6))
+        if self.opt_flag("TeX"):
+            self.dyn_latex_table(title, f"model_comparison{kind}", ["Model"] + [n.replace("_", "\\_") for n in shorts],
+                                 [lab.replace(" ", "\\ ") for lab in labels], np.array(rows), 0, 16, 6,
+                                 caller="model_comparison")
 
 
 class FileOutputMixin:

@@ -1,0 +1,15 @@
+var y p a r;
+varexo ea ey ep;
+model;
+a = 0.8*a(-1) + ea;
+y = 0.5*y(-1) + a + ey;
+p = 0.6*p(-1) + 0.3*y + ep;
+r = 0.02 + 0.5*p + 0.25*r(-1);
+end;
+shocks; var ea; stderr 0.01; var ey; stderr 0.01; var ep; stderr 0.005; end;
+steady;
+varobs y p;
+shock_decomposition(datafile=q, parameter_set=calibration) y p r;
+options_.initial_date=dates('2000Q2');
+plot_shock_decomposition y;
+r0pr;

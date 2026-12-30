@@ -1,0 +1,22 @@
+// two chains, restrictions on lags, every type of proposal, all regimes, posterior draws
+var Y Pie R; varobs Y Pie R;
+svar_identification; exclusion constants; exclusion lag 0; equation 1, Pie, R; equation 2, R; exclusion lag 1; equation 3, Y;
+restriction equation 2, coeff(Y,2) - 0.5*coeff(Pie,2) = 0; end;
+markov_switching(chain=1,number_of_regimes=2,duration=2.5);
+markov_switching(chain=2,number_of_regimes=3,duration=4, restrictions=[[1,3,0],[3,1,0]]);
+svar(coefficients, equations=[1,2], chain=1);
+svar(variances, chain=2);
+set_dynare_seed(7);
+options_.graph_save_formats.eps = 0;
+svar_global_identification_check;
+ms_estimation(datafile=msdata,freq=4,initial_year=1959,final_year=1980,max_repeated_optimization_runs=1,max_number_of_stages=0,number_of_large_perturbations=1,number_of_small_perturbations=1,nlags=2,convergence_ending_value=1e-2,max_block_iterations=3,alpha=2,beta=3,gsig2_lmdm=400,coefficients_prior_hyperparameters=[1 0.8 0.2 1.3 1.5 0.7]);
+ms_simulation(mh_replic=300,thinning_factor=2,adaptive_mh_draws=500,save_draws);
+ms_compute_mdd(proposal_type=1,proposal_draws=1000);
+ms_compute_mdd(proposal_type=2,proposal_draws=1000,proposal_upper_bound=0.8);
+ms_compute_mdd(proposal_type=4,proposal_draws=1000,proposal_lower_bound=0.2);
+ms_compute_mdd(proposal_type=5,proposal_draws=1000,use_mean_center);
+ms_compute_probabilities(real_time_smoothed);
+ms_compute_probabilities(filtered_probabilities);
+ms_irf(regimes,horizon=4,parameter_uncertainty,shocks_per_parameter=2,thinning_factor=3);
+ms_forecast(regimes,horizon=5,shock_draws=50,error_band_percentiles=[0.1 0.3 0.5 0.7 0.9]);
+ms_variance_decomposition(regimes,horizon=4,parameter_uncertainty);

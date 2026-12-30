@@ -30,6 +30,8 @@ import importlib
 
 import numpy as np
 
+from . import reflapack as _rl
+
 _pf = importlib.import_module(__package__ + ".perfect_foresight")      # the package attribute is a function
 
 
@@ -65,13 +67,21 @@ def draw_innovations(rng, Sigma_e, T):
     if pos.size == 0:
         return np.zeros((T, nx))
     cov = Sigma_e[np.ix_(pos, pos)]
-    try:
-        upper = np.linalg.cholesky(cov).T                   # MATLAB's chol returns the upper factor
-    except np.linalg.LinAlgError:
-        raise BackwardError("chol: the covariance matrix of the structural innovations is not positive definite") from None
+    failed = "chol: the covariance matrix of the structural innovations is not positive definite"
+    if _rl.exact():                                         # Octave's chol and matrix product, to the last bit
+        upper, p = _rl.chol(cov)
+        if p:
+            raise BackwardError(failed)
+        product = _rl.mtimes
+    else:
+        try:
+            upper = np.linalg.cholesky(cov).T               # MATLAB's chol returns the upper factor
+        except np.linalg.LinAlgError:
+            raise BackwardError(failed) from None
+        product = np.matmul
     z = rng.randn((T, pos.size))
     out = np.zeros((T, nx))
-    out[:, pos] = z @ upper
+    out[:, pos] = product(z, upper)
     return out
 
 
@@ -252,8 +262,15 @@ def _simulate_linear(model, endo, exo, n0, T, params, ss):
 def _sparse_dot(A, v):
     """``A * v`` as MATLAB/Octave compute it for a sparse ``A`` (Dynare's Jacobian is sparse): the structural zeros of
     ``A`` are not multiplied, so a NaN in ``v`` (an auxiliary variable whose lag lies before the sample) does not spread
-    through the zeros of a row."""
+    through the zeros of a row.  In Octave mode the sum of each row is accumulated column by column, the order of
+    Octave's sparse product (numpy's ``sum`` adds rows of eight or more terms in another order)."""
     with np.errstate(all="ignore"):
+        if _rl.exact():
+            out = np.zeros(A.shape[0])
+            for j in range(A.shape[1]):
+                rows = np.nonzero(A[:, j])[0]
+                out[rows] += A[rows, j] * v[j]
+            return out
         return np.where(A != 0.0, A * v[None, :], 0.0).sum(axis=1)
 
 

@@ -46,6 +46,20 @@ def _per_obs(est):
 _HAS_PER_OBS: dict = {}
 
 
+def has_contributions(est):
+    """Whether the objective is ``dsge_likelihood`` (which returns the per-period contributions DLIK).  The others return DLIK = []:
+    dsge_conditional_likelihood_1.m, dsge_var_likelihood.m, non_linear_dsge_likelihood.m (pydyn.nonlinear_estimation, the particle
+    filters) and IVF_posterior.m.  dsge_likelihood.m also gives those of OccBin's piecewise Kalman filter (and of the linear one)."""
+    options = getattr(est, "options", {})
+    d = options.get("dsge_var")
+    if (d is not None and d is not False) or options.get("conditional_likelihood"):
+        return False
+    occbin_pkf = getattr(est, "linear_likelihood", False) or (
+        getattr(est, "handles_occbin", False) and not getattr(est, "inversion_filter", True)
+        and getattr(est, "obc_filter", None) in ("default", "piecewise_kalman"))
+    return occbin_pkf or not hasattr(est, "run_filter")
+
+
 def estimation_objective(est, bounds=None, counter=None):
     """``dsge_likelihood`` for newrat: ``x -> (fval, code, penalty, contributions)`` with ``contributions`` =
     ``[-log prior; minus the log density of each observation after the presample]``."""
@@ -60,8 +74,16 @@ def estimation_objective(est, bounds=None, counter=None):
             fval, code, pen = est.objective(theta)
             return fval, code, pen, None
         return fb
+    if getattr(est, "no_contributions", False):   # method_of_moments (pydyn.mom): mom.objective_function returns df = []
+        def fm(theta):
+            if counter is not None:
+                counter[0] += 1
+            fval, code, pen = est.objective(np.asarray(theta, float), bounds)
+            return fval, code, pen, None
+        return fm
     lb, ub = (est.lb, est.ub) if bounds is None else bounds
-    nonlinear = hasattr(est, "run_filter")        # pydyn.nonlinear_estimation (particle filters)
+    d = est.options.get("dsge_var") if hasattr(est, "options") else None
+    contributions = has_contributions(est)
 
     def f(theta):
         if counter is not None:
@@ -75,7 +97,10 @@ def estimation_objective(est, bounds=None, counter=None):
             return np.inf, 42, _sum_sq(theta[k] - ub[k]), None
         try:
             with np.errstate(all="ignore"):
-                LIK, lik = est._minus_loglik(theta, return_lik=True, **_per_obs(est))
+                if d is not None and d is not False:          # (it has no per-period likelihood at all)
+                    LIK, lik = est._minus_loglik(theta), None
+                else:
+                    LIK, lik = est._minus_loglik(theta, return_lik=True, **_per_obs(est))
         except (_Rejected, FloatingPointError, np.linalg.LinAlgError) as exc:
             return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
         lp = est.log_prior(theta)
@@ -92,7 +117,7 @@ def estimation_objective(est, bounds=None, counter=None):
                 fval -= float(est.prior_restrictions(theta))
             except Exception as exc:              # noqa: BLE001 - as any other failure of the objective
                 return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
-        if nonlinear:                             # non_linear_dsge_likelihood.m returns DLIK = []
+        if not contributions:
             return fval, 0, 0.0, None
         return fval, 0, 0.0, np.concatenate([[-lp], np.asarray(lik, float).ravel()])
     return f
@@ -585,6 +610,10 @@ def newrat(fcn, x, bounds, ftol0=1e-5, nit=1000, flagg=0, hess_info=None, prior_
                 log("last step exited with bad status!")
         fval = fvala
         if (fval0[icount - 1] - fval) < ftol and flagit == 0:
+            if hhg is None:          # no contributions and no improvement in the first iteration: newrat.m's diag(hhg) is empty
+                from .estimation import EstimationError
+                raise EstimationError("newrat: operator *: nonconformant arguments (no improvement in the first iteration and no "
+                                      "Hessian yet: this objective function has no per-period contributions; use another mode_compute)")
             ihh = np.diag(1 / np.diag(hhg))
             fval2, x0, fc, _ = _csminit(fcn, x0, penalty, fval, gg, ihh, log)
             fcount += fc

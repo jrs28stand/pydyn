@@ -26,7 +26,7 @@ stoch_simul(order=1, irf=5, noprint, nograph);
 
 
 def _leaves(s):
-    return {k: v for k, v in R.flatten(s).items() if not isinstance(v, StructArray)}
+    return {k: v for k, v in R.flatten(s).items() if not isinstance(v, StructArray) and k != "time"}  # oo_.time: wall clock
 
 
 def _same(a, b):

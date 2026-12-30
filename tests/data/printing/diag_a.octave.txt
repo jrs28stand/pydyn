@@ -1,0 +1,44 @@
+================================================================================
+MODEL_DIAGNOSTICS: Singularity in Static Jacobian
+================================================================================
+The Jacobian of the static model is singular.
+There are 1 collinear relationship(s) between the variables and the equations.
+
+--- Static Jacobian: Collinear variables (relation 1 of 1) ---
+    c
+    k
+    y
+
+--- Static Jacobian: Collinear equations (relation 1 of 1) ---
+    Equation 2: res
+    Equation 3: res2
+
+MODEL_DIAGNOSTICS:  The presence of a singularity problem typically indicates that there is one
+MODEL_DIAGNOSTICS:  redundant equation entered in the model block, while another non-redundant equation
+MODEL_DIAGNOSTICS:  is missing. The problem often derives from Walras Law.
+
+================================================================================
+MODEL_DIAGNOSTICS: Singularity in Dynamic Jacobian
+================================================================================
+The Jacobian of the dynamic model is singular.
+There are 1 redundant equation(s) in the model.
+
+--- Dynamic Jacobian: Collinear equations (relation 1 of 1) ---
+    Equation 2: res
+    Equation 3: res2
+
+
+================================================================================
+MODEL_DIAGNOSTICS: Singularity in Contemporaneous Dynamic Jacobian
+================================================================================
+The contemporaneous part of the Jacobian of the dynamic model is singular.
+There are 1 collinear relationship(s) between the variables and the equations.
+
+--- Contemporaneous Dynamic Jacobian: Collinear variables (relation 1 of 1) ---
+    c
+    k
+    y
+
+--- Contemporaneous Dynamic Jacobian: Collinear equations (relation 1 of 1) ---
+    Equation 2: res
+    Equation 3: res2
