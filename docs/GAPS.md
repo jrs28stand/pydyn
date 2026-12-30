@@ -190,6 +190,9 @@ the Excel file name of the initial-condition decomposition: `initval-decompositi
 
 Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.
 
+Periods after the sample: `options_.shock_decomp.forecast_periods = N;` (pydyn's own; refused with `forecast_type` and in OccBin models),
+[FORECAST_DECOMPOSITIONS.md](FORECAST_DECOMPOSITIONS.md).
+
 ## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
 
 Likelihoods agree with Dynare 7.2 under Octave to about 1e-14, not exactly. With `mode_compute=5` the finite differences of the search

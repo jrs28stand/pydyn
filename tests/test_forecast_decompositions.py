@@ -96,6 +96,28 @@ def test_partly_observed_future(tmp_path):
     assert np.array_equal(z(c), z(d))
 
 
+def test_the_recipes_of_the_page(tmp_path):
+    """docs/FORECAST_DECOMPOSITIONS.md: a path attributed to one shock, and a conditional forecast."""
+    nan = np.full(4, np.nan)
+    data = dict(Q, r=np.full(40, np.nan))
+    text = BASE.replace("varobs y p;", "varobs y p r;")
+    het = ("heteroskedastic_shocks; var ea; periods 41:44; values 0; var ey; periods 41:44; values 0; end;\n"
+           "options_.heteroskedastic_filter = true;\n")
+    r, _ = run(tmp_path / "a", text + het + "options_.shock_decomp.forecast_periods = 4;\n" + SD, data=data,
+               future={"y": nan, "p": nan, "r": np.full(4, .03)})
+    x, G = z(r), np.array([.8, .64, .512, .4096])
+    np.testing.assert_allclose(x[3, -1, 40:44] + 0.02 / 0.75, 0.03, atol=1e-12)
+    np.testing.assert_allclose(x[2, 0, 40:44], x[2, 0, 39] * G, atol=1e-14)                 # no new ea: a = 0.8 a(-1)
+    assert x.shape[2] == 48 and np.abs(x[3, 2, 40:44]).max() > 1e-3
+    cond = CALIB + ("conditional_forecast_paths; var r; periods 1:4; values 0.03; var y; periods 1:4; values 0.01; var a; periods 1:4; "
+                    "values 0.005; end;\nconditional_forecast(parameter_set=calibration, controlled_varexo=(%s), periods=8);\n"
+                    ) + FORECAST.replace("unconditional", "conditional")
+    c, _ = run(tmp_path / "c", BASE + cond % "ep, ey, ea")
+    b = np.asarray(c.oo_["forecast_shock_decomposition"]["conditional"])
+    np.testing.assert_allclose(b[[3, 0, 2], -1, 40:44] + np.array([[0.02 / 0.75], [0], [0]]), np.array([[.03], [.01], [.005]]) * np.ones(4), atol=1e-10)
+    assert np.abs(b[:, -2, 40:]).max() < 1e-7                                                   # it starts from the sample's end
+
+
 def test_parameter_set_and_other_commands(tmp_path):
     """Another parameter set, and what calib_smoother stores (also after the decomposition) does not see the setting."""
     est = "estimated_params; stderr ea, 0.02, normal_pdf, 0.02, 0.001; stderr ey, 0.01, normal_pdf, 0.015, 0.001; end;\n"
@@ -142,7 +164,7 @@ def test_forecast_that_does_not_continue_the_sample(tmp_path, rep):
     fc = f"forecast(periods={N}, nograph) y p r a;\n"
     r, w = run(tmp_path / "a", BASE + CALIB + fc + FORECAST + FORECAST, replicate_dynare_bugs=rep)
     text, = said(w, ForecastDecompositionWarning)                                   # once per run
-    assert "smoother2histval;" in text and "forecast_periods = N;" in text and "Initial values" in text and "period 40" in text
+    assert "smoother2histval;" in text and "forecast_periods = 8;" in text and "Initial values" in text and "period 40" in text
     assert "steady state" in text and "histval or" not in text
     b = np.asarray(r.oo_["forecast_shock_decomposition"]["unconditional"])
     assert np.abs(b[0, -2, 40:]).max() > 1e-3                                         # the gap, in the initial values

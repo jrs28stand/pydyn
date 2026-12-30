@@ -110,9 +110,9 @@ def continued(smoothed, shocks, G, periods):
     return np.vstack([smoothed, rows]), np.vstack([shocks, np.zeros((periods, np.shape(shocks)[1]))])
 
 
-def warn_other_start(gap, names, sample_end, histval):
+def warn_other_start(gap, names, sample_end, histval, periods):
     """Say that the forecast that ``shock_decomposition(forecast_type=unconditional)`` decomposes does not start from the last
-    smoothed state.  ``gap``: the largest difference of each variable; ``histval``: M_.endo_histval is set."""
+    smoothed state.  ``gap``: the largest difference of each variable; ``histval``: M_.endo_histval is set; ``periods``: the length of the forecast."""
     from .dynare_bugs import warn_outer
     k = int(np.argmax(gap))
     text = ("shock_decomposition(forecast_type=unconditional, parameter_set=calibration): the forecast in oo_.forecast does not "
@@ -124,8 +124,8 @@ def warn_other_start(gap, names, sample_end, histval):
     else:
         text += "Without starting values, the forecast command starts from the steady state. "
     text += ("To decompose the forecast that continues the sample, write `smoother2histval;` between calib_smoother and forecast. "
-             f"Or leave out forecast and forecast_type and set `{SETTING} = N;` (pydyn only) before shock_decomposition: it adds N "
-             "periods after the sample. See docs/FORECAST_DECOMPOSITIONS.md.")
+             f"Or leave out forecast and forecast_type and write `{SETTING} = {periods};` (pydyn only) before shock_decomposition: it adds "
+             f"{periods} periods after the sample. See docs/FORECAST_DECOMPOSITIONS.md.")
     warn_outer(text, ForecastDecompositionWarning, stacklevel=3, key="forecast_type-start")
 
 
