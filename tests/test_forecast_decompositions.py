@@ -183,6 +183,12 @@ def test_forecast_that_does_not_continue_the_sample(tmp_path, rep):
     assert not said(w, ForecastDecompositionWarning)
 
 
+def test_with_observation_trends_only_the_setting_helps(tmp_path):
+    text = BASE + CASES["trends"] + CALIB + f"smoother2histval;\nforecast(periods={N}, nograph) y p r a;\n" + FORECAST
+    said_, = said(run(tmp_path, text)[1], ForecastDecompositionWarning)
+    assert "smoother2histval does not help" in said_ and "forecast_periods = 8;" in said_ and "write `smoother2histval;`" not in said_
+
+
 def test_refusals(tmp_path):
     with pytest.raises(ResultsError, match="cannot be combined"):
         run(tmp_path, BASE + CALIB + f"smoother2histval;\nforecast(periods={N}, nograph) y p r a;\n" + SET + FORECAST)

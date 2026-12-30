@@ -146,4 +146,5 @@ class ForecastDecompMixin:
         if gap.size and np.any(gap > 1e-7 * np.maximum(size, 1e-3)):
             last = self._sd_initial_date + (len(res.smoothed) - 1)
             when = str(last) if getattr(self, "_sd_sample_date", None) is not None else f"period {len(res.smoothed)}"
-            warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind)
+            warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind,
+                             trends=bool(np.any(res.TrendCoeffs)))

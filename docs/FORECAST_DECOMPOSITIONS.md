@@ -46,6 +46,7 @@ The result is `oo_.forecast_shock_decomposition.unconditional`. Two traps, in Dy
 
 1. **The start.** Without `smoother2histval;` the forecast starts from the steady state (or from `histval`), not from the end of
    the sample. The decomposition puts the gap into "Initial values". pydyn warns (`ForecastDecompositionWarning`).
+   With `observation_trends` even `smoother2histval;` does not help, because it takes the trends into the starting values: use the setting.
 2. **The list.** In the forecast periods the total of a variable that is not in the command's list is zero, and its "Initial values" are minus
    the sum of its shocks. Name every variable that you want to use later.
 
