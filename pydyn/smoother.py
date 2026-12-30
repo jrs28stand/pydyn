@@ -1916,6 +1916,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     """The OccBin smoother (``occbin.DSGE_smoother`` as dynare_estimation_1.m calls it), as a :class:`SmootherResult`; the
     :class:`pydyn.occbin_filter.OccbinSmootherResult` is ``res.occbin``.  ``occ``: the OccBin options (``occbin_filter.occbin_options``)."""
     from . import occbin_filter as _of
+    from .kalman import KalmanSteadyStateError, LyapunovError
     from .occbin import Occbin, OccbinError
     why = None
     if loglinear:
@@ -1926,7 +1927,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"] and bool(occ.get("smoother.inversion_filter")):
         why = "filter_covariance with the inversion filter"
-    elif int(opts["lik_init"]) not in (1, 2, 3):
+    elif int(opts["lik_init"]) not in (1, 2, 3, 4, 5):
         why = f"lik_init={int(opts['lik_init'])}"
     elif int(opts["kalman_algo"]) in (3, 4) and not (opts["diffuse_filter"] or int(opts["lik_init"]) == 3):
         why = f"kalman_algo={int(opts['kalman_algo'])} without the diffuse filter"
@@ -2005,7 +2006,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                                  first_date=first_date if first_date is not None else getattr(estimation, "first_date", None),
                                  final=given or (theta is not None and getattr(estimation, "periodic_final", None) is not None
                                                  and np.array_equal(theta, estimation.periodic_final)))
-    except (OccbinError, NotImplementedError) as exc:
+    except (OccbinError, NotImplementedError, KalmanSteadyStateError, LyapunovError) as exc:
         raise SmootherError(str(exc)) from None
     if opts["smoother_redux"]:
         # DsgeSmoother.m: with smoother_redux the reconstruction leaves the static variables of period 0 at zero and the

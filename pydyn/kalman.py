@@ -319,6 +319,14 @@ class KalmanSteadyStateError(ValueError):
     """The ``kalman_steady_state`` MEX file's error (the message is the MEX file's)."""
 
 
+def updated_covariance(P, z, H):
+    """The covariance matrix of the state given its period's observations (rows ``z``, measurement error covariance ``H``), from that of
+    its prediction ``P``."""
+    PZ = P[:, z]
+    Pf = P - PZ @ np.linalg.solve(P[np.ix_(z, z)] + H, PZ.T)
+    return 0.5 * (Pf + Pf.T)
+
+
 def kalman_steady_state(T, QQ, z, H=None):
     """``P = kalman_steady_state(T', R*Q*R', build_selection_matrix(z,n,p)', H)`` (the MEX file of Dynare 7.2,
     ``mex/sources/kalman_steady_state``), with ``T`` and ``QQ`` in Dynare's orientation and ``z`` the observed positions (0-based):

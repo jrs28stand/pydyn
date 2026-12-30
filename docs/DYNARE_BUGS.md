@@ -1649,7 +1649,7 @@ from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, de
 
 The block gives the state of period 0. With `lik_init = 1`, `dsge_likelihood.m` (line 258) hands the filter the prediction for period 1, `T a`. That is right for the ordinary Kalman filter.
 The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1 itself, so the state moves
-one period too far. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
+one period too far. `lik_init` 4 and 5 are alike. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
 30 December 2026.
 
 Example: `x = 0.9 x(-1) + e`, `y = x + u`, `x(0) = 3`, ten observations, a constraint that is never reached. Exact log likelihood -12.6176; Dynare -12.8406, the exact value for a start
@@ -1661,6 +1661,24 @@ The other filters: Dynare's inversion filter starts at the steady state and igno
 pydyn starts it at the state of the block (in the example without measurement error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare. pydyn's own ensemble and particle filters take the block for the mean of the
 states of period 0, with the unconditional covariance around it; at order 2 too the mean is exactly the stated value: it belongs to the first-order part, and the second-order part of a named state starts around 0. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
 Before 30 December 2026 all of pydyn's OccBin filters and the OccBin smoother ignored the block: repeat such estimates.
+
+<a id="dynare-bug-occbin-lik-init-4-predicted-twice"></a>
+## `lik_init = 4` with an OccBin model (`occbin-lik-init-4-predicted-twice`)
+
+With `lik_init = 4` the covariance matrix at the start is the solution of the filter's Riccati equation: that of the prediction for a period given all data before it. The ordinary
+Kalman filter starts period 1 with it. The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1
+itself, so Dynare predicts twice (`dsge_likelihood.m`, case 4; `DsgeSmoother.m` likewise).
+
+pydyn starts from the matrix after the update with the data of period 0, `P - P Z' (Z P Z' + H)^-1 Z P`. The filter's prediction for period 1 is then `P` again, in the
+regime of period 1: a constraint that binds there has its own. Where no constraint binds, the likelihood is the ordinary filter's and the smoother the linear one.
+
+Example (`tests/data/occbin_lik_init`, 25 observations, a constraint that is never reached): ordinary filter -46.9868, pydyn -46.9868, Dynare -46.0483. Found by JDyn: linear filter -305.8875,
+Dynare's OccBin -305.9441. With a constraint that binds the start can also change the regime of the first period (-45.7774 and -39.5027 in the same model).
+
+With a later `first_period_occbin_update` the likelihood starts from `P` itself, and Dynare is right; its smoother always predicts. Where the Riccati equation has no solution, the
+likelihood goes on with `lik_init = 1` and its message, and the smoother stops, as in Dynare. `replicate_dynare_bugs=True` reproduces Dynare's numbers (Octave, 1e-14 for the smoother). Dynare's
+OccBin particle filter starts from the same state and is corrected with it. `lik_init = 5` works too: its matrix belongs to period 0, and there is nothing to correct. Before
+30 December 2026 pydyn refused both with OccBin; its own ensemble and particle filters still do. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected

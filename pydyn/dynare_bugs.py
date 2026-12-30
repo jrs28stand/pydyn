@@ -661,6 +661,9 @@ _LIST = [
     _b("occbin-mean-retry-without-steady-state",
        "prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the "
        "initial state does not add the steady state to the states"),
+    _b("occbin-lik-init-4-predicted-twice",
+       "OccBin with lik_init=4: the piecewise Kalman filter and its smoother take the Riccati equation's solution, the covariance of a one-step "
+       "prediction, for that of the state of period 0 and predict once more"),
     _b("occbin-smoother-binding-indicator",
        "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
     _b("extended-path-mc-initial-column",

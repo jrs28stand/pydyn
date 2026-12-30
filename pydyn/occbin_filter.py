@@ -1478,6 +1478,21 @@ def _first_prediction(ctx, P):
                             rest=(ctx.T0 != 0).any(axis=0) | (ctx.Z != 0).any(axis=0))
 
 
+def riccati_start(ctx, P):
+    """The covariance matrix of the state of period 0 for ``lik_init = 4``, from the Riccati equation's solution ``P``.  ``P`` is that of
+    the prediction for a period given the data before it.  The piecewise Kalman filter predicts period 1 itself, so that it needs the matrix after the
+    update with the data of period 0; its prediction in the base regime is ``P`` again.  Dynare hands over ``P`` (bug
+    occbin-lik-init-4-predicted-twice)."""
+    from .kalman import updated_covariance
+    P0 = updated_covariance(P, np.argmax(ctx.Z, axis=1), ctx.H)
+    if np.max(np.abs(ctx.T0 @ (P - P0) @ ctx.T0.T), initial=0.0) <= 1e-13 * np.max(np.abs(P), initial=0.0):
+        return P0                                         # nothing is carried over from period 0
+    if dynare_bug("occbin-lik-init-4-predicted-twice", getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model):
+        return P
+    ctx.start_updated = True
+    return P0
+
+
 def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing):
     """``max_data_density`` (subfunction of missing_observations_kalman_filter.m): for each period, the log determinant term of the
     likelihood with the base-regime filter covariances (the density at its maximum), from the initial covariance ``P0``
@@ -1499,6 +1514,8 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     QQ = mt(mt(R, ctx.Qt(0)), R, tb=True)                # heteroskedastic_filter: the first period's, as Dynare
     if lik_init == 2 and harvey == 0 and fpou == 1:
         P = mt(mt(T, P), T, tb=True) + QQ
+    elif fpou == 1 and getattr(ctx, "start_updated", False):       # riccati_start: P is the covariance of period 0
+        P = _first_prediction(ctx, mt(mt(T, P), T, tb=True) + QQ)
     elif fpou == 1:                                      # (else _pkf_forward has corrected it)
         P = _first_prediction(ctx, P)
     oldK = None
@@ -2135,7 +2152,8 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
        "conditional smoother" attempt.
 
     ``lik_init = 3`` (diffuse filter): the exact diffuse periods are linear and the piecewise Kalman filter is used from
-    period d + 2 on, as DsgeSmoother.m.
+    period d + 2 on, as DsgeSmoother.m.  ``lik_init = 4`` (Riccati equation): see :func:`riccati_start`; ``lik_init = 5``: the variance
+    ``Harvey_scale_factor`` for the unit-root states only.
 
     ``redux`` (``smoother_redux``): the filter is the same (all variables are states); the k-step forecasts, and the smoothed and updated
     values of the variables that are neither observed nor predetermined, are those of DsgeSmoother.m's reconstruction.
@@ -2176,8 +2194,18 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         from .kalman import compute_Pinf_Pstar
         P_init, Pinf = compute_Pinf_Pstar(inv[obs_idx], T0, R0, ctx.Q, qz_criterium)
         ctx.diffuse_kalman_tol = float(diffuse_kalman_tol)
+    elif lik_init == 4:                      # DsgeSmoother.m: it stops where the Riccati equation has no solution
+        from .kalman import kalman_steady_state
+        P_init = kalman_steady_state(T0, R0 @ ctx.Q @ R0.T, inv[obs_idx], ctx.H)
+    elif lik_init == 5:
+        from .kalman import lyapunov_symm, unit_root_initial_covariance
+        P_init = unit_root_initial_covariance(T0, R0, ctx.Q, Harvey_scale_factor,
+                                              lambda Tt, Rt, Qt: lyapunov_symm(Tt, Rt @ Qt @ Rt.T, qz_criterium), smoother=True)
     else:
-        raise NotImplementedError("the OccBin smoother is available for lik_init = 1, 2, 3")
+        raise NotImplementedError("the OccBin smoother is available for lik_init = 1 to 5")
+    P_linear = P_init                        # the linear smoother starts from the prediction for period 1
+    if lik_init == 4:
+        P_init = riccati_start(ctx, P_init)
     # initial_state (estimate_initial_states_endogenous_prior, lik_init = 2 with Harvey_scale_factor = 0): the period-0 state, deviations
     # from the steady state in declaration order (set_Kalman_starting_values.m with M_.endo_initial_state.status)
     a_init = np.zeros(n) if initial_state is None else np.asarray(initial_state, float)[order_var].copy()
@@ -2208,9 +2236,9 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     if not known0 and not np.array_equal(T0 @ a_init, a_init) and dynare_bug("filter-initial-state", getattr(ob.model, "_replicate_dynare_bugs", False), ob.model):
         centre0 = T0 @ a_init
     ldf = diffuse(TTl, RRl, CCl)
-    la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl, prediction=not known0, diffuse=ldf)
+    la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_linear, data_index, TTl, RRl, CCl, prediction=not known0, diffuse=ldf)
     lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                                  centre0, P_init, want_V, ldf)
+                                                                  centre0, P_linear, want_V, ldf)
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V

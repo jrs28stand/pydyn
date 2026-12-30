@@ -178,9 +178,8 @@ def first_prediction(lik_init, P, T, QQ, z, H, harvey, replicate, run=None, smoo
     if known:
         return np.zeros_like(P), False
     if lik_init == 4:
-        PZ = P[:, z]
-        Pf = P - PZ @ np.linalg.solve(P[np.ix_(z, z)] + H, PZ.T)
-        return 0.5 * (Pf + Pf.T), False
+        from .kalman import updated_covariance
+        return updated_covariance(P, z, H), False
     return P, True
 
 

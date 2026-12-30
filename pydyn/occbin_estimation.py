@@ -398,7 +398,8 @@ class OccbinEstimation(Estimation):
     def _block_state(self, ctx, lik_init):
         """The filter's start from a ``filter_initial_state`` block (states of the filter, deviations), or None without a block.  With
         first_period_occbin_update = 1 the filter wants the state of period 0: it predicts period 1 itself.  dsge_likelihood.m gives it the prediction
-        already with lik_init = 1 (line 258), so that the state is moved twice; with lik_init = 2 it gives the state of period 0 (line 284)."""
+        already with lik_init = 1 (line 258), 4 and 5, so that the state is moved twice; with lik_init = 2 it gives the state of period 0
+        (line 284)."""
         dev = self._filter_initial_state(ctx.ob.ys, ctx.ob.params)
         if dev is None:
             return None
@@ -406,27 +407,53 @@ class OccbinEstimation(Estimation):
         moved = _rl.mtimes(ctx.T0, a).ravel() if _rl.exact() else ctx.T0 @ a
         if int(self.occbin_options["likelihood.first_period_occbin_update"]) != 1:
             return moved                                  # the linear filter of the first periods starts from the prediction for period 1
-        if lik_init == 1 and not np.array_equal(moved, a) and dynare_bug(
+        if lik_init != 2 and not np.array_equal(moved, a) and dynare_bug(
                 "occbin-initial-state-moved-twice", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             return moved
         return a
 
     def _initial_state(self, ctx, lik_init=None, theta=None):
+        """``(a, P)`` that the filter starts from (dsge_likelihood.m, section 3): with first_period_occbin_update = 1 the state of period 0, else
+        the prediction for period 1."""
         o = self.options
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
-        if lik_init == 1:
-            if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
-                RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
-                P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        first = int(self.occbin_options["likelihood.first_period_occbin_update"])
+        exact = _rl.exact()
+        RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True) if exact else ctx.R0 @ ctx.Q @ ctx.R0.T
+        P = None
+        if lik_init == 4:
+            try:
+                P = kalman.kalman_steady_state(ctx.T0, RQR, np.asarray(self._mf, int), ctx.H)
+            except kalman.KalmanSteadyStateError as exc:
+                print(exc)
+                print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                lik_init = 1
             else:
-                P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+                if first == 1:
+                    P = _of.riccati_start(ctx, P)
+        if lik_init == 1:
+            symm = kalman.lyapunov_symm_octave if exact else kalman.lyapunov_symm          # lyapunov_symm.m with Octave's operators
+            P = symm(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
         elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
-            if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
-                if o["Harvey_scale_factor"] == 0:
-                    P = ctx.T0 @ P @ ctx.T0.T + ctx.R0 @ ctx.Q @ ctx.R0.T
-        else:
+            if first != 1 and o["Harvey_scale_factor"] == 0:
+                P = ctx.T0 @ P @ ctx.T0.T + RQR
+        elif lik_init == 5:
+            def unit_roots(smoother):
+                return kalman.unit_root_initial_covariance(ctx.T0, ctx.R0, ctx.Q, o["Harvey_scale_factor"],
+                                                           lambda T, R, Q: kalman.lyapunov_solver(self.model, T, R, Q, o), smoother=smoother)
+            try:
+                P = unit_roots(False)                       # as in Estimation: two sizes of the part of the unit roots
+                if (P.shape != (mm, mm) or not np.array_equal(P, unit_roots(True))) and not dynare_bug(
+                        "lik-init-5-pstar-nunit", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    P = unit_roots(True)
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
+            if P.shape != (mm, mm):
+                raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has {mm} elements "
+                                      "(Dynare stops with a nonconformant-arguments error)")
+        elif lik_init != 4:
             raise NotImplementedError(f"lik_init={o['lik_init']} is not available with OccBin")
         a = self._block_state(ctx, lik_init)
         return np.zeros(mm) if a is None else a, P
@@ -501,7 +528,7 @@ class OccbinEstimation(Estimation):
             filt = _ppf.particle_filter
         kw = dict(first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
         res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
-                                          riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
+                                          riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing) + 1)      # (counted from 1)
         res.occbin, res.context = ctx.ob, ctx
         if filt is _of.piecewise_kalman_filter:
             self._took(res, "piecewise Kalman filter")
