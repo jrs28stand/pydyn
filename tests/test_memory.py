@@ -196,8 +196,8 @@ def test_both_stores_share_the_limit(nkm, monkeypatch):
 
 
 def test_finished_runs_are_collected(monkeypatch):
-    if _memory.resident() is None:
-        pytest.skip("the size of the process is not known")
+    size = [10 ** 9]
+    monkeypatch.setattr(_memory, "resident", lambda: size[0])                # (the real one depends on what the allocator still holds)
     monkeypatch.setattr(_memory, "_seen", [None])
     monkeypatch.setattr(gc, "isenabled", lambda: True)
     assert not _memory.collect_finished_runs()                               # the first run
@@ -205,8 +205,15 @@ def test_finished_runs_are_collected(monkeypatch):
     class Run:
         pass
     r = Run()
-    r.itself, r.data = r, np.ones(2 * _memory.GROWTH // 8)
+    r.itself = r
     gone = weakref.ref(r)
     del r
+    size[0] += _memory.GROWTH - 1
+    assert not _memory.collect_finished_runs()
+    size[0] += 1
     assert _memory.collect_finished_runs() and gone() is None
     assert not _memory.collect_finished_runs()                               # nothing new
+    size[0] = None                                                           # a system that does not say: every run
+    assert _memory.collect_finished_runs()
+    monkeypatch.setattr(gc, "isenabled", lambda: False)
+    assert not _memory.collect_finished_runs()
