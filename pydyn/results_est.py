@@ -2118,6 +2118,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         y0 = rules["ys"].copy()
         if eh is not None and eh.size:
             y0 = _histval_state(m, eh.reshape(m.n_endo, -1, order="F")[:, -1])       # its logs under loglinear
+        self._forecast_start = {"y0": np.array(y0, float), "ys": np.array(rules["ys"], float),
+                                "other_mean": order > 1 or bool(m.n_exo_det)}       # for shock_decomposition(forecast_type=...)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -2288,6 +2290,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               "shock_decomposition::squeezed shock decompositions are already stored in oo_")
         ft = self.opt("shock_decomp.forecast_type", None)
         ft = ft if isinstance(ft, str) and ft else None
+        ahead = self._sd_forecast_periods(kind)
+        if ft is not None and ahead:
+            raise R.ResultsError(f"{kind}: options_.shock_decomp.forecast_periods = {ahead} and forecast_type={ft} cannot be combined: "
+                                 "each adds a forecast after the sample. Leave out forecast_type to decompose the forecast that "
+                                 "continues the sample, or set options_.shock_decomp.forecast_periods = 0; before this command to "
+                                 "decompose the stored forecast")
         epilogue = self.opt_flag("shock_decomp.with_epilogue")
         plot = not self.opt_flag("no_graph.shock_decomposition")
         if plot and (self.opt("plot_shock_decomp.init2shocks", None) or self.opt_flag("plot_shock_decomp.realtime")):
@@ -2303,13 +2311,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0))
+                sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0),
+                                         forecast_periods=ahead)
             z = sd.z
             if epilogue:
                 augment, zss = self._epilogue_augment(zss=res.SteadyState)
                 z = augment(z)
                 self._epilogue_info(zss)
             self.set_oo("shock_decomposition", R.mat(z))
+            self._sd_added_periods = {**self.__dict__.get("_sd_added_periods", {}), "shock_decomposition": ahead}
             self.unrefuse("oo_", ["shock_decomposition"])
             self._decomp_info("parameter_set", ps)
         if plot:
@@ -2469,20 +2479,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("initial_condition_decomp." + key, val)         # set_default_initial_condition_decomposition_options
         self._refresh_options(st)
         kind = "initial_condition_decomposition"
-        if "initval_decomposition" in self.oo_:
+        ahead = self._sd_forecast_periods(kind)
+        if "initval_decomposition" in self.oo_ and ahead == self._sd_added("initval_decomposition"):
             self._plot_initval_decomposition(st)
             return                  # Dynare keeps the decomposition it has (and only plots it again)
+        self._refuse_squeezed(kind, ("initval_decomposition",), "options_.shock_decomp.forecast_periods has changed after "
+                              "squeeze_shock_decomposition: set it before the first initial_condition_decomposition")
         res = self._decomposition_smoother(kind)
         self._sd_initial_date = self._decomp_initial_date(res)       # options_.initial_date: the dates of the figures and xls
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            icd = initial_condition_decomposition(self.model, res)
+            icd = initial_condition_decomposition(self.model, res, forecast_periods=ahead)
         z = icd.z
         if self.opt_flag("initial_condition_decomp.with_epilogue"):
             augment, zss = self._epilogue_augment()
             z = augment(z)
             self._epilogue_info(zss, keep=True)
         self.set_oo("initval_decomposition", R.mat(z))
+        self._sd_added_periods = {**self.__dict__.get("_sd_added_periods", {}), "initval_decomposition": ahead}
         self.unrefuse("oo_", ["initval_decomposition"])
         self._decomp_info("initval_decomposition.parameter_set", self._sd_ps)
         self._plot_initval_decomposition(st)
@@ -2518,6 +2532,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         nobs = self.opt("nobs", None)
         if nobs is None or nobs != nobs:
             raise R.ResultsError(f"{kind}: the nobs-option must be set.", matlab_message=f"{kind}: the nobs-option must be set.")
+        ahead = self._sd_forecast_periods(kind)
+        if ahead:
+            from .forecast_decomp import warn_realtime
+            warn_realtime(ahead)
         kw = self._decomposition_smoother(kind, run=False)
         augment = None
         if self.opt_flag("shock_decomp.with_epilogue"):

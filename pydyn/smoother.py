@@ -256,7 +256,7 @@ def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> 
         elif ext == ".xlsx":
             from .xlsread import read_xlsx, XlsError
             try:
-                names, mat, _ = read_xlsx(found, xls_sheet, xls_range)
+                names, mat, _ = read_xlsx(found, xls_sheet, xls_range, warn=True)
             except XlsError as exc:
                 raise SmootherError(f"data file {found.name}: {exc}") from None
             series = {n: mat[:, i] for i, n in enumerate(names)}
@@ -357,6 +357,7 @@ class ShockDecomposition:
     steady_state: np.ndarray = None    # level steady state of the variables at the parameters used
     parameter_set: str = "calibration"
     first_period: int = 1              # number of the first period (Dynare counts the sample from 1)
+    forecast_periods: int = 0          # the last periods, without observations, that forecast_periods= has added
 
     def __getitem__(self, name):
         return dict(zip(self.columns, self.z[self.endo_names.index(name)]))
@@ -2419,7 +2420,23 @@ def _with_file_options(model, kind, options):
     return file_opts, merged
 
 
-def shock_decomposition(model, res_or_data=None, init_state=None, **options) -> ShockDecomposition:
+def _forecast_periods(model, value, res=None):
+    """``forecast_periods``: the argument, else ``options_.shock_decomp.forecast_periods`` as the .mod file leaves it."""
+    from .forecast_decomp import forecast_periods, SETTING
+    if value is None:
+        from .options import matlab_option
+        n = forecast_periods(matlab_option(model, "shock_decomp.forecast_periods"))
+    else:
+        n = forecast_periods(value, "forecast_periods")
+    if n and res is not None and res.occbin is not None:
+        raise NotImplementedError(
+            f"forecast_periods ({SETTING}) works with the linear smoother; this result comes from the OccBin smoother, whose regimes "
+            "after the sample must be worked out too. Add the periods to the data instead: append rows of NaN and run the OccBin "
+            "smoother on them (without the inversion filter).")
+    return n
+
+
+def shock_decomposition(model, res_or_data=None, init_state=None, forecast_periods=None, **options) -> ShockDecomposition:
     """Historical shock decomposition (Dynare's ``shock_decomposition``).
 
     ``res_or_data``: a ``SmootherResult``, or data / nothing, in which case the smoother is run
@@ -2435,44 +2452,56 @@ def shock_decomposition(model, res_or_data=None, init_state=None, **options) -> 
     the data mean, and observation trends are not part of the decomposition, as in Dynare.
     Shocks are never grouped here: ``use_shock_groups`` acts when plotting (``group_shocks``,
     ``decomposition_plot_data``), as in Dynare where ``oo_.shock_decomposition`` is ungrouped.
+
+    ``forecast_periods=N`` (pydyn's own; default: ``options_.shock_decomp.forecast_periods`` of the .mod file, else 0) adds N
+    periods without observations after the last period of the smoother: ``z`` then has T + N periods, and the figures mark the
+    start of the forecast.  The smoother itself runs on the sample as it is (docs/FORECAST_DECOMPOSITIONS.md).
     """
     file_opts, merged = _with_file_options(model, "shock_decomposition", options)
-    _report_unused(model, "shock_decomposition", set(_DEFAULTS) | {"init_state", "use_shock_groups", "max_nrows"},
+    _report_unused(model, "shock_decomposition",
+                   set(_DEFAULTS) | {"init_state", "use_shock_groups", "max_nrows", "forecast_periods"},
                    "shock_decomposition", file_opts)
     if init_state is None:
         init_state = int(file_opts.get("init_state", 0))
     if not isinstance(res_or_data, SmootherResult):
         options = merged
     res = _as_result(model, res_or_data, options)
-    T, n = res.smoothed.shape
-    nx = res.shocks.shape[1]
+    ahead = _forecast_periods(model, forecast_periods, res)
+    from .forecast_decomp import continued
+    smoothed, shocks = continued(res.smoothed, res.shocks, res.G, ahead)
+    T, n = smoothed.shape
+    nx = shocks.shape[1]
     z = np.zeros((n, nx + 2, T))
-    z[:, nx + 1, :] = res.smoothed.T
+    z[:, nx + 1, :] = smoothed.T
     for t in range(T):
         if t > 0:
             z[:, :nx, t] = res.G @ z[:, :nx, t - 1]
         if t + 1 > init_state:
-            z[:, :nx, t] += res.H * res.shocks[t][None, :]
+            z[:, :nx, t] += res.H * shocks[t][None, :]
         z[:, nx, t] = z[:, nx + 1, t] - z[:, :nx, t].sum(axis=1)
     return ShockDecomposition(z=z, endo_names=list(res.endo_names),
                               columns=list(res.exo_names) + ["initial_conditions", "smoothed"],
                               kind="shocks", init_state=int(init_state), steady_state=res.SteadyState.copy(),
-                              parameter_set=res.parameter_set)
+                              parameter_set=res.parameter_set, forecast_periods=ahead)
 
 
-def initial_condition_decomposition(model, res_or_data=None, **options) -> ShockDecomposition:
+def initial_condition_decomposition(model, res_or_data=None, forecast_periods=None, **options) -> ShockDecomposition:
     """Dynare's ``initial_condition_decomposition``: contribution of each variable's smoothed
     value in period 1 to the later path. ``z`` is ``(n_endo, n_endo + 2, T)``; column ``n_endo``
     (0-based) is the remainder, i.e. the contribution of all shocks from period 2 on, and the
-    last column is the smoothed deviation. Parameter sets as in ``smooth``."""
+    last column is the smoothed deviation. Parameter sets as in ``smooth``; ``forecast_periods`` as in
+    :func:`shock_decomposition`."""
     file_opts, _ = _decomp_statement_options(model, "initial_condition_decomposition")
     _report_unused(model, "initial_condition_decomposition",
                    {"type", "steadystate", "diff", "flip", "detail_plot", "max_nrows"},
                    "initial_condition_decomposition", file_opts)
     res = _as_result(model, res_or_data, options)
-    T, n = res.smoothed.shape
+    ahead = _forecast_periods(model, forecast_periods, res)
+    from .forecast_decomp import continued
+    smoothed, _ = continued(res.smoothed, res.shocks, res.G, ahead)
+    T, n = smoothed.shape
     z = np.zeros((n, n + 2, T))
-    z[:, n + 1, :] = res.smoothed.T
+    z[:, n + 1, :] = smoothed.T
     z[np.arange(n), np.arange(n), 0] = res.smoothed[0]
     for t in range(T):
         if t > 0:
@@ -2481,7 +2510,7 @@ def initial_condition_decomposition(model, res_or_data=None, **options) -> Shock
     return ShockDecomposition(z=z, endo_names=list(res.endo_names),
                               columns=list(res.endo_names) + ["shocks", "smoothed"],
                               kind="initial_conditions", steady_state=res.SteadyState.copy(),
-                              parameter_set=res.parameter_set)
+                              parameter_set=res.parameter_set, forecast_periods=ahead)
 
 
 def shock_groups(model, name=None) -> dict:
@@ -2534,7 +2563,8 @@ def group_shocks(decomp: ShockDecomposition, groups=None, model=None, name=None,
                               columns=list(groups) + ["Others + Initial Values" if others else "Initial values",
                                                       "smoothed"],
                               kind="groups", init_state=decomp.init_state, steady_state=decomp.steady_state,
-                              parameter_set=decomp.parameter_set, first_period=decomp.first_period)
+                              parameter_set=decomp.parameter_set, first_period=decomp.first_period,
+                              forecast_periods=decomp.forecast_periods)
 
 
 def init2shocks(model, name=None) -> list:
@@ -2572,6 +2602,9 @@ def apply_init2shocks(decomp: ShockDecomposition, icd: ShockDecomposition, pairs
             raise SmootherError("init2shocks: the initial-condition decomposition holds other variables "
                                 "(apply init2shocks before squeezing)")
         T = z.shape[2]
+        if icd.z.shape[2] < T:
+            raise SmootherError(f"init2shocks: the initial-condition decomposition has {icd.z.shape[2]} periods and the shock "
+                                f"decomposition {T}: compute both with the same forecast_periods")
         for endo, exo in pairs:
             j = icd.columns.index(endo)
             if exo is not None:
@@ -2586,7 +2619,8 @@ def apply_init2shocks(decomp: ShockDecomposition, icd: ShockDecomposition, pairs
         raise SmootherError("init2shocks applies before the shocks are grouped")
     return ShockDecomposition(z=z, endo_names=list(decomp.endo_names), columns=cols, kind=decomp.kind,
                               init_state=decomp.init_state, steady_state=decomp.steady_state,
-                              parameter_set=decomp.parameter_set, first_period=decomp.first_period)
+                              parameter_set=decomp.parameter_set, first_period=decomp.first_period,
+                              forecast_periods=decomp.forecast_periods)
 
 
 def squeeze_shock_decomposition(obj, var_list):
@@ -2610,7 +2644,8 @@ def squeeze_shock_decomposition(obj, var_list):
     return ShockDecomposition(z=obj.z[k], endo_names=list(var_list), columns=list(obj.columns), kind=obj.kind,
                               init_state=obj.init_state,
                               steady_state=None if obj.steady_state is None else np.asarray(obj.steady_state)[k],
-                              parameter_set=obj.parameter_set, first_period=obj.first_period)
+                              parameter_set=obj.parameter_set, first_period=obj.first_period,
+                              forecast_periods=obj.forecast_periods)
 
 
 # --------------------------------------------------------------------------------- realtime decomposition
@@ -2688,6 +2723,13 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
       ``shock_decomposition`` they are not), so the pooled result differs from the full-sample
       decomposition even in the last vintage.
     """
+    if "forecast_periods" in options:
+        raise TypeError("realtime_shock_decomposition has no forecast_periods: use forecast=N (N periods after each vintage)")
+    if getattr(model, "_smoother_live", None) is None:           # (pydyn.dynare reads the live options_ and says it itself)
+        ahead = _forecast_periods(model, None)
+        if ahead:
+            from .forecast_decomp import warn_realtime
+            warn_realtime(ahead)
     file_opts, merged = _with_file_options(model, "realtime_shock_decomposition", options)
     _report_unused(model, "realtime_shock_decomposition",
                    set(_DEFAULTS) | {"forecast", "presample", "save_realtime", "fast_realtime", "forecast_params"},
@@ -2871,6 +2913,9 @@ class DecompositionPlotData:
     #: one behind a label that is not its own name (init2shocks: "shock + variable")
     universe: list = field(default_factory=list)
     entities: dict = field(default_factory=dict)
+    #: where the periods added by forecast_periods start, on the axis of ``periods`` (half a period after the last one of the
+    #: sample; with type="aoa" after the last year whose fourth quarter is in the sample), None without them
+    forecast_start: float = None
 
 
 def stack_bars(contributions):
@@ -2957,6 +3002,8 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
     ss = np.zeros(len(names)) if ss is None else np.asarray(ss, float)
     ss = ss[iv].copy() if ss.shape[0] == len(names) else ss.copy()
     periods = decomp.first_period + np.arange(z.shape[2])
+    sample = z.shape[2] - decomp.forecast_periods
+    forecast_start = periods[0] + sample - 0.5 if decomp.forecast_periods else None
 
     if flip:
         title += " flip"
@@ -2978,6 +3025,8 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
             raise ValueError("first_quarter must be 1, 2, 3 or 4")
         z = z[:, :, 4 - first_quarter::4]
         periods = 1 + np.arange(z.shape[2])           # years
+        if forecast_start is not None:
+            forecast_start = len(range(4 - first_quarter, sample, 4)) + 0.5
     if flip:
         z = -z
         ss = -ss
@@ -3025,6 +3074,7 @@ def decomposition_plot_data(decomp, var_list=None, model=None, use_shock_groups=
     return DecompositionPlotData(var_list=var_list, z=z, labels=labels, periods=periods, steady_state=ss,
                                  panels=panels, kind=decomp.kind, type=type, steadystate=bool(steadystate),
                                  title=title, parameter_set=decomp.parameter_set, universe=universe,
+                                 forecast_start=forecast_start,
                                  entities={lab: lab.split(" + ")[0] for lab in labels if lab not in universe})
 
 

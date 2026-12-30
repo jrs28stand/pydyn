@@ -267,6 +267,10 @@ class FiguresMixin:
             self._fig_save(f"{fname}/graphs/Conditional_forecast_{title.rstrip().replace(' ', '_')}_{v}")
 
     # ------------------------------------------------------------------ shock decompositions
+    def _sd_added(self, field):
+        """The periods that ``options_.shock_decomp.forecast_periods`` has added to ``oo_.<field>`` when it was computed."""
+        return self.__dict__.get("_sd_added_periods", {}).get(field, 0)
+
     def _decomp_initial_date(self, res):
         """options_.initial_date as the smoother of ``evaluate_smoother`` returns it: the first date of the sample (dates
         '1Y' when the data carry none).  ``_sd_sample_date`` keeps it for the plot commands that follow, None without dates."""
@@ -432,8 +436,9 @@ class FiguresMixin:
             endo_names += [str(s) for s in self.M_["epilogue_names"].items]
             ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
         data = None
+        added = 0 if ft or realtime else self._sd_added(stored)       # the periods that forecast_periods has added
         if timed or squeeze:
-            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft)
+            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added)
             if data is None:                # the plot dates leave nothing
                 return
             z, ss, endo_names = data["z"], data["ss"], data["names"]
@@ -481,6 +486,11 @@ class FiguresMixin:
         freq = d0.freq
         initial_period = d0.year + (d0.subperiod - 1) / freq if freq != 1 else float(d0.time)
         x = initial_period - 1 / freq + np.arange(gend + 1) / freq
+        start = None                                  # where the periods of forecast_periods start: between two bars
+        if added:
+            start = (x[gend - added] if data is None else x[0] + (data["sample_end"].time - d0.time + 1) / freq) + 1 / freq / 2
+            if not x[0] + 1 / freq < start < x[-1]:                 # none of them, or nothing else, is drawn
+                start = None if start > x[-1] else x[0]
         rep = getattr(self.model, "_replicate_dynare_bugs", False)
         last = "Initial values"
         # in the initial-condition decomposition the last band is what the initial values leave: the shocks
@@ -492,7 +502,7 @@ class FiguresMixin:
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
             self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond,
-                                  last, kind)
+                                  last, kind, start=start)
         if not draw:
             return
         g = self.gfx
@@ -537,6 +547,8 @@ class FiguresMixin:
             if ft:               # graph_decomp.m: the red line where the forecast starts (options_.plot_shock_decomp.forecast_length)
                 fid = gend - getattr(self, "_sd_forecast_length", 0) + 1.5
                 g.plot([fid, fid], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
+            elif start is not None and start > x[0]:
+                g.plot([start, start], [ymin, ymax], "-r", linewidth=.5)
             g.set_xlim([xmin, xmax])
             g.axes([0.75, 0.1, 0.2, 0.8])
             g.axis_off()
@@ -589,8 +601,9 @@ class FiguresMixin:
         pins = self._palette_scheme().pins
         return pins.get("Others", palettes.to_rgb(DECOMP_NEUTRAL["others"])), {}
 
-    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
-        """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
+    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind, start=None):
+        """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>.  With
+        periods added by forecast_periods, from ``start`` on the axis, a last column "Forecast" holds 1 in their rows."""
         from .xlswrite import write_sheets, XlsWriteError
         R = _R_()
         steadystate = self.opt_flag("plot_shock_decomp.steadystate")
@@ -612,6 +625,10 @@ class FiguresMixin:
             for t in range(z1.shape[1]):
                 first = (float(ss[j - 1]) if steadystate else 0.0) if t == 0 else None
                 rows.append([float(x[t])] + [float(v) for v in z1[:, t]] + [first])
+                if start is not None:
+                    rows[-1].append(1.0 if x[t] > start else 0.0)
+            if start is not None:
+                rows[0].append("Forecast")
             return rows
         try:
             write_sheets(path, ((endo_names[j - 1], table(j)) for j in i_var))

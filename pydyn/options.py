@@ -200,6 +200,7 @@ PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_hom
 HONOURED_MATLAB_OPTIONS = {
     "initial_date": "q2a",                            # the dates of plot_shock_decomposition with type or realtime
     "plot_shock_decomp.q2a": "q2a",                  # the annual squeeze of the figures (pydyn/q2a.py)
+    "shock_decomp.forecast_periods": "smoother",     # pydyn's own: periods added after the sample (pydyn/forecast_decomp.py)
     "smc_posterior_mode_estimation": "results_est",
     "DynareRandomStreams.seed": "results",          # the seed of the chains and samplers (results.py)
     **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},

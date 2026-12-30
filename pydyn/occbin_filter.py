@@ -2309,7 +2309,8 @@ def inversion_filter_smoother(ivf: InversionFilterResult, ys, err_index, n_exo) 
 
 
 # ====================================================================== shock decomposition
-def occbin_shock_decomposition(sm: OccbinSmootherResult, T0, R0, endo_names, exo_names, tinit=1, regime_shock=None):
+def occbin_shock_decomposition(sm: OccbinSmootherResult, T0, R0, endo_names, exo_names, tinit=1, regime_shock=None,
+                               forecast_periods=None):
     """occbin/shock_decomposition.m. ``sm`` is an OccBin smoother result (with ``TT``/``RR``/``CC``),
     ``T0``/``R0`` the linear rules (declaration order). Returns a dict of
     :class:`pydyn.smoother.ShockDecomposition` (layout ``(n_endo, n_exo + 2, T)``: shocks, initial
@@ -2325,8 +2326,13 @@ def occbin_shock_decomposition(sm: OccbinSmootherResult, T0, R0, endo_names, exo
       reordering by ``inv_order_var`` drops the last two);
     * ``"linear"``/``"linear_init"`` (``oo_.occbin.linear_smoother.decomp``/``init_decomp``).
 
-    ``tinit`` (1-based) is the first period decomposed (Dynare's ``TINIT``)."""
+    ``tinit`` (1-based) is the first period decomposed (Dynare's ``TINIT``).  ``forecast_periods`` (periods added after the sample, as in
+    :func:`pydyn.smoother.shock_decomposition`) is refused: append rows of NaN to the data and run the smoother on them."""
     from .smoother import ShockDecomposition
+    if forecast_periods:
+        raise NotImplementedError("occbin_shock_decomposition: forecast_periods is not supported, because the regimes after the sample must "
+                                  "be worked out too. Append rows of NaN to the data and run the OccBin smoother on them: it "
+                                  "gives the regimes of these periods, and the decomposition then covers them.")
     if sm.TT is None or sm.linear_smoothed is None:
         raise ValueError("the smoother result has no regime matrices / linear smoother (inversion filter?)")
     alpha = sm.smoothed.T                          # (n, T) declaration order

@@ -592,7 +592,7 @@ class BackwardMixin:
         sheet, rng = (opts.get(k) for k in ("xls_sheet", "xls_range"))
         sheet = None if sheet is None or np.size(sheet) == 0 else sheet if isinstance(sheet, str) else float(np.ravel(sheet)[0])
         try:
-            names, data, first = read_xlsx(path, sheet, rng if isinstance(rng, str) and rng else None)
+            names, data, first = read_xlsx(path, sheet, rng if isinstance(rng, str) and rng else None, warn=True)
         except XlsError as exc:
             raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
         return _ds.DSeries(data, names, init if init is not None else first if first is not None else Date(1, 1))

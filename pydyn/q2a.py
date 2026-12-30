@@ -410,10 +410,11 @@ def first_period(run, type_, periods):
     return sample, True
 
 
-def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True):
+def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True, added=0):
     """What plot_shock_decomposition.m hands to graph_decomp for the variables ``i_var`` (1-based rows of the stored
     decompositions, named ``rows``, with steady states ``ss``): a dict with ``z`` (variables, components + 1, periods),
-    ``ss``, ``names``, ``first`` (the first date) and ``suffix`` (added to the figure name)."""
+    ``ss``, ``names``, ``first`` (the first date), ``suffix`` (added to the figure name) and ``sample_end``: the last date of the
+    sample when the last ``added`` periods come from forecast_periods (for type=aoa the last year whose fourth quarter is in it)."""
     opt = run.opt
     type_ = str(opt("plot_shock_decomp.type", "") or "")
     if type_ not in ("", "qoq", "yoy", "aoa"):
@@ -431,6 +432,9 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     s = ss[[j - 1 for j in i_var]].copy()
     first_date, known = first_period(run, type_, z.shape[2])
     initial = first_date
+    sample_end = first_date + (z.shape[2] - added - 1) if added else None
+    if sample_end is not None and type_ == "aoa" and sample_end.freq == 4:
+        sample_end = Date(1, sample_end.year - (sample_end.subperiod != 4))
     suffix = ""
     forecast = int(run.opt("shock_decomp.forecast", 0) or 0)
     if realtime:
@@ -519,7 +523,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
         z, s = -z, -s
 
     if not crop:                                                      # get_decomp_only
-        return dict(z=z, ss=s, names=list(names), first=initial, suffix=suffix)
+        return dict(z=z, ss=s, names=list(names), first=initial, suffix=suffix, sample_end=sample_end)
     a, b = 0, z.shape[2]
     start = initial
     for d in (init_date, end_date):
@@ -555,4 +559,4 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
             b = hit + 1
     if nothing:
         return None
-    return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix)
+    return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix, sample_end=sample_end)

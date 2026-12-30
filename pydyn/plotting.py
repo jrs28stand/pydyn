@@ -220,6 +220,13 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     return handles, line
 
 
+def _forecast_line(ax, data, panel):
+    """The vertical line where the periods added by ``forecast_periods`` start (Dynare's red line of forecast_type)."""
+    at, periods = data.forecast_start, np.asarray(panel["periods"], float)
+    if at is not None and periods[0] - 0.5 < at < periods[-1] + 0.5:
+        ax.axvline(at, color="r", lw=1.0, zorder=5)
+
+
 def _decomp_title(data, name, detail=False):
     pset = _PARAMETER_SET_NAMES.get(data.parameter_set, str(data.parameter_set))
     kind = f" {data.type}" if data.type else ""
@@ -352,6 +359,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                     ax.plot([periods[0] - 0.5, periods[-1] + 0.5], [0, 0], zorder=3, **st["zero"])
                     line, = ax.plot(periods, total, color="k", lw=1.6, zorder=4)
                     _decomp_axes(ax, st, style, periods, lo - pad, hi + pad)
+                    _forecast_line(ax, data, panel)
                     ax.set_title(panel["labels"][k], fontsize=10, color=st["ink"])
                 for ax in axes.ravel()[len(chunk):]:
                     ax.set_visible(False)
@@ -371,6 +379,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
             for ax, panel in zip(axes.ravel(), chunk):
                 handles, line = _draw_stacked(ax, panel, st, style, data.type, data.steadystate,
                                               look(panel["labels"]))
+                _forecast_line(ax, data, panel)
                 ax.set_title(panel["name"], fontsize=10, color=st["ink"])
             for ax in axes.ravel()[len(chunk):]:
                 ax.set_visible(False)
@@ -392,6 +401,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         fig, ax = plt.subplots(figsize=(11.0, 5.2), facecolor=st["surface"])
         handles, line = _draw_stacked(ax, panel, st, style, data.type, data.steadystate,
                                       look(panel["labels"]))
+        _forecast_line(ax, data, panel)
         ax.set_title(_decomp_title(data, panel["name"]), fontsize=11, color=st["ink"])
         ax.set_xlabel("year" if data.type == "aoa" else "period", fontsize=9, color=st["muted"])
         ax.tick_params(labelsize=9)
