@@ -128,11 +128,26 @@ def test_merge_tags(mode):
         mode(stops, True)
 
 
+def test_series_without_a_common_date(mode):
+    """2000Q1-2000Q4 and 2005Q1-2005Q3: Dynare 7.2 stops in align_.m, except in [a, b] and merge (run under Octave)."""
+    for stmt in ("insert(a, b, 1)", "insert(a, b, 3)", "a + b", "a - b", "a*b", "b/a"):
+        with pytest.raises(M.MatlabError, match="at least one common date"):
+            mode(f"r = {stmt};", True)
+        out, ids = mode(f"r = {stmt}; d = r.data;", False)
+        assert out["d"].shape[0] == 23 and ids == []
+    for replicate in (False, True):
+        for script in ("r = [a, b]; d = r.data;", "a.c = b; d = a.data;"):
+            assert mode(script, replicate)[0]["d"].shape == (23, 3)
+    # one date in common is enough, on either side
+    for start, rows in (("2000Q4", 6), ("1999Q3", 6)):
+        assert mode(f"b = dseries([1;2;3], dates('{start}'), 'c'); r = insert(a, b, 1); d = r.data;", True)[0]["d"].shape == (rows, 3)
+
+
 def test_insert_after_the_last_variable(mode):
     for replicate in (False, True):                                      # Dynare runs or stops by the operation history
-        out, ids = mode("r = insert(a, b, 3); d = r.data; n = r.name;", replicate)
+        out, ids = mode("b = dseries([1;2;3], dates('2000Q3'), 'c'); r = insert(a, b, 3); d = r.data; n = r.name;", replicate)
         assert list(out["n"].items) == ["a", "b", "c"] and ids == []
-        assert np.array_equal(out["d"][:4], [[1, 2, np.nan], [3, 4, np.nan], [5, 6, np.nan], [7, 8, np.nan]],
+        assert np.array_equal(out["d"][:4], [[1, 2, np.nan], [3, 4, np.nan], [5, 6, 1], [7, 8, 2]],
                               equal_nan=True)
 
 

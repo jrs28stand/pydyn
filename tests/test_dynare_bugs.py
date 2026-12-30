@@ -59,6 +59,8 @@ PLUMBING = {
     # only what a warning says
     ("results_fd.py", "if not replicate:                                # (Dynare's zeros are taken)"),
     ("results_fd.py", 'trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)'),
+    # not a bug with a corrected version: Dynare does not see that the particles of the online sampler have collapsed
+    ("online.py", "if not rep:"),
     # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
     ("nonlinear_options.py", "if replicate and stop:"),
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
