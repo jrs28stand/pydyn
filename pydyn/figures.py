@@ -352,7 +352,8 @@ class FiguresMixin:
         """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""
         from .matlab import farr, arrn
         xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
-        draw = self.fig_on() and not self.opt_flag("no_graph.plot_shock_decomposition")
+        # (Dynare's decompositions do not look at options_.nograph, which stoch_simul(nograph) or forecast(nograph) leave behind)
+        draw = (self.fig_on() or not getattr(self, "_no_figures", True)) and not self.opt_flag("no_graph.plot_shock_decomposition")
         from .q2a import plot_data, q2a_of
         # the annual squeeze is computed even when nothing is drawn: Dynare stops on a bad q2a under nograph too
         squeeze = self.opt("plot_shock_decomp.type", None) == "aoa" and q2a_of(self) is not None \

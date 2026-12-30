@@ -136,6 +136,10 @@ class ForecastDecompMixin:
         self._sd_forecast_length = len(means[i_var[0]])
         if ps == "calibration":
             self._sd_check_start(res, means, endo, ft)
+        if self.opt_flag("shock_decomp.with_epilogue"):
+            augment, zss = self._epilogue_augment(zss=res.SteadyState)
+            z = augment(z)
+            self._epilogue_info(zss)
         cur = self.oo_.get("forecast_shock_decomposition")
         self.set_oo("forecast_shock_decomposition", R.struct_set(cur if isinstance(cur, Struct) else Struct(), ft, R.mat(z)))
         self.unrefuse("oo_", ["forecast_shock_decomposition"])

@@ -856,6 +856,7 @@ class _Core(CommandsMixin):
         opts["dirname"] = self.name
         opts["dynare_version"] = "7.2"
         opts["nograph"] = np.bool_(bool(nograph))
+        self._no_figures = bool(nograph)                           # of the run; options_.nograph may be set by one command for the later ones
         # ModFile.cc writes these from the options of the model block; default_option_values.m sets steadystate_flag from the files
         # that are there and options_.ms.file_tag to the name of the .mod file
         from .blocks import model_block_options
