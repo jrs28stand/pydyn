@@ -261,6 +261,12 @@ _LIST = [
     _b("redux-heteroskedastic",
        "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
        "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("heteroskedastic-first-period",
+       "heteroskedastic_shocks for the first period: the covariance of the first prediction has the ordinary shock variances (dsge_likelihood.m, "
+       "DsgeSmoother.m), while the smoothed shocks of that period take the changed ones"),
+    _b("redux-filter-initial-state",
+       "smoother_redux with filter_initial_state (or a known initial state): variables that are neither states nor observed and depend on lagged "
+       "states lose the initial value in the first period, in the updated and in the smoothed values"),
     _b("redux-updated-after-missing-period",
        "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
        "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),

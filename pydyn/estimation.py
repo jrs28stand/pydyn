@@ -97,7 +97,7 @@ from ._lazy import optimize
 from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
-from . import _parallel
+from . import _parallel, heteroskedastic
 from . import options as _opt
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
 from .declared import is_skew
@@ -2828,6 +2828,9 @@ class Estimation:
         exact = _rl.exact()
         QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T      # kalman_filter.m: R*Q*transpose(R)
         QQf = self._heteroskedastic_QQ(R, Q, QQ)          # QQ, or its (mm, mm, nobs + 1) path
+        first, replicate = None, bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        if QQf.ndim == 3:                                 # the variances of period 1 in the first prediction
+            first = heteroskedastic.first_period_change(R, Q, heteroskedastic.qvec(Q, *(x[:, :1] for x in self._het_arrays))[:, :, 0])
         mm = T.shape[0]
         a = np.zeros(mm)
         a0 = self._filter_initial_state(ys, params)
@@ -2939,6 +2942,7 @@ class Estimation:
         else:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)
+            Pstar = heteroskedastic.first_prediction(Pstar, first, replicate, self.model, Pinf)
             singular = False
 
             def dp_left(dlik_):
@@ -2971,6 +2975,8 @@ class Estimation:
             dp = len(dlik)
         if not np.isfinite(P).all():
             raise _Rejected("initial state covariance is not finite", 45)
+        if first is not None and o["lik_init"] != 3:
+            P = heteroskedastic.first_prediction(P, first, replicate, self.model)
         di = None if self._data_index is None else self._data_index[dp:]
         nmm = max(self._no_more_missing - dp, 0)
         lik = None
@@ -3365,7 +3371,6 @@ class Estimation:
         (pydyn.heteroskedastic)."""
         if not self.options["heteroskedastic_filter"]:
             return R @ Q @ R.T if QQ is None else QQ
-        from . import heteroskedastic
         key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
         if getattr(self, "_het_key", None) != key:
             self._het_arrays = heteroskedastic.q_arrays(self.model, *key)

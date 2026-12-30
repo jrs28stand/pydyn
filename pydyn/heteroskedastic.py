@@ -15,8 +15,9 @@ sample: ``Qvalue`` (``values``: standard deviations) replaces the variance of a 
 periods and ``Qscale`` (``scales``) multiplies its standard deviation. Periods are those of the .mod
 file, counted from ``first_obs`` (Dynare's ``options_.first_obs``); the arrays have ``nobs + 1``
 columns. The Kalman filter uses ``Qvec[:, :, t + 1]`` in the prediction step from period ``t`` to
-``t + 1`` (1-based ``t``), never switches to the steady-state filter, and the initial covariance uses
-the constant ``Sigma_e``.
+``t + 1`` (1-based ``t``) and never switches to the steady-state filter. The state before the sample has the
+covariance of the constant ``Sigma_e``; the prediction for period 1 holds that period's shocks (:func:`first_prediction`: Dynare
+gives them the constant variances too).
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import warnings
 import numpy as np
 
 from .dates import Date
+from .dynare_bugs import dynare_bug
 
 
 def blocks(model):
@@ -148,6 +150,31 @@ def rqr(R, Qv):
             out[:, :, t] = done[key]
         return out
     return np.einsum("ij,jkt,lk->ilt", R, Qv, R)
+
+
+def first_period_change(R, Q, Q1):
+    """``R (Q1 - Q) R'``: what period 1's own shock covariance ``Q1`` changes in the covariance of the first prediction, or None if nothing."""
+    Q, Q1 = np.asarray(Q, float), np.asarray(Q1, float)
+    if np.array_equal(Q, Q1):
+        return None
+    D = R @ (Q1 - Q) @ R.T
+    return (D + D.T) / 2 if np.any(D) else None
+
+
+def first_prediction(P, change, replicate, run=None, Pinf=None):
+    """The covariance of the prediction for period 1, from ``P``, the one with the ordinary shock variances (Dynare's), and ``change``
+    (:func:`first_period_change`; None: ``P`` is right).  ``Pinf``: an exact diffuse start, where ``P`` counts beside the infinite
+    variance ``Pinf`` only.  Dynare bug heteroskedastic-first-period."""
+    if change is None:
+        return P
+    if Pinf is not None:
+        w, V = np.linalg.eigh((Pinf + Pinf.T) / 2)
+        N = V[:, np.abs(w) <= 1e-10 * max(1.0, np.abs(w).max(initial=0.0))]
+        if np.abs(N.T @ change @ N).max(initial=0.0) <= 1e-12 * np.abs(change).max():
+            return P                                  # the variances of period 1 move states of infinite variance only
+    if dynare_bug("heteroskedastic-first-period", replicate, run):
+        return P
+    return P + change
 
 
 class HeteroskedasticForecastNote(UserWarning):

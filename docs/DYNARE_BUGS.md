@@ -2334,6 +2334,45 @@ For a tag that both series have, `horzcat.m` concatenates the values of `a` with
 
 `merge.m` (also `ds.x = series`) picks the tag of each series by the position of the name in the sorted union of the names. So a tag gets another tag's values unless both series created their tags in the same, alphabetical order, and Dynare stops if the position does not exist. pydyn takes each tag by its name. `replicate_dynare_bugs=True` does as Dynare does.
 
+<a id="dynare-bug-heteroskedastic-first-period"></a>
+## Changed shock variances in the first period (`heteroskedastic-first-period`)
+
+`heteroskedastic_shocks` may list period 1, and the smoothed shocks of period 1 are computed with the changed variances
+(`missing_DiffuseKalmanSmootherH1_Z.m`, line 367). But the covariance of the first prediction, which holds those shocks, is made from the
+ordinary ones (`dsge_likelihood.m`, line 255; `DsgeSmoother.m`, line 204). So the likelihood ignores the setting, and the smoothed shock is
+far too large or too small. pydyn adds `R (Q1 - Q) R'` to that covariance; the state before the sample keeps the unconditional one.
+
+Example: `x = 0.9 x(-1) + e`, `y = x + u`, standard deviations 1 and 0.5, ten observations that start 6, 5, 5.2, that of `e` times 25 in
+period 1 (`scales 25`). The exact smoothed `e` is 5.910; Dynare's is 679.2 (`tests/test_het_first_period.py`, which compares with the joint normal density).
+
+The correction is in the likelihood and in the smoother, for the multivariate and the univariate filters and every `lik_init`:
+
+* `lik_init=2`, `4`, `5`: the initial covariance (`Harvey_scale_factor`, the Riccati solution) stands for the first prediction with ordinary
+  variances, so the same term is added. With `Harvey_scale_factor=0` (a known initial state, also an estimated one) Dynare's smoother uses the
+  variances of period 1 already and only its likelihood does not.
+* `lik_init=3`: Dynare's smoother is right while there is a diffuse phase; the likelihood is corrected.
+* `filter_initial_state` gives the mean of the state before the sample, so the shocks of period 1 come on top, as without it.
+* OccBin: the piecewise filter adds the shocks of period 1 itself and is right. The linear smoother that comes first, the likelihood with
+  `likelihood_first_period_occbin_update` above 1, and the bound of the likelihood that stops an evaluation early are corrected.
+* The nonlinear filters, the ensemble filter and the online sampler (pydyn's extension of `heteroskedastic_filter`) draw the state before the
+  sample and then the shocks of period 1 with their own variances: nothing to correct. The skewed filter refuses the option.
+
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the variances of period 1 change the first prediction. Ruled by Jacob on
+30 December 2026.
+
+<a id="dynare-bug-redux-filter-initial-state"></a>
+## `smoother_redux` forgets the initial state (`redux-filter-initial-state`)
+
+With `smoother_redux`, Dynare rebuilds the variables that are neither states nor observed. For one that depends on lagged states, period 1 needs
+the state before the sample. The updated values take `P T' r` for it, without the value set by `filter_initial_state`
+(`missing_DiffuseKalmanSmootherH1_Z.m`, line 326; `missing_DiffuseKalmanSmootherH3_Z.m`, line 527), and the smoothed ones start from `T a`
+instead of `a` (lines 98 and 384; 661 in the univariate smoother). With a known initial state (`lik_init=2`, `Harvey_scale_factor=0`) the
+updated values also take the covariance of the first prediction for that of the initial state, which is zero.
+
+Example: `q = e`, `x = 0.9 x(-1) + e + 0.5 q(-1)`, `z = q(-1) + 0.2 x(-1)`, `y = x + u`, `q(0) = 3`: `z` in period 1 is 4.409 smoothed and
+4.376 updated; Dynare has 1.709 and 1.376. pydyn gives the numbers of the ordinary smoother; `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when period 1 of such a variable differs. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-dseries-insert-at-end-stops"></a>
 ## `insert` after the last variable (`dseries-insert-at-end-stops`) - noted, no switch
 

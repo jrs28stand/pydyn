@@ -49,6 +49,7 @@ from scipy import linalg
 from .model import ModelError
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
+from .heteroskedastic import first_period_change, first_prediction
 from .reflapack import regroup as _regroup
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
@@ -438,7 +439,7 @@ def _decomp_inverse(ZQQ):
 
 
 def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                           want_V, want_PK, compat, a_pred=None, a_zero=None, want_decomp=False, P0=None):
+                           want_V, want_PK, compat, a_pred=None, a_zero=None, want_decomp=False, P0=None, change=None):
     """Port of ``missing_DiffuseKalmanSmootherH1_Z``. ``Y`` is (n_obs, T). Returns Dynare's error
     code (an int) when its routine reports a singular forecast-error variance: 420 (``F_inf``
     rank-deficient) or 421 (``F_star``) in the diffuse phase, 422 (``F``) in a stationary period;
@@ -446,7 +447,9 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
 
     ``compat=True`` reproduces three defects of Dynare 7.2 in the diffuse phase (see ``smooth``).
     ``a_pred`` is the state forecast for period 1 and ``a_zero`` the mean of the period-0 state
-    (both zero by default; set by ``filter_initial_state``; the diffuse phase applies T once more to a_pred, as Dynare does).
+    (both zero by default; set by ``filter_initial_state``; with ``compat`` the diffuse phase applies T once more to a_pred, as Dynare does).
+    ``change``: what the shock variances of period 1 change in the first prediction (:func:`pydyn.heteroskedastic.first_period_change`);
+    a diffuse phase has them already.
     """
     mm = T.shape[0]
     pp, smpl = Y.shape
@@ -483,9 +486,12 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     t = 0
     new_rank = _rank(Z @ Pinf[0] @ Z.T, dk_tol) if diffuse else 0
     if new_rank:
-        Pinf_init, Pstar_init, a_init = Pinf[0].copy(), Pstar[0].copy(), a[0].copy()
-        a[0] = T @ a[0]
+        Pinf_init, Pstar_init, a_init = Pinf[0].copy(), Pstar[0].copy(), a0.copy()
+        if a_pred is not None and dynare_bug("filter-initial-state", compat):
+            a[0] = T @ a[0]                               # Dynare: a_pred is T*a_0 already
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
+    else:
+        Pstar[0] = first_prediction(Pstar[0], change, compat)
     while new_rank and t < smpl:
         di = di_list[t]
         QQ = QQ_at(t)
@@ -886,11 +892,11 @@ def _smoother_univariate_exact(T, Z, R, Q, Hd, Pstar1, Y, di_list, nk, kalman_to
 
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                         want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False, P0=None):
+                         want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False, P0=None, change=None):
     """Port of ``missing_DiffuseKalmanSmootherH3_Z`` (no OccBin). ``Hd`` is the diagonal of the
     measurement-error covariance. ``compat=True`` keeps a defect of Dynare 7.2 in the smoothed
     state uncertainty of the diffuse phase (see ``smooth``).  ``Q`` may be (n_exo, n_exo, smpl + 1) (heteroskedastic_filter):
-    period t then predicts with ``Q[:, :, t + 1]`` and ``etahat`` uses ``Q[:, :, t]``."""
+    period t then predicts with ``Q[:, :, t + 1]`` and ``etahat`` uses ``Q[:, :, t]``; ``change``: see :func:`_smoother_multivariate`."""
     Qvec = None
     if np.ndim(Q) == 3:
         if want_decomp:
@@ -929,6 +935,8 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
     if new_rank:
         Pinf_init, Pstar_init = Pinf[0].copy(), Pstar[0].copy()
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
+    else:
+        Pstar[0] = first_prediction(Pstar[0], change, compat)
     while new_rank and t < smpl:
         a[t] = a1[t]
         Pstar_pred[t], Pinf_pred[t] = Pstar[t].copy(), Pinf[t].copy()
@@ -1085,7 +1093,7 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
 
 
 def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False, Q_static=None, P0=None):
+                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False, Q_static=None, P0=None, change=None):
     """The univariate smoother with correlated measurement errors: DsgeSmoother.m augments the state vector by the
     measurement errors (Durbin and Koopman 2012, section 6.4.3: T = blkdiag(T, 0), R = blkdiag(R, I), Q = blkdiag(Q, H),
     Z = [Z I], H = 0, Pstar = blkdiag(Pstar, H), Pinf = blkdiag(Pinf, 0)), runs the smoother and drops the added states."""
@@ -1127,6 +1135,8 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
             Pst, Pin = recompute_P(Ta, Ra, Q2)
         else:
             Pst, Pin = recompute_P(Ta, Ra, Qa)
+    if change is not None:
+        change = np.pad(change, (0, pp))                  # (the measurement errors keep their variances)
     if P0 is not None:
         # estimated initial states: the period-0 state and the first prediction, the measurement errors in the state at 0 (P0 = blkdiag(0, H))
         pad = np.zeros(pp)
@@ -1134,11 +1144,11 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
         P0a[:mm, :mm] = P0
         P0a[mm:, mm:] = H
         out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   np.concatenate([a_pred, pad]), np.concatenate([a_zero, pad]), want_decomp, P0=P0a)
+                                   np.concatenate([a_pred, pad]), np.concatenate([a_zero, pad]), want_decomp, P0=P0a, change=change)
     else:
         out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
                                    None if a_pred is None else np.concatenate([a_pred, np.zeros(pp)]),
-                                   None if a_zero is None else np.concatenate([a_zero, np.zeros(pp)]), want_decomp)
+                                   None if a_zero is None else np.concatenate([a_zero, np.zeros(pp)]), want_decomp, change=change)
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]
@@ -1721,9 +1731,11 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     want_decomp = bool(opts.get("filter_decomposition", False))
     ktol, dtol = float(opts["kalman_tol"]), float(opts["diffuse_kalman_tol"])
 
-    Qs = Q
+    Qs, change = Q, None
     if opts["heteroskedastic_filter"]:                # time-varying Q (pydyn.heteroskedastic)
         Qs = time_varying_q()
+        if P0_init is None:                           # (with a known initial state Pstar has the variances of period 1)
+            change = first_period_change(Hs, Q, Qs[:, :, 0])
     out = skewed_out
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
@@ -1752,7 +1764,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         out = dynare_order(_smoother_stationary_exact, Hme)
     elif kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                     want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
+                                     want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init, change=change)
     if kalman_algo in (1, 3):
         if isinstance(out, int):
             # DsgeSmoother.m: a singular F in a stationary period (stochastic singularity, 422) stops
@@ -1791,12 +1803,12 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
                 return Pst2, Pin2
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                                  want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp,
-                                                 Q_static=Q, P0=P0_init)
+                                                 Q_static=Q, P0=P0_init, change=change)
         elif exact:
             out = dynare_order(_smoother_univariate_exact, np.diag(Hme).copy())
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
-                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
+                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init, change=change)
     alphahat, updated, aK = out["alphahat"], out["updated"], out["aK"]
     if out.get("epsilonhat") is not None:             # expanded state vector (correlated measurement errors, univariate)
         eps = np.array(out["epsilonhat"], float)
@@ -1852,7 +1864,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if opts["smoother_redux"]:
         _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
                      dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero),
-                     Yd, di_list)
+                     Yd, di_list, dict(a0=a_init, a_zero=a_zero, a_pred=a_pred, P1=Pstar, P0=P0_init, known=P0_init is not None))
     return res
 
 
@@ -2104,7 +2116,7 @@ def _redux_initial_covariance(model, P, G, H, Q, mf):
     return out
 
 
-def _apply_redux(model, res, sol, mf, opts, out, het, Yd, di_list):
+def _apply_redux(model, res, sol, mf, opts, out, het, Yd, di_list, start):
     """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
     restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
     ("static") variables from it.  The restricted block is the same as in the smoother over all variables (the static variables
@@ -2189,6 +2201,7 @@ def _apply_redux(model, res, sol, mf, opts, out, het, Yd, di_list):
     if het_bug:
         _redux_first_period_shocks(res, ov[iv], ov[static[~ilagged]], lag, C[~ilagged], Tstar[ilagged], het, mf, multivariate)
     after = [t for t in range(res.diffuse_periods + 1, len(di_list)) if len(di_list[t]) and not len(di_list[t - 1])]
+    _redux_initial_state(res, ov[iv], lag, Tstar[ilagged], start, mf, Yd, di_list, replicate, model, done=het_bug)
     if lag.size and multivariate and after and dynare_bug("redux-updated-after-missing-period", replicate, model):
         _redux_updated_after_missing(res, after, ov[iv], lag, T, Tstar[ilagged], out, mf, Yd, di_list)
     if res.diffuse_periods and het is None:
@@ -2226,6 +2239,41 @@ def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
             for t in range(k, T + k):
                 rebuild(kv[j, :, :, t])
         res.FilteredVariablesKStepAheadVariances = kv
+
+
+def _redux_initial_state(res, rest, lag, Tlag, start, mf, Yd, di_list, replicate, model, done):
+    """Period 1 of the variables ``Tlag a(0) + ...`` in DsgeSmoother.m's reconstruction (Dynare bug redux-filter-initial-state): the smoothed
+    ones start from ``a_zero`` (with filter-initial-state ``T a_0``), the updated ones from ``P(1) T' g`` (``g = Z' F(1)^-1 v(1)``) where
+    ``a_0 + P(0) T' g`` is right.  ``start``: ``a0``, ``a_zero``, ``a_pred``, ``P0``, ``P1``.  ``done``: Dynare's numbers are there already."""
+    n = res.G.shape[0]
+    a0, a_zero, a_pred = (np.zeros(n) if start[k] is None else np.asarray(start[k], float) for k in ("a0", "a_zero", "a_pred"))
+    if not lag.size or not len(di_list):
+        return
+    T_a0 = a_zero if start["known"] else res.G @ a0        # the centre of Dynare's period-0 state
+    smoothed, updated = Tlag @ (T_a0 - a0)[rest], np.zeros(lag.size)
+    if not res.diffuse_periods:
+        updated = -(Tlag @ a0[rest])
+        if start["known"]:
+            P, a, steps = start["P1"], a_pred, []
+            for i in np.asarray(di_list[0], int):
+                F = P[mf[i], mf[i]] + res.me_cov[i, i]
+                if F > float(res.options["kalman_tol"]):
+                    K = P[:, mf[i]]
+                    steps.append((i, F, K, Yd[i, 0] - a[mf[i]]))
+                    a, P = a + K * steps[-1][3] / F, P - np.outer(K, K) / F
+            g = np.zeros(n)
+            for i, F, K, v in reversed(steps):
+                g = g + np.eye(n)[mf[i]] * (v - K @ g) / F
+            updated = updated + Tlag @ ((start["P1"] - start["P0"]) @ (res.G.T @ g))[rest]
+    size = 1e-12 * max(1.0, np.abs(a0).max(initial=0.0))
+    if max(np.abs(smoothed).max(), np.abs(updated).max()) <= size or not dynare_bug("redux-filter-initial-state", replicate, model) or done:
+        return
+    res.smoothed, res.updated = res.smoothed.copy(), res.updated.copy()
+    for what, levels, change in ((res.smoothed, res.SmoothedVariables, smoothed), (res.updated, res.UpdatedVariables, updated)):
+        what[0, lag] += change
+        for i, x in zip(lag, change):
+            levels[res.endo_names[i]] = levels[res.endo_names[i]].copy()
+            levels[res.endo_names[i]][0] += x
 
 
 def _redux_updated_after_missing(res, periods, rest, lag, T, Tlag, out, mf, Yd, di_list):
