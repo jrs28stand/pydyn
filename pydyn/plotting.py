@@ -31,6 +31,12 @@ def layout(n: int):
     return table[min(n, 9)]
 
 
+def _tight_layout(fig, **kw):
+    from ._mplfast import ticks_once
+    with ticks_once(fig):
+        fig.tight_layout(**kw)
+
+
 def _panels(series: dict, labels, title, style, x0=1, legend=True):
     """``series``: {panel title: [primary array, secondary array or None]}. Returns a list of figures."""
     import matplotlib.pyplot as plt
@@ -80,7 +86,7 @@ def _panels(series: dict, labels, title, style, x0=1, legend=True):
         if title:
             part = f", figure {start // 9 + 1}" if len(names) > 9 else ""
             fig.suptitle(title + part, fontsize=11, color=st["ink"])
-        fig.tight_layout()
+        _tight_layout(fig)
         figs.append(fig)
     return figs
 
@@ -187,6 +193,7 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     """Stacked bars of one variable with the total as a line. Returns the legend handles."""
     from matplotlib.ticker import FuncFormatter, MaxNLocator
     from . import smoother as _smo
+    from ._mplfast import bars
 
     contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
     bottom, top = _smo.stack_bars(contrib)
@@ -194,10 +201,8 @@ def _draw_stacked(ax, panel, st, style, type_, steadystate, colors):
     edge = dict(edgecolor="k", linewidth=0.3) if style == "dynare" else dict(edgecolor=st["surface"], linewidth=0.4)
     handles = []
     for k, (color, hatch) in enumerate(colors):
-        h = np.nan_to_num(contrib[k])
-        bars = ax.bar(periods, h, width, bottom=bottom[k], color=color, hatch=hatch or None, zorder=2,
-                      label=panel["labels"][k], **edge)
-        handles.append(bars)
+        handles.append(bars(ax, periods, np.nan_to_num(contrib[k]), width, bottom[k], color, hatch=hatch or None, zorder=2,
+                            label=panel["labels"][k], **edge))
     clean = np.nan_to_num(contrib)
     hi = np.max(np.sum(np.where(clean > 0, clean, 0), axis=0)) * 1.1        # Dynare's axis rule
     lo = np.min(np.sum(np.where(clean < 0, clean, 0), axis=0)) * 1.1
@@ -320,6 +325,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         return decomposition_colors(labels, data.universe, data.entities, scheme)
 
     if detail_plot:
+        from ._mplfast import bars
         for panel in data.panels:
             contrib, total, periods = panel["contributions"], panel["total"], np.asarray(panel["periods"], float)
             ncomp = contrib.shape[0]
@@ -339,10 +345,10 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                     pair = np.vstack([contrib[k], rest[k]])
                     bottom, _ = _smo.stack_bars(pair)
                     edge = dict(edgecolor="k", linewidth=0.3) if style == "dynare" else {}
-                    h1 = ax.bar(periods, np.nan_to_num(pair[0]), 1.0 if style == "dynare" else 0.86, bottom=bottom[0],
-                                color=colour[0], hatch=colour[1] or None, zorder=2, **edge)
-                    h2 = ax.bar(periods, np.nan_to_num(pair[1]), 1.0 if style == "dynare" else 0.86, bottom=bottom[1],
-                                color=DECOMP_NEUTRAL["residual"], zorder=2, **edge)
+                    width = 1.0 if style == "dynare" else 0.86
+                    h1 = bars(ax, periods, np.nan_to_num(pair[0]), width, bottom[0], colour[0], hatch=colour[1] or None, zorder=2,
+                              **edge)
+                    h2 = bars(ax, periods, np.nan_to_num(pair[1]), width, bottom[1], DECOMP_NEUTRAL["residual"], zorder=2, **edge)
                     ax.plot([periods[0] - 0.5, periods[-1] + 0.5], [0, 0], zorder=3, **st["zero"])
                     line, = ax.plot(periods, total, color="k", lw=1.6, zorder=4)
                     _decomp_axes(ax, st, style, periods, lo - pad, hi + pad)
@@ -352,7 +358,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
                 fig.suptitle(_decomp_title(data, panel["name"], detail=True), fontsize=11, color=st["ink"])
                 fig.legend(handles=[h1, h2, line], labels=["Individual contrib.", "Residual contrib.", line_label],
                            loc="lower center", ncol=3, frameon=False, fontsize=9, labelcolor=st["ink"])
-                fig.tight_layout(rect=(0, 0.06, 1, 0.97))
+                _tight_layout(fig, rect=(0, 0.06, 1, 0.97))
                 figs.append(fig)
         return figs
 
@@ -372,12 +378,13 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
             fig.suptitle(f"{data.title}{' ' + data.type if data.type else ''} ({pset})", fontsize=11, color=st["ink"])
             same = all(p["labels"] == chunk[0]["labels"] for p in chunk)
             if same:
-                fig.tight_layout(rect=(0, 0, 0.75, 0.96))
+                _tight_layout(fig, rect=(0, 0, 0.75, 0.96))
                 _legend_right(fig, handles, line, chunk[0]["labels"], st, line_label)
             else:                                     # screened shocks differ by variable: a legend per panel
+                from ._mplfast import legend
                 for ax in axes.ravel()[:len(chunk)]:
-                    ax.legend(frameon=False, fontsize=6, ncol=2, labelcolor=st["ink"])
-                fig.tight_layout(rect=(0, 0, 1, 0.96))
+                    legend(ax, frameon=False, fontsize=6, ncol=2, labelcolor=st["ink"])
+                _tight_layout(fig, rect=(0, 0, 1, 0.96))
             figs.append(fig)
         return figs
 
@@ -388,7 +395,7 @@ def plot_shock_decomposition(decomp, model=None, var_list=None, style="pydyn", d
         ax.set_title(_decomp_title(data, panel["name"]), fontsize=11, color=st["ink"])
         ax.set_xlabel("year" if data.type == "aoa" else "period", fontsize=9, color=st["muted"])
         ax.tick_params(labelsize=9)
-        fig.tight_layout(rect=(0, 0, 0.75, 1))
+        _tight_layout(fig, rect=(0, 0, 0.75, 1))
         _legend_right(fig, handles, line, panel["labels"], st, line_label)
         figs.append(fig)
     return figs
@@ -406,9 +413,11 @@ def plot_initial_condition_decomposition(decomp, model=None, var_list=None, styl
 
 def save(figs, basename, fmt="png", dpi=150):
     """Save figures as ``basename_1.png``, ``basename_2.png``, ... and return the paths."""
+    from ._mplfast import ticks_once
     out = []
     for i, fig in enumerate(figs, 1):
         path = f"{basename}_{i}.{fmt}"
-        fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
+        with ticks_once(fig):
+            fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
         out.append(path)
     return out

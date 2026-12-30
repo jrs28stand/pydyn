@@ -34,6 +34,16 @@ def available() -> bool:
     return sys.platform.startswith("linux") and os.environ.get("PYDYN_PARALLEL", "1") != "0"
 
 
+def portable(exc):
+    """``exc``, or a RuntimeError with its text where it cannot be sent between processes."""
+    try:
+        import pickle
+        pickle.loads(pickle.dumps(exc))
+        return exc
+    except Exception:                                 # noqa: BLE001
+        return RuntimeError(f"{type(exc).__name__}: {exc}")
+
+
 def _run(i):
     fn, jobs = _JOBS
     return fn(jobs[i])
@@ -64,12 +74,7 @@ def _eval_one(point):
     try:
         return True, _EVAL(point)
     except Exception as exc:                          # noqa: BLE001 - handed to the parent
-        try:
-            import pickle
-            pickle.loads(pickle.dumps(exc))
-        except Exception:                             # noqa: BLE001
-            exc = RuntimeError(f"{type(exc).__name__}: {exc}")
-        return False, exc
+        return False, portable(exc)
 
 
 class EvalPool:

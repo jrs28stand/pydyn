@@ -2179,7 +2179,8 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     solution when the parameters they depend on have not changed (when only shock or measurement-error variances move,
     as in finite-difference gradients and Hessians). The results are identical to recomputing; ``False`` recomputes at
     every evaluation, as Dynare does. ``parallel_workers`` (pydyn extension): processes for the independent
-    MCMC chains (default: automatic, on Linux; 1 runs them one after the other); the draws are the same.
+    MCMC chains (default: automatic, on Linux; 1 runs them one after the other); the draws are the same. With 2 or more,
+    the figure files of a statement (``nograph=False``) are drawn by as many processes too; the files are the same.
     ``heteroskedastic_steady_state_gain`` (pydyn extension, default false as in Dynare): with ``heteroskedastic_filter``,
     let the Kalman filter switch to its steady-state gain once the shock variances stay constant to the end of the
     sample; faster, and the likelihood moves by the ``riccati_tol`` approximation.
