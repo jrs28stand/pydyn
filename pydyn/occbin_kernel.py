@@ -44,8 +44,8 @@ def _library():
         if L is not None:
             B = _ck._numpy_blas()
             L.pydyn_occ_set.restype = None
-            L.pydyn_occ_set.argtypes = [_vp] * 2
-            L.pydyn_occ_set(ctypes.cast(B.scipy_dgesv_64_, _vp), ctypes.cast(B.scipy_dgetrf_64_, _vp))
+            L.pydyn_occ_set.argtypes = [_vp] * 3
+            L.pydyn_occ_set(ctypes.cast(B.scipy_dgesv_64_, _vp), ctypes.cast(B.scipy_dgetrf_64_, _vp), ctypes.cast(B.scipy_dtrsm_64_, _vp) if hasattr(B, "scipy_dtrsm_64_") else None)
             L.pydyn_occ_new.restype = _vp
             L.pydyn_occ_new.argtypes = [_i] * 5 + [_vp, _i, _vp, _i] + [_vp] * 7 + [_q, _vp]
             L.pydyn_occ_free.restype = None

@@ -55,7 +55,12 @@ typedef void (*getrf_t)(bint *, bint *, double *, bint *, bint *, bint *);
 typedef void (*call_t)(int what, double *x);             /* numpy's log (what = 0, x[0]) and _engine's combination of `what` likelihoods */
 static gesv_t f_gesv;
 static getrf_t f_getrf;
-void pydyn_occ_set(void *gesv, void *getrf) { f_gesv = (gesv_t)gesv; f_getrf = (getrf_t)getrf; }
+typedef void (*trsm_t)(const char *, const char *, const char *, const char *, bint *, bint *, const double *, const double *, bint *, double *, bint *,
+                       size_t, size_t, size_t, size_t);
+static trsm_t f_trsm;
+void pydyn_occ_set(void *gesv, void *getrf, void *trsm) { f_gesv = (gesv_t)gesv; f_getrf = (getrf_t)getrf; f_trsm = (trsm_t)trsm; }
+void pydyn_blas_gemm(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc);
+enum { BIG = 20 };                                       /* states from which on numpy's dgemm pays */
 
 enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3, EXPLODED = -4 };   /* EXPLODED: the rule of a guess is too large (options max_rule_size) */
 enum { TOO_LARGE = 314 };                               /* the error code of a period whose regime guess has such a rule (pydyn's own) */
@@ -241,7 +246,7 @@ occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int n
     o->depth *= 2;
     size_t N = (size_t)n, X = N + (size_t)nx + 1;
     o->work = (double *)xmalloc(sizeof(double) * (6 * N * N + 4 * N * X + 8 * N + 64));
-    o->red = (double *)xmalloc(sizeof(double) * (2 * N * N + N * X + N));
+    o->red = (double *)xmalloc(sizeof(double) * (2 * N * N + 2 * N * X + N));
     o->piv = (bint *)xmalloc(sizeof(bint) * (N + 1));
     node_t *v = new_node(o, -1, 0);
     for (int i = 0; i < n; i++) {
@@ -393,8 +398,13 @@ static int solve_reduced(occ_t *o, const reg_t *g, const node_t *u, double *X)
     const int n = o->n, nx = o->nx, m = o->m, ns = n - m;
     bint M = m, nr = m + nx + 1, info = 0;
     double *G = o->red, *S = G + n * m, *xs = S + m * m, *h = xs + (size_t)m * (size_t)(m + nx + 1);
+    const int big = m >= BIG, nf = g->nf;
     memcpy(G, g->Gq, sizeof(double) * (size_t)(n * m));
-    for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Aq, u->Tq + j * o->nq, g->fq, G + j * n);
+    if (big && nf) {                                     /* G += Aq T_next(f, :) */
+        double *restrict F = h + n;
+        for (int j = 0; j < m; j++) { const double *t = u->Tq + j * o->nq; for (int l = 0; l < nf; l++) F[j * nf + l] = t[g->fq[l]]; }
+        pydyn_blas_gemm(0, 0, n, m, nf, 1.0, g->Aq, n, F, nf, 1.0, G, n);
+    } else for (int j = 0; j < m; j++) add_columns(n, nf, g->Aq, u->Tq + j * o->nq, g->fq, G + j * n);
     memcpy(X, g->Cq, sizeof(double) * (size_t)(n * m));
     memcpy(X + n * m, g->Jq, sizeof(double) * (size_t)(n * nx));
     double *d = X + n * (m + nx);
@@ -404,6 +414,19 @@ static int solve_reduced(occ_t *o, const reg_t *g, const node_t *u, double *X)
     for (int j = 0; j < nr; j++) memcpy(xs + j * m, X + j * n + ns, sizeof(double) * (size_t)m);
     f_gesv(&M, &nr, S, &M, o->piv, xs, &M, &info);
     if (info != 0) return 0;
+    if (big && ns && f_trsm) {                           /* the same for all columns together */
+        const double one = 1.0;
+        bint N = n, NS = ns;
+        pydyn_blas_gemm(0, 0, ns, (int)nr, m, -1.0, G, n, xs, m, 1.0, X, n);
+        f_trsm("L", "U", "N", "N", &NS, &nr, &one, g->Rq, &N, X, &N, 1, 1, 1, 1);
+        for (int j = 0; j < nr; j++) {
+            double *x = X + j * n;
+            const double *z = xs + j * m;
+            memcpy(h, x, sizeof(double) * (size_t)ns);
+            for (int i = 0, k = 0; i < n; i++) x[i] = o->sidx[i] < 0 ? h[k++] : z[o->sidx[i]];
+        }
+        return 1;
+    }
     for (int j = 0; j < nr; j++) {                       /* Rq x_other = upper rows - G x_states */
         double *x = X + j * n;
         const double *z = xs + j * m;
@@ -1334,8 +1357,6 @@ static int step_fast(const pkf_t *c, step_t *s)
     return 0;
 }
 
-void pydyn_blas_gemm(int ta, int tb, int m, int n, int k, double al, const double *A, int lda, const double *B, int ldb, double be, double *C, int ldc);
-enum { BIG = 20 };                                       /* states from which on numpy's dgemm pays */
 
 /* The update with the rule of a node: Tc (mm x m, by columns: states s), R (mm x nx, by columns), C */
 CLONES
