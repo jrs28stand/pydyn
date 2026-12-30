@@ -84,7 +84,8 @@ Every period costs a pass through the earlier periods with matrices of the size 
 skewness dimension that has not been pruned (700 to 1,600 here): 1.4 -> 0.11 s per likelihood with three skewed shocks, 37 -> 0.17 s
 with seven. The smoother gains in the same way (three skewed shocks, 80 quarters: 10 -> 0.34 s; 230 quarters: 4 s).
 With 60 quarters the old smoother's states moved by 3e-3 under a change of one unit in the last place, now by 5e-10.
-Octave mode and `PYDYN_REGROUP=0` keep Dynare's formulas.
+This is the bug [`skew-filter-singular-inverse`](DYNARE_BUGS.md#dynare-bug-skew-filter-singular-inverse): `replicate_dynare_bugs=True` keeps Dynare's formulas.
+Octave mode uses them where the matrix is not singular.
 
 ## What is refused
 

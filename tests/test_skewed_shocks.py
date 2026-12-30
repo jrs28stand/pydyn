@@ -866,3 +866,25 @@ def test_smoother_with_many_dimensions(default_mode):
     """1200 dimensions: the distribution function is below the smallest double, its logarithm is not."""
     out = sk.kalman_smoother(*_many_variables(2, smpl=300), prune_tol=1e-6)
     assert all(np.isfinite(x).all() for x in out)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_singular_inverse_is_a_registered_bug(exact):
+    """skew-filter-singular-inverse: corrected in both modes, Dynare's formulas on request; no word where the matrix is regular."""
+    prev = rl.set_exact(exact)
+    try:
+        for f in (sk.kalman_filter, sk.kalman_smoother):
+            args = _many_variables(1, smpl=40)
+            with pytest.warns(DB.DynareBugWarning, match="skew-filter-singular-inverse"):
+                new = f(*args)
+            with pytest.warns(DB.DynareBugWarning, match="skew-filter-singular-inverse") as w:
+                old = f(*args, replicate=True)
+            assert any("REPRODUCING" in str(i.message) for i in w)
+            assert not np.array_equal(new[0], old[0])
+            np.testing.assert_allclose(new[0], old[0], rtol=1e-2, atol=1e-2)
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                f(*_system(0, smpl=25))
+            assert not any("skew-filter-singular-inverse" in str(i.message) for i in w)
+    finally:
+        rl.set_exact(prev)

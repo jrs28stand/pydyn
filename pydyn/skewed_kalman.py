@@ -192,6 +192,21 @@ def _stream(rng, mvnlogcdf):
     return rng
 
 
+def _without_inverse(al, a, P, T, S_e, predicted, mvnlogcdf, transform, replicate):
+    """Whether to work with the joint moments.  Dynare's formulas invert the variance of all endogenous variables in every period; with more of
+    them than states and shocks it is singular, and the rounding errors grow (bug skew-filter-singular-inverse)."""
+    if transform or mvnlogcdf != _sn.MENDELL:
+        return False
+    V = np.asarray(P, float) if predicted else T @ P @ T.T + S_e
+    singular = False
+    if np.isfinite(V).all():
+        s = np.linalg.svd(V, compute_uv=False)
+        singular = bool((s <= 1e-10 * s[0]).any())
+    if singular and dynare_bug("skew-filter-singular-inverse", replicate):
+        return False
+    return not replicate and (singular or bool(_rl.regroup()))
+
+
 def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, rescale=False, prune_tol=0.01, mvnlogcdf=_sn.MENDELL,
                   transform=False, rng=None, predicted=False, replicate=False):
     """``[LIK, LIKK]`` of ``kalman_filter_pruned_skewed.m`` started from a normal state at ``(a, P)`` in period 0: minus the log
@@ -203,7 +218,7 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
     observations is a prediction only, with a density of 1.
 
     ``z``: positions of the observed variables in the state vector; ``H`` the covariance matrix of the measurement errors
-    (0 or a matrix); ``transform``: ``rank_deficiency_transform``; ``replicate``: Dynare's bugs (``mvnlogcdf='mvncdf'`` only)."""
+    (0 or a matrix); ``transform``: ``rank_deficiency_transform``; ``replicate``: Dynare's bugs."""
     al = _sn.algebra()
     pp, smpl = Y.shape
     n = T.shape[0]
@@ -217,16 +232,17 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
     else:
         GS_e = al.mul(G_e, S_e)
         D22 = D_e + al.mul(GS_e, G_e.T)
+    moments = _without_inverse(al, a, P, T, S_e, predicted, mvnlogcdf, transform, replicate)
     if not transform and mvnlogcdf in (_sn.MENDELL, _sn.MVNCDF):
         cdf = 0 if mvnlogcdf == _sn.MENDELL else 5 if replicate else 2
         out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, _rl.regroup(), seen,
-                                     predicted)
+                                     predicted, moments)
         if isinstance(out, str):
             dynare_bug("skew-mvncdf-columns", replicate)
             out = False
         if out is not None:
             return (math.inf, None) if out is False else (-1 * float(_sn._seq(out[presample:])), -1 * out)
-    if not transform and mvnlogcdf == _sn.MENDELL and _rl.regroup():
+    if moments:
         return _filter_moments(Y, a, P, T, z, np.zeros((pp, pp)) + H, mu_e, S_e, GS_e, D22, nu_e, presample, kalman_tol, rescale, prune_tol, seen, predicted)
     rng = _stream(rng, mvnlogcdf)
     Zall, Hall = np.zeros((pp, n)), np.zeros((pp, pp)) + H
@@ -525,7 +541,7 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     D22 = D_e + al.mul(GS_e, G_e.T)
     iRR = _inv(al, al.mul(R.T, R))
     A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
-    if not replicate and mvnlogcdf == _sn.MENDELL and _rl.regroup():
+    if _without_inverse(al, a, P, T, S_e, Q is not None, mvnlogcdf, False, replicate):
         alphahat, etahat, alphahat0, m1, S1 = _smoother_moments(Y, np.asarray(a, float), np.asarray(P, float), T, R, z, csn, np.zeros((pp, pp)) + H, eta,
                                                                 GS_e, D22, prune_tol, seen, Q, note)
         if Q is not None:

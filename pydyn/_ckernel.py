@@ -1989,11 +1989,13 @@ def _svd_work(fn, n):
     return k
 
 
-def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False):
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False,
+                  moments=False):
     """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
     leaves the filter (``"columns"`` where it does because of two skewness dimensions in Octave's mvncdf), or None when the Python code has to run.
     ``seen`` (as ``Y``): True where there is an observation, None for complete data;
-    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0."""
+    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0;
+    ``moments``: from the joint moments, without the inverse of the states' variance that Dynare's formulas take."""
     L = _lib if _tried else lib()
     if L is None:
         return None
@@ -2011,7 +2013,7 @@ def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, resc
         nseen = np.ascontiguousarray(seen.sum(axis=0), dtype=np.int32)
         rows = np.asfortranarray(np.argsort(~seen, axis=0, kind="stable"), dtype=np.int32)       # the observed ones first
     seen_at = [None if x is None else _addr(x) for x in (nseen, rows)]
-    if fast and cdf == 0:                              # the same filter in the space of the states (_ckernels/csn_ss.c)
+    if moments and cdf == 0:                           # the same filter in the space of the states (_ckernels/csn_ss.c)
         W, Ce, nu = F2[3], F2[4], F2[5]
         off = Ce - np.diag(np.diag(Ce))
         # a normal shock: its skewness dimensions multiply both distribution functions by the same number
