@@ -1,0 +1,2 @@
+data from the GRID solution, NETWORK in the ensemble filter
+ e (20 sets) median estimate / truth: GAMMAC 1.01 RHO 1.01 RHOM 0.94 M 0.98 su 1.00 sv 0.92 sm 1.03 | typical error 6% | rmse GAMMAC 12% | ll above truth 4 | coverage 0.91

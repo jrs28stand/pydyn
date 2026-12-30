@@ -1,0 +1,11 @@
+step 3000 loss 7.51e-07 rms residual 0.087% of c, 203 s, slack 0.80
+step 6000 loss 1.10e-06 rms residual 0.105% of c, 472 s, slack 0.79
+step 9000 loss 3.63e-07 rms residual 0.060% of c, 783 s, slack 0.78
+step 12000 loss 1.90e-07 rms residual 0.044% of c, 1141 s, slack 0.79
+step 15000 loss 1.16e-07 rms residual 0.034% of c, 1493 s, slack 0.76
+step 18000 loss 1.10e-07 rms residual 0.033% of c, 1808 s, slack 0.79
+step 21000 loss 7.62e-08 rms residual 0.028% of c, 2151 s, slack 0.77
+step 24000 loss 6.64e-08 rms residual 0.026% of c, 2468 s, slack 0.78
+step 27000 loss 5.76e-08 rms residual 0.024% of c, 2785 s, slack 0.78
+step 30000 loss 5.03e-08 rms residual 0.022% of c, 3155 s, slack 0.79
+params: 3156 s; error in c %: mean -0.002 abs 0.018 99% 0.134; b abs 0.032; slack 0.724 against 0.795 (0.737 above 0.002)
