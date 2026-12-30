@@ -442,12 +442,14 @@ def first_period(run, type_, periods):
     return sample, True
 
 
-def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True, added=0, groups=None):
+def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True, added=0, groups=None, shown=True):
     """What plot_shock_decomposition.m hands to graph_decomp for the variables ``i_var`` (1-based rows of the stored
     decompositions, named ``rows``, with steady states ``ss``): a dict with ``z`` (variables, components + 1, periods),
     ``ss``, ``names``, ``first`` (the first date), ``suffix`` (added to the figure name) and ``sample_end``: the last date of the
     sample when the last ``added`` periods come from forecast_periods (for type=aoa the last year whose fourth quarter is in it).
-    ``groups`` (:class:`Groups`): the components are these; ``labels`` holds their names."""
+    ``groups`` (:class:`Groups`): the components are these; ``labels`` holds their names.  ``skip``: how many of the first periods
+    are not shown, for each variable (type=aoa: a growth rate starts a year after a level).  ``shown``: False where nothing is drawn or
+    written, so that only the checks matter."""
     opt = run.opt
     type_ = str(opt("plot_shock_decomp.type", "") or "")
     if type_ not in ("", "qoq", "yoy", "aoa"):
@@ -508,6 +510,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
         z = _diff(z)
         s = s * 0
     init_date, end_date = date_option("plot_shock_decomp.plot_init_date"), date_option("plot_shock_decomp.plot_end_date")
+    default_start = False                                             # type=aoa: Dynare's own first year
     if type_ == "yoy":
         z = z[:, :, :-3] + z[:, :, 1:-2] + z[:, :, 2:-1] + z[:, :, 3:]
         initial = initial + 3
@@ -521,7 +524,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
         if realtime == 0:
             t0 += 3
             if init_date is None:
-                init_date = initial + t0
+                init_date, default_start = initial + t0, True
         if entries is not None:
             if realtime == 0:
                 out, labels, sss = [], [], []
@@ -559,6 +562,14 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
         return dict(z=z, ss=s, names=list(names), first=initial, suffix=suffix, sample_end=sample_end, labels=src.labels)
     a, b = 0, z.shape[2]
     start = initial
+    skip = np.zeros(z.shape[0], int)
+    if default_start and shown:
+        # initial + t0 is the quarter after the first full year (t0 counts from 1), which is right for growth rates only
+        dynare = init_date.time - initial.time
+        has = ~np.isnan(z[:, -1, :])
+        begin = np.minimum(np.where(has.any(axis=1), has.argmax(axis=1), dynare), dynare)
+        if (begin < dynare).any() and not dynare_bug("aoa-decomposition-first-year-dropped", replicate):
+            init_date, skip = initial + int(begin.min()), begin - begin.min()
     for d in (init_date, end_date):
         if d is not None and d.freq != initial.freq:
             raise _stop("plot_init_date / plot_end_date do not have the frequency of the decomposition's dates")
@@ -592,4 +603,8 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
             b = hit + 1
     if nothing:
         return None
-    return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix, sample_end=sample_end, labels=src.labels)
+    for name, k in zip(names, skip):
+        if a + k >= b:
+            warnings.warn(f"plot_shock_decomposition: {name} has no value in the plotted years ({start} to {initial + (b - 1)}): there is "
+                          "nothing to plot", stacklevel=2)
+    return dict(skip=skip, z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix, sample_end=sample_end, labels=src.labels)

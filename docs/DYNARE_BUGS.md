@@ -2268,6 +2268,25 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
 
+<a id="dynare-bug-aoa-decomposition-first-year-dropped"></a>
+## The first year of the annual decompositions (`aoa-decomposition-first-year-dropped`)
+
+Without `plot_init_date`, `plot_shock_decomposition.m` (line 475) starts the figures of `type=aoa` in the year of `initial_date + t0`. `t0` is the position of the last
+quarter of the first full year, counted from 1, so the sum is the quarter after it: the figure starts a year late. For growth rates (`q2a.plot=1`, the default of `q2a`)
+that is right, because the growth of the first full year needs the year before it. Annual levels (`q2a.plot=2`) and variables that are annual in the model (no `q2a`) lose a
+year that has a value. In Octave, with a sample from 2000Q1 all these figures start in 2001; from 2000Q2, 2000Q3 or 2000Q4 in 2002.
+
+pydyn starts each figure and spreadsheet in the first year with a value:
+
+| Sample starts in | growth | levels (sums over the quarters) | annual in the model |
+|---|---|---|---|
+| 2000Q1 | 2001 | 2000 | 2000 |
+| 2000Q2 to 2000Q4 | 2002 | 2001 | 2000 |
+
+A variable that is annual in the model shows its value in the last quarter of each year (manual), and the first of these is in 2000 in both cases. With `q2a.plot` other than 1 and 2,
+which gives a figure of the level and one of the growth rate, each starts in its own first year. A `plot_init_date` counts as before; realtime decompositions start in their
+first year in Dynare too. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-detail-plot-short-range-stops"></a>
 ## `detail_plot` over a short range (`detail-plot-short-range-stops`)
 
