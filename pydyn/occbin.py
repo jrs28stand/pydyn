@@ -312,9 +312,17 @@ class Occbin:
 
     # Limit (bytes) of the memoised rules of one Occbin object: the store below and that of the compiled solver (occbin_kernel.Core)
     # together.  Both are only stores: a full one is emptied and fills again, and a rule computed again has the same bits.  Ordinary runs
-    # need a few MB; extreme parameter vectors make tens of thousands of rules in one likelihood.  0 switches the memo off (and the
-    # compiled solver with it).
-    rule_memo_bytes = _memo_default = 128 * 2 ** 20
+    # need a few MB; extreme parameter vectors make tens of thousands of rules in one likelihood.  None: 128 MB, in Octave
+    # mode 256 MB (there every period of a path needs the full matrices).  0 switches the memo off (and the compiled solver with it).
+    rule_memo_bytes = None
+
+    @property
+    def memo_limit(self) -> int:
+        """``rule_memo_bytes``, or its default for the present mode."""
+        if self.rule_memo_bytes is None:
+            from . import reflapack
+            return (128 if reflapack.regroup() else 256) * 2 ** 20
+        return int(self.rule_memo_bytes)
 
     def _empty_rules(self):
         self._rule_trie = {}                          # (parent node, regime code) -> node
@@ -354,7 +362,7 @@ class Occbin:
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
                 size = sum(a.nbytes for a in rule)
                 if room is None:                       # what the compiled solvers leave
-                    room = self.rule_memo_bytes
+                    room = self.memo_limit
                     room -= sum(c.leave(room) for c in self.__dict__.get("_occ_cores", {}).values() if c is not None)
                 if node is not None and self._rule_bytes + size <= room:
                     nodes.append(rule)

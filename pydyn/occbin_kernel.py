@@ -198,7 +198,7 @@ class Core:
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
         self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, len(leads), leads.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
-                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, int(ob.rule_memo_bytes),
+                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, ob.memo_limit,
                                  ctypes.cast(self._cb, _vp))
         self._keep, self._rules, self._regimes, self._nodes = {}, {0: (ob.P, ob.Q, np.zeros(n))}, {0: (((0,), (1,)),) * k}, {}
         self._nodes[self._regimes[0]] = 0
@@ -225,7 +225,7 @@ class Core:
         """A new call starts: rules that an earlier one had from Python may go.  ``Occbin.rule_memo_bytes`` is the limit of this store and
         that of ``Occbin.rules`` together: here what the latter leaves, but it leaves half at least."""
         ob = self.ob
-        limit, other = int(ob.rule_memo_bytes), ob.__dict__.get("_rule_bytes", 0)
+        limit, other = ob.memo_limit, ob.__dict__.get("_rule_bytes", 0)
         if other > limit // 2:
             ob._empty_rules()
             other = 0
@@ -360,14 +360,14 @@ class Core:
 def core(ob):
     """The :class:`Core` of ``ob`` for the present mode, or None."""
     exact = not _rl.regroup()
-    if getattr(ob, "_memo_default", None) is None:           # another class than occbin.Occbin
+    if not hasattr(ob, "memo_limit") or ob.memo_limit <= 0:  # another class than occbin.Occbin; no memo
         return None
     kept = ob.__dict__.setdefault("_occ_cores", {})
-    if exact in kept and ob.rule_memo_bytes > 0:
+    if exact in kept:
         return kept[exact]
     out = None
     L = _library() if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") != "0" else None
-    if (L is not None and ob.rule_memo_bytes > 0 and 2 <= ob.n <= 256 and ob.n_exo >= 1
+    if (L is not None and 2 <= ob.n <= 256 and ob.n_exo >= 1
             and all(x.dtype == np.float64 and x.flags.c_contiguous and x.flags.aligned for x in (ob.P, ob.Q)) and np.isfinite(ob.P).all()):
         prog = _programs(ob.model)
         if prog is not None:
