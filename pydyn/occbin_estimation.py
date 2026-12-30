@@ -313,6 +313,8 @@ class OccbinEstimation(Estimation):
         # the options written in the file's estimation statements (model.options of a run of pydyn.dynare() also holds defaults)
         given = {k for st in getattr(self.model, "statements", ()) or () if st.get("statementName") == "estimation"
                  for k in (st.get("options") or {})}
+        from .options import written_matlab_options
+        given |= {k for k in written_matlab_options(self.model) if k.startswith("particle.")}          # options_.particle.x = ... lines
         particle = sorted(k for k in given if k.startswith("particle.") or k in ("nonlinear_filter_initialization", "pruning"))
         if particle:
             warn_outer(", ".join(particle) + f": settings of Dynare's nonlinear particle filters, not used by obc_filter='{filt}' "

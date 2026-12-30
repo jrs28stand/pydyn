@@ -351,6 +351,7 @@ _NUMBERS = {"mom.se_tolx", "mom.weighting_matrix_scaling_factor", "add_tiny_numb
 class MethodOfMomentsMixin:
     #: the options of the method_of_moments statement that is running (mom.run called from MATLAB code: none)
     _mom_given = ()
+    _mom_statement = None
     #: what ``mom.run`` printed in this run (the last ``method_of_moments`` last)
     _mom_text = ()
 
@@ -422,10 +423,11 @@ class MethodOfMomentsMixin:
             o = R.struct_set(o, key, R.option_value(val, key))
         self.pull()
         self._mom_given = tuple(st.get("options") or ())
+        self._mom_statement = st
         try:
             self.vars["options_mom_"] = self._mom_run(o)
         finally:
-            self._mom_given = ()
+            self._mom_given, self._mom_statement = (), None
 
     def method_of_moments(self, mom_method, **opts):
         """``method_of_moments(mom_method = ..., ...)`` from Python, with the option names of the .mod file's command."""
@@ -633,10 +635,16 @@ class MethodOfMomentsMixin:
 
     def _mom_unused(self, o, method, bayesian, mcmc):
         """Say which options and blocks of the file this command does not read."""
-        from .option_policy import MOM_UNUSED_BLOCKS, mom_no_effect
+        from .option_policy import MOM_UNUSED_BLOCKS, mom_no_effect, mom_unread_lines
+        from .options import written_matlab_options
+        optimizers = [int(v) for v in o["optimizer_vec"].items if not isinstance(v, str)]
         for text in mom_no_effect(self._mom_given, method, float(o["order"]), bayesian, mcmc, _true(o["cova_compute"]), not self._mom_rep,
-                                  [int(v) for v in o["optimizer_vec"].items if not isinstance(v, str)]):
+                                  optimizers):
             self._mom_warn(text)
+        if self._mom_statement is not None:                                   # (mom.run from MATLAB code has its own struct)
+            text = mom_unread_lines(written_matlab_options(self.model, before=self._mom_statement), optimizers)
+            if text:
+                self._mom_warn(text)
         blocks = [k for k in MOM_UNUSED_BLOCKS if self.model.declared.of_kind(k)]
         R = _R()
         if not _empty(self.M_.get("endo_histval", R.empty())):

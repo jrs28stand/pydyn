@@ -16,6 +16,12 @@ A port of Dynare 7.2's toolbox `matlab/+mom`, function by function. The .mod fil
 Options of another estimator (for example `burnin` with GMM, `first_obs` with IRF matching), sampler options without sampling,
 and the blocks `filter_initial_state`, `histval`, `heteroskedastic_shocks` and shocks with `periods` change nothing, as in
 Dynare: a warning names them. `observation_trends` stops the command, as in Dynare.
+The same holds for `options_.x = ...` lines that name an option of `method_of_moments`: the command takes its settings from
+its own options, not from `options_`.
+
+Calibrated measurement errors (`shocks; var y; stderr 0.3; end;` with `y` observed) are part of GMM's model moments, as of
+SMM's simulation; Dynare 7.2 leaves them out of GMM's
+([DYNARE_BUGS.md](DYNARE_BUGS.md#dynare-bug-mom-gmm-calibrated-measurement-error)).
 
 ## Matching impulse responses
 

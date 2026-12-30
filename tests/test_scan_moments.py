@@ -299,3 +299,19 @@ def test_gmm_statistics_follow_the_corrected_moments(tmp_path):
     a, b = ([r["gmm_std_at_mode"]["parameters"][k] for k in ("rho", "a")] for r in runs)
     np.testing.assert_allclose(a, b, rtol=1e-4)
     assert runs[0]["J_test"]["j_stat"] == pytest.approx(runs[1]["J_test"]["j_stat"])
+
+
+def test_options_lines_that_method_of_moments_does_not_read_are_said(tmp_path):
+    plain, said = mom(tmp_path, "gmm")
+    lines = "options_.order=2; options_.mom.penalized_estimator=true; options_.nograph=1;\noptions_.solve_tolf=1e-9;"
+    other, said = mom(tmp_path, "gmm", pre=lines)
+    assert [t for t in said if "options_." in t] == [
+        "method_of_moments: options_.order, options_.mom.penalized_estimator, options_.nograph: no effect in Dynare 7.2 or in "
+        "pydyn: these settings are taken from the statement's own options only"], said
+    assert np.array_equal(plain.oo_["mom"]["model_moments"], other.oo_["mom"]["model_moments"])
+
+
+@pytest.mark.parametrize("filt", ["particle", "enkf"])
+def test_bound_filters_name_the_particle_options_of_matlab_lines(tmp_path, filt):
+    said = bound(tmp_path, filt, "options_.particle.number_of_particles=7;")[1]
+    assert any(t.startswith("particle.number_of_particles: settings of Dynare's nonlinear particle filters") for t in said), said

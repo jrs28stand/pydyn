@@ -399,11 +399,14 @@ def matlab_option(model, path, before=None, default=None):
     return default if value is None else value
 
 
-def written_matlab_options(model) -> list:
+def written_matlab_options(model, before=None) -> list:
     """The dotted names ``x`` of the ``options_.x = ...`` lines that the user's file itself holds, in the order written
-    (``matlab_options`` also holds the defaults of the structs a session fills, such as ``particle``)."""
+    (``matlab_options`` also holds the defaults of the structs a session fills, such as ``particle``).  ``before``: a statement of
+    ``model.statements``; only the lines above it."""
     found = {}
     for st in getattr(model, "statements", ()):
+        if st is before:
+            break
         if st.get("statementName") == "native":
             for hit in re.finditer(r"(?:^|[;,])\s*options_\.([A-Za-z]\w*(?:\.\w+)*)\s*=(?!=)", str(st.get("string", "")), re.M):
                 found[hit.group(1)] = None

@@ -823,6 +823,22 @@ _MOM_CHOICES = {"lyapunov": {"doubling": "lyapunov_db", "fixed_point": "lyapunov
                 "dr": {"cycle_reduction": "dr_cycle_reduction", "logarithmic_reduction": "dr_logarithmic_reduction", "default": None}}
 
 
+#: options of method_of_moments that mom/default_option_mom_values.m or run.m also take from options_
+_MOM_FROM_OPTIONS = frozenset({"xls_sheet", "xls_range", "bandpass.indicator"})
+
+
+def mom_unread_lines(written, optimizers=()):
+    """The message about ``options_.x = ...`` lines of the file that name an option of method_of_moments, which reads it from the
+    statement only (mom.run starts from options_mom_, not from options_); None if there is none."""
+    names = set(MOM_OPTION_FIELDS.values()) | SPECS["method_of_moments"]["honoured"]
+    taken = _MOM_FROM_OPTIONS | ({"mh_jscale"} if 6 in optimizers else set())
+    given = [k for k in written if (k in names or k.startswith("mom.")) and k not in taken]
+    if not given:
+        return None
+    return ("method_of_moments: " + ", ".join("options_." + k for k in given) + ": no effect in Dynare 7.2 or in pydyn: these "
+            "settings are taken from the statement's own options only")
+
+
 def mom_option_names(mom_method, options):
     """The options of ``method_of_moments`` with the manual's names as the preprocessor's JSON holds them (for
     ``Results.method_of_moments``)."""
