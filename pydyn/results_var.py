@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from . import matlab as _ml
 from . import pac as _pac
 from . import submodels as _sub
@@ -439,11 +440,19 @@ class VarModelMixin:
             ids = ids + 1
         horizon = _flt(ve["horizon"])
         n = C.shape[0]
-        alpha = np.zeros(n)
-        alpha[ids - 1] = _flt(expr["constants"])
-        eparams = _flt(expr["params"])
+        # update_parameters.m: each term of the expression is constant * M_.params(params) (params NaN: the constant alone)
+        constants, eparams = _flt(expr["constants"]), _flt(expr["params"])
         sel = ~np.isnan(eparams)
-        alpha[ids[sel] - 1] = eparams[sel]
+        weights = constants.copy()
+        weights[sel] *= self._params()[eparams[sel].astype(int) - 1]
+        alpha = np.zeros(n)
+        np.add.at(alpha, ids - 1, weights)
+        dyn = np.zeros(n)                  # Dynare: the parameter's index as the weight, the constant dropped, the last term wins
+        dyn[ids - 1] = constants
+        dyn[ids[sel] - 1] = eparams[sel]
+        if not np.array_equal(dyn, alpha, equal_nan=True) and dynare_bug(
+                "var-expectation-parameter-index", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            alpha = dyn
         try:
             par = _vm.var_expectation_parameters(C, alpha.reshape(1, -1), discount, horizon, timeshift).ravel()
         except _vm.VarModelError as exc:

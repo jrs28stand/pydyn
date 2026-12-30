@@ -2642,3 +2642,13 @@ model. Octave 8.4 / Dynare 7.2 on a three-equation model with `stoch_simul(order
 no `oo_.irfs`. `options_.k_order_solver` then stays 1, so the next `stoch_simul(order=1,periods=200)` fails in the same way and
 leaves no `oo_.endo_simul`. pydyn solves; only this parameter is exempt, any other NaN parameter still stops.
 `replicate_dynare_bugs=True` reproduces Dynare, the later order-1 command included. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-var-expectation-parameter-index"></a>
+## `var_expectation` with a parameter in the expression (`var-expectation-parameter-index`)
+
+`+var_expectation/update_parameters.m` sets `alpha(...) = expr.params(...)`: the index of the parameter in `M_.params` becomes the weight,
+and `expr.constants` (the number that multiplies the parameter, with its sign) is dropped. Octave 8.4 / Dynare 7.2, `w = 0.25` the fifth
+parameter, a VAR with `a=.7 b=.1; c=.2 d=.5`, `beta=.95`: `expression = w*x + 2*y`, horizon 1, gives the weights 3.705, 1.425 (right:
+0.54625, 0.97375); `x - w*y`, horizon 2:4, gives 3.8193, 2.5939 (right: 0.88239, 0.16400). A variable with two terms (`w*y - y`) keeps
+one of them for the same reason. pydyn takes `expr.constants .* M_.params(expr.params)` and adds the terms of a variable;
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.

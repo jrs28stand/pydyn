@@ -42,6 +42,10 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("var-expectation-parameter-index",
+       "var_expectation/update_parameters.m takes a parameter's index in M_.params as its value and drops the constant that "
+       "multiplies it (and keeps one term where a variable has several): the reduced form weights of an expression with a "
+       "parameter are wrong"),
     _b("osr-discount-factor-blocks-order-3",
        "a file with osr has the preprocessor's parameter optimal_policy_discount_factor, NaN until osr runs, and "
        "k_order_perturbation refuses any NaN parameter: every stoch_simul at order 3 or with k_order_solver before it fails "

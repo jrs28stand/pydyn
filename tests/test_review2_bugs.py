@@ -49,3 +49,39 @@ def test_osr_parameter_stops_order_3_and_what_follows_under_replicate(tmp_path):
     with pytest.warns(DynareBugWarning):
         r = _run(tmp_path, _OSR, replicate=True)
     assert not r.vars["had"] and r.vars["k"] == 1 and r.vars["n"] == 0
+
+
+_VE = """var x y f g;
+varexo ex ey;
+parameters a b c d w beta;
+a=.7; b=.1; c=.2; d=.5; w=.25; beta=.95;
+var_model(model_name=toto, eqtags=['X' 'Y']);
+var_expectation_model(model_name=ve1, expression=w*x+2*y, auxiliary_model_name=toto, horizon=1, discount=beta);
+var_expectation_model(model_name=ve2, expression=x-w*y, auxiliary_model_name=toto, horizon=2:4, discount=beta);
+var_expectation_model(model_name=ve3, expression=3*x+w*y-y, auxiliary_model_name=toto, horizon=1, discount=beta);
+model;
+[name='X'] x=a*x(-1)+b*y(-1)+ex;
+[name='Y'] y=c*x(-1)+d*y(-1)+ey;
+f=var_expectation(ve1)+var_expectation(ve2);
+g=var_expectation(ve3);
+end;
+var_expectation.initialize('ve1');
+var_expectation.update('ve1');
+var_expectation.initialize('ve2');
+var_expectation.update('ve2');
+var_expectation.initialize('ve3');
+var_expectation.update('ve3');
+w1=M_.params(M_.var_expectation.ve1.param_indices);
+w2=M_.params(M_.var_expectation.ve2.param_indices);
+w3=M_.params(M_.var_expectation.ve3.param_indices);
+"""
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_var_expectation_with_parameters(tmp_path, replicate):
+    with pytest.warns(DynareBugWarning, match="index in M_.params"):
+        r = _run(tmp_path, _VE, replicate=replicate)
+    got = np.array([np.ravel(r.vars[k])[1:] for k in ("w1", "w2", "w3")])
+    want = ([[3.705, 1.425], [3.819310, 2.593871], [2.945, 2.66]] if replicate else            # Octave
+            [[0.54625, 0.97375], [0.88239, 0.16400], [1.8525, -0.07125]])
+    np.testing.assert_allclose(got, want, atol=5e-6)
