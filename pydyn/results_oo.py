@@ -631,6 +631,14 @@ class CommandsMixin:
             self._info = info_vector(exc) or (9.0,)
             if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
                 self.set_oo("dr", new_dr)     # ... with oo_.dr = what resol returned
+                warnings.warn(f"{self._info_error('stoch_simul', exc)} Nothing is computed; with noprint, Dynare goes on "
+                              "without a word.")
+                if loglinear:                 # stoch_simul.m takes the logs before it returns: -Inf for a level of zero
+                    y = np.asarray(farr(self.oo_["steady_state"]), float).ravel()
+                    if np.all(y[self.log_variable_mask()] >= 0):          # (Dynare's logs of negative levels are complex)
+                        self.set_oo("dr.ys", R.col(y.copy()))             # resol.m has set dr.ys before it fails
+                        with np.errstate(divide="ignore"):
+                            self._log_steady()
                 return
             raise self._info_error("stoch_simul", exc) from None      # print_info(info, options_.noprint)
         self._info = (0.0,)

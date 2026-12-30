@@ -308,3 +308,18 @@ conditional_forecast(parameter_set=calibration, controlled_varexo=(ep), periods=
     cf = r.oo_.conditional_forecast
     x = np.ravel(cf.cond.Mean.x)
     assert x[0] == 0 and np.isnan(x[1:]).all()
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_loglinear_with_a_zero_steady_state_and_noprint_says_so(tmp_path, replicate):
+    """N18: Dynare goes on without a word, with oo_.steady_state = [-Inf; -Inf] (Octave 8.4)."""
+    (tmp_path / "m.mod").write_text("""var x y; varexo ex;
+model; x=0.5*x(-1)+ex; y=1+0.5*y(-1)+ex; end;
+shocks; var ex; stderr 1; end;
+stoch_simul(order=1, loglinear, noprint, nograph, irf=3);
+""".replace("y=1+", "y="))
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
+    assert any("not strictly positive" in str(w.message) for w in said)
+    assert np.all(np.isneginf(r.oo_.steady_state))
