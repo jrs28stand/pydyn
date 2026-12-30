@@ -283,7 +283,7 @@ def _lyap(A, Om, o, order):
 _SMALL = {2: 6, 3: 4}
 
 
-def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate_dynare_bugs=False, system=False):
+def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate_dynare_bugs=False, system=False, white=False):
     """``pruned_state_space = pruned_SS.pruned_state_space_system(M_, options_, dr, indy, nlags, 0, compute_derivs)``.
 
     ``dr``: the decision rules in Dynare's layout (``ys`` in declaration order, ``order_var``); ``indx``: the rows of the states, ``indy``:
@@ -293,7 +293,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's mistakes at order 3 (autocovariances without the covariance of later
     ``xf u u`` with the shocks of ``t``, and two in the derivatives).  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...),
-    and with ``system="only"`` nothing else."""
+    and with ``system="only"`` nothing else.  ``white``: at order 3 these matrices are those of :func:`_white_innovations`."""
     only = system == "only"
     if order > 1 and (len(indx) >= _SMALL.get(order, 0) if derivs is not None else not system) and not only and not replicate_dynare_bugs and _rl.regroup():
         bugs = []
@@ -306,7 +306,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
             from .pruned_moments import derivatives
             out = derivatives(dr, Sigma, np.asarray(indx, int), np.asarray(indy, int), order, nlags, o, derivs)
             if system:
-                out.update(pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=derivs, system="only"))
+                out.update(pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=derivs, system="only", white=white))
             return out
     octave_derivs = derivs is not None and order <= 2 and _rl.exact()
     npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
@@ -442,8 +442,9 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
                         (i7, i7, m6.rs(u ** 3, u ** 3))):
             v_.put(i, j, b)
         A, B, C, D, Vi = a.done(), b_.done(), c_.done(), d_.done(), v_.done()
+        matrices = (A, B, C, D, Vi) if not (system and white) else _white_innovations(A, B, C, D, Vi, z1, i6, vS, _kron(Vx, m22), copy=not only)
         if only:
-            return _matrices(A, B, C, D, Vi, npar)
+            return _matrices(*matrices, npar)
         Kx, _ = _commutation_rows(x * x, x)
         x_xx = E_xsxx.vec()[Kx].rs(x, x * x)                         # reshape(K_xx_x*vec(E_xsxf_xf), x, x^2)
         xxxx3 = E_xxxx.rs(x, x ** 3)
@@ -481,7 +482,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         return out
     res = {"Var_y": full(V.v), "Var_yi": []}
     if system:
-        res.update(_matrices(A, B, C, D, Vi, npar))
+        res.update(_matrices(*(matrices if order > 2 else (A, B, C, D, Vi)), npar))
     if npar:
         res["dVar_y"] = np.stack([full(m) for m in V.d], axis=-1)
         res["dVar_yi"] = []
@@ -543,6 +544,32 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         _derivatives_octave(res, derivs, S.v, indx, indy, order, nlags, options, st, A.v, B.v, C.v, D.v, Vi.v, Var_z.v, Ez.v,
                             None if tmp is None else tmp.v, first, system)
     return res
+
+
+def _white_innovations(A, B, C, D, Vi, xf, xuu, vS, V, copy=True):
+    """The state space of order 3 with white innovations.  Dynare's has ``xf(-1)*u*u`` among them (columns ``xuu``), whose mean given the
+    past is ``xf(-1)*vec(Sigma_e)``: they are correlated with the lagged state and with each other over time, and the usual formulas for the
+    spectrum and the autocovariances do not hold.  Here that mean belongs to the state's part, ``A z(-1) + B inov =
+    (A + B P) z(-1) + B (inov - P z(-1))`` with ``P`` = ``kron(I, vec(Sigma_e))`` in the columns ``xf`` and rows ``xuu``, and the same for
+    ``C`` and ``D``.  What is left, ``xf(-1)*(u*u - vec(Sigma_e))`` with the covariance ``V``, has mean zero given the past.
+    ``copy=False``: ``A``, ``C`` and ``Vi`` are overwritten."""
+    n = xf.stop - xf.start
+    P = _kron(_D(np.eye(n)), vS)
+
+    def own(M):
+        return _D(M.v.copy(), None if M.d is None else M.d.copy()) if copy else M
+
+    def with_mean(M, load):
+        add, out = load[:, xuu] @ P, own(M)
+        out.v[:, xf] += add.v
+        if add.d is not None:
+            out.d[:, :, xf] += add.d
+        return out
+    Vw = own(Vi)
+    Vw.v[xuu, xuu] = V.v
+    if V.d is not None:
+        Vw.d[:, xuu, xuu] = V.d
+    return with_mean(A, B), B, with_mean(C, D), D, Vw
 
 
 def _matrices(A, B, C, D, Vi, npar):

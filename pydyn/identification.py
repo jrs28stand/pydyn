@@ -603,6 +603,16 @@ class IdentificationWarning(UserWarning):
     pass
 
 
+#: At order 3 the innovations of Dynare's pruned state space are correlated with the lagged state, which get_jacobians.m and
+#: numerical_objective.m ignore in the spectrum: it does not integrate to the variance.  True: the spectrum of the state space with white
+#: innovations (:func:`pydyn.pruned_octave._white_innovations`).  Off (Dynare's) until it is ruled on.
+_WHITE_SPECTRUM = False
+
+
+def _white_spectrum(order, replicate_dynare_bugs):
+    return order == 3 and _WHITE_SPECTRUM and not replicate_dynare_bugs
+
+
 def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False,
                          system=True):
     """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`;
@@ -613,7 +623,7 @@ def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, or
     if derivs is not None:
         derivs = dict(derivs, dYss=np.hstack([np.zeros((derivs["dYss"].shape[0], nsc)), derivs["dYss"]]), n_shock_params=nsc)
     r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
-                      system=system)
+                      system=system, white=_white_spectrum(order, replicate_dynare_bugs))
     out = {**r, "indx": indx, "indy": indy}
     if system == "only":
         return out
