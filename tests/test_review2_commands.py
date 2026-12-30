@@ -168,3 +168,12 @@ def test_series_is_a_handle(code, changes):
     before, after = run(base)["a"], run(base + code)["a"]
     same = str(before.init) == str(after.init) and before.names == after.names and np.array_equal(before.data, after.data)
     assert same != changes
+
+
+def test_detrend_leaves_the_missing_values_alone():
+    """TB-2: ``detrend`` removes the mean of the observed values (demean.m: nanmean). Numbers of Octave 8.4."""
+    from pydyn.matlab import run
+    b = run("a = dseries([1 2;NaN 3;4 NaN;7 9;11 12], '2000Q1', {'u';'v'}); b = a.detrend(); c = a.detrend(1);")
+    nan = np.nan
+    np.testing.assert_array_equal(b["b"].data, [[-4.75, -4.5], [nan, -3.5], [-1.75, nan], [1.25, 2.5], [5.25, 5.5]])
+    assert np.isnan(b["c"].data).all()

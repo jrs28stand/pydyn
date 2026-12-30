@@ -738,7 +738,7 @@ def _detrend(ds, model=0.0):
         _fail("dseries::detrend: Second argument must be a positive integer scalar!")
     d = ds.data
     if not m:
-        return ds._with(d - _mean(ds))
+        return ds._with(d - _STATS["nanmean"](ds))        # utilities/general/demean.m: x - nanmean(x)
     x = np.ones((ds.nobs, int(m) + 1))
     x[:, 1:] = np.cumprod(np.tile(np.arange(1.0, ds.nobs + 1)[:, None], (1, int(m))), axis=1)
     return ds._with(d - x @ np.linalg.lstsq(x, d, rcond=None)[0])
