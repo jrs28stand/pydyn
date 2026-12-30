@@ -203,7 +203,7 @@ class _Snapshot:
     """The fields and the very leaf objects of a struct and of the structs below it, to find out what has been written since.  ``options_`` has
     about a hundred structs and is looked at before every statement and every command called from MATLAB code (once or more per draw of a
     user function), so the leaves are compared in C (``map``) and only the structs are walked in Python."""
-    __slots__ = ("kids", "prefixes", "keys", "lens", "vals", "_names")
+    __slots__ = ("kids", "prefixes", "structs", "keys", "lens", "vals", "_names")
 
     def __init__(self, s):
         structs, prefixes, kids = [s], [""], []
@@ -212,7 +212,7 @@ class _Snapshot:
                 kids.append((i, k))
                 structs.append(d[k])
                 prefixes.append(prefixes[i] + k + ".")
-        self.kids, self.prefixes, self._names = kids, prefixes, None
+        self.kids, self.prefixes, self.structs, self._names = kids, prefixes, structs, None
         self.keys = list(itertools.chain.from_iterable(structs))
         self.lens = list(map(len, structs))
         self.vals = list(itertools.chain.from_iterable(map(dict.values, structs)))
@@ -229,6 +229,10 @@ class _Snapshot:
         """``[(dotted name, value)]`` of the leaves of ``s`` that are not the very objects of the snapshot; None if a struct has other fields
         or another order of them, or a field has become or stopped being a struct.  The structs themselves may be others (``struct_set``
         copies them) or the same ones changed in place.  ``adopt``: the snapshot is of ``s`` afterwards (unless None is returned)."""
+        structs = self.structs
+        if s is structs[0] and list(map(len, structs)) == self.lens and all(map(operator.is_, itertools.chain.from_iterable(
+                map(dict.values, structs)), self.vals)) and list(itertools.chain.from_iterable(structs)) == self.keys:
+            return []                                        # nothing was written, the structs below included: no loop in Python
         structs = [s]
         for i, k in self.kids:
             d = structs[i].get(k)
@@ -248,6 +252,8 @@ class _Snapshot:
                     changed.append((names[j], now[j]))
             if adopt:
                 self.vals = now
+        if adopt:
+            self.structs = structs
         return changed
 
     def unchanged(self, s):
