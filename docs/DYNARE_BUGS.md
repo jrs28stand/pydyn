@@ -2268,6 +2268,13 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
 
+<a id="dynare-bug-detail-plot-short-range-stops"></a>
+## `detail_plot` over a short range (`detail-plot-short-range-stops`)
+
+`graph_decomp_detail.m` (lines 95 to 107) marks whole years on the axis and works out their distance from the first quarters (Januaries) among the plotted periods. With one or none, such
+as the four quarters 2024Q3 to 2025Q2, it stops with "index out of bound". pydyn draws, with one mark at the first quarter, or at the first period if there is none; this does not depend
+on `replicate_dynare_bugs`. Agreed by Jacob on 30 December 2026.
+
 <a id="dynare-bug-plot-decomposition-forgets-dates"></a>
 ## The decomposition figures forget the dates of the data (`plot-decomposition-forgets-dates`)
 
