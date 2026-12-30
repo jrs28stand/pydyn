@@ -1,0 +1,220 @@
+# This file is part of pydyn. Released under the GNU General Public License, version 3 or later; see LICENSE.
+# No warranty.
+"""Metropolis-Hastings chains in several processes that stop because one of the processes dies: what is kept, and how to go on.
+
+While chains run in worker processes, each writes its draws, with the state of its random numbers, a few times a second into memory that it
+shares with the main process.  When a process dies (:class:`pydyn._parallel.WorkerDied`; usually the operating system killed it because memory
+ran out) the draws of all chains up to that moment are therefore still there: ``sample()`` raises :class:`ChainsStopped`, whose
+``stopped`` is a :class:`StoppedChains` (also ``Estimation.stopped_chains``, and a file).  The same call with ``recover=`` that object or file
+goes on from there and gives the numbers of a run that was never stopped."""
+from __future__ import annotations
+
+import json
+import mmap
+import os
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from ._parallel import WorkerDied, how_it_ended, map_forked
+from .estimation import EstimationError
+
+EVERY = 0.2                 # seconds between two records of a chain
+_STATE = 2 * 625 * 8 + 8    # bytes for the state of the random numbers
+
+
+# ------------------------------------------------------------------------------------------------ the state of the random numbers
+def pack(r) -> bytes:
+    """An int (uniform numbers used), an ``OctaveRandom`` or a ``NumpyRandom`` as bytes."""
+    if isinstance(r, (int, np.integer)):
+        return b"U" + str(int(r)).encode()
+    if hasattr(r, "get_state"):
+        return b"O" + np.concatenate(r.get_state()).tobytes()
+    return b"N" + json.dumps(r.rng.bit_generator.state).encode()
+
+
+def unpack(b: bytes, r=None):
+    """The int, or ``r`` with the state set."""
+    kind, b = b[:1], b[1:]
+    if kind == b"U":
+        return int(b)
+    if kind == b"O":
+        from .octave_rng import OctaveRandom
+        v = np.frombuffer(b, float)
+        r.__dict__.update(OctaveRandom(0, state_u=v[:625].copy(), state_n=v[625:].copy()).__dict__)
+    else:
+        r.rng.bit_generator.state = json.loads(b)
+    return r
+
+
+class Record:
+    """What one chain has done, in memory shared with the main process.  ``save`` is called by the chain, ``read`` by the main process."""
+
+    def __init__(self, replic, n, snaps=0):
+        self.replic, self.n, self.snaps = replic, n, snaps
+        sizes = [16, 2 * 24, 2 * _STATE, 8 * replic * (n + 3), 8 * snaps * 1251]
+        self._map = mmap.mmap(-1, sum(sizes))
+        at = np.cumsum([0] + sizes)
+        self.head = np.frombuffer(self._map, np.int64, 2, at[0])
+        self.info = np.frombuffer(self._map, np.int64, 6, at[1]).reshape(2, 3)            # draws, bytes of the state, states kept for the files
+        self.state = np.frombuffer(self._map, np.uint8, 2 * _STATE, at[2]).reshape(2, _STATE)
+        self.data = np.frombuffer(self._map, float, replic * (n + 3), at[3]).reshape(replic, n + 3)
+        self.snap = np.frombuffer(self._map, float, snaps * 1251, at[4]).reshape(snaps, 1251)
+        self._done, self._next = 0, 0.0
+
+    def due(self) -> bool:
+        return time.perf_counter() >= self._next
+
+    def save(self, done, draws, logpo, acc, neval, state, snap=None):
+        """The first ``done`` draws of the chain; ``state``: of the random numbers after them."""
+        d, a = self.data, self._done
+        d[a:done, :self.n], d[a:done, self.n], d[a:done, self.n + 1] = draws[a:done], logpo[a:done], acc[a:done]
+        d[a:done, self.n + 2] = 1.0 if neval is None else neval[a:done]
+        k = 0
+        for k, (count, (u, v)) in enumerate(sorted((snap or {}).items()), 1):
+            self.snap[k - 1] = np.concatenate([[count], u, v])
+        b = pack(state)
+        slot = 1 - int(self.head[0])                  # the other one stays valid if the process dies here
+        self.state[slot, :len(b)] = np.frombuffer(b, np.uint8)
+        self.info[slot] = done, len(b), k
+        self.head[0] = slot
+        self._done, self._next = done, time.perf_counter() + EVERY
+
+    def read(self):
+        slot = int(self.head[0])
+        done, nb, k = (int(v) for v in self.info[slot])
+        d = self.data[:done].copy()
+        return dict(draws=d[:, :self.n], log_posterior=d[:, self.n], accepted=d[:, self.n + 1], neval=d[:, self.n + 2],
+                    state=self.state[slot, :nb].tobytes(), snap=self.snap[:k].copy())
+
+
+# ------------------------------------------------------------------------------------------------ what is kept
+@dataclass
+class StoppedChains:
+    """The draws made before the chains stopped (``draws``, ``log_posterior``, ``accepted``, ``neval``: one array per chain, of different
+    lengths) and what is needed to go on.  ``done``: draws per chain, ``replic``: draws asked for."""
+    names: list
+    method: str
+    replic: int
+    seed: int
+    starts: np.ndarray
+    start_log_posterior: np.ndarray
+    proposal_chol: np.ndarray
+    jscale_vector: np.ndarray
+    jscale: float
+    center: np.ndarray
+    chains: list = field(repr=False, default_factory=list)       # what Record.read gives, one per chain
+    extra: dict = field(default_factory=dict)                    # the caller's own (pydyn.mh_files)
+
+    done = property(lambda self: [len(c["log_posterior"]) for c in self.chains])
+    draws = property(lambda self: [c["draws"] for c in self.chains])
+    log_posterior = property(lambda self: [c["log_posterior"] for c in self.chains])
+    accepted = property(lambda self: [c["accepted"] for c in self.chains])
+    neval = property(lambda self: [c["neval"] for c in self.chains])
+
+    def arrays(self) -> dict:
+        d = {"stopped_chains": np.array([1.0]), "nchains": np.array([float(len(self.chains))]), "replic": np.array([float(self.replic)]),
+             "text": np.frombuffer(json.dumps([list(self.names), self.method, int(self.seed), self.extra]).encode(), np.uint8).astype(float)}
+        for k in ("starts", "start_log_posterior", "proposal_chol", "jscale_vector", "jscale", "center"):
+            v = getattr(self, k)
+            d[k] = np.zeros((0, 0)) if v is None else np.asarray(v, float)
+        for j, c in enumerate(self.chains, 1):
+            for k, v in c.items():
+                d[f"{k}_{j}"] = np.frombuffer(v, np.uint8).astype(float) if k == "state" else v
+        return d
+
+    @classmethod
+    def from_arrays(cls, d):
+        def text(k):
+            return np.asarray(d[k], float).ravel().astype(np.uint8).tobytes()
+        names, method, seed, extra = json.loads(text("text"))
+        nb, n = int(np.ravel(d["nchains"])[0]), len(names)
+        chains = []
+        for j in range(1, nb + 1):
+            chains.append(dict(draws=np.asarray(d[f"draws_{j}"], float).reshape(-1, n), state=text(f"state_{j}"),
+                               snap=np.asarray(d[f"snap_{j}"], float).reshape(-1, 1251),
+                               **{k: np.asarray(d[f"{k}_{j}"], float).ravel() for k in ("log_posterior", "accepted", "neval")}))
+        chol = np.asarray(d["proposal_chol"], float)
+        return cls(names, method, int(np.ravel(d["replic"])[0]), seed, np.asarray(d["starts"], float).reshape(nb, n),
+                   np.asarray(d["start_log_posterior"], float).ravel(), chol.reshape(n, n) if chol.size else None,
+                   np.asarray(d["jscale_vector"], float).ravel(), float(np.ravel(d["jscale"])[0]), np.asarray(d["center"], float).ravel(),
+                   chains, extra)
+
+    def save(self, path):
+        np.savez_compressed(path, **self.arrays())
+
+    @classmethod
+    def load(cls, path):
+        with np.load(path, allow_pickle=False) as z:
+            if "stopped_chains" not in z.files:
+                raise EstimationError(f"recover: {path} does not hold stopped chains")
+            return cls.from_arrays({k: z[k] for k in z.files})
+
+
+class ChainsStopped(EstimationError):
+    """The chains stopped because one of their processes died.  ``stopped``: a :class:`StoppedChains`; ``path``: its file, or None."""
+
+    def __init__(self, text, stopped, path=None):
+        super().__init__(text)
+        self.stopped, self.path = stopped, path
+
+
+# ------------------------------------------------------------------------------------------------ for the two samplers
+def read(recover, names, method, replic, nblocks, seed):
+    """The :class:`StoppedChains` of the argument ``recover`` of ``sample()``, compared with the arguments of the call."""
+    st = recover if isinstance(recover, StoppedChains) else StoppedChains.load(recover)
+    for what, got, was in (("parameters", list(names), list(st.names)), ("sampler", method, st.method), ("number of draws (replic, mh_replic)", replic, st.replic),
+                           ("number of chains (nblocks, mh_nblocks)", nblocks, len(st.chains)), ("seed", seed, st.seed)):
+        if got != was:
+            raise EstimationError(f"recover: the {what} of this call ({got}) differs from that of the stopped run ({was}); repeat the call as it was "
+                                  "and add recover=... only")
+    return st
+
+
+def _write(st, save):
+    """The file next to the one the call was to write, else in the present folder, else in the system's folder for temporary files."""
+    name = f"pydyn_stopped_chains_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}.npz"
+    places = [Path(name), Path(tempfile.gettempdir()) / name]
+    if save is not None and not hasattr(save, "write"):
+        p = Path(str(save))
+        places.insert(0, p.with_name((p.name[:-4] if p.name.endswith(".npz") else p.name) + ".stopped.npz"))
+    for p in places:
+        try:
+            st.save(p)
+            return p.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def run(est, chain, nblocks, workers, make_stopped, save=None, snaps=None):
+    """``[chain(j, record) for j in range(nblocks)]`` in ``workers`` processes; ``record`` is None without processes.  ``make_stopped(chains)``: the
+    :class:`StoppedChains` when a process dies.  ``snaps[j]``: states of the random numbers that chain ``j`` keeps for Dynare's files."""
+    if workers <= 1 or nblocks <= 1:
+        return [chain(j, None) for j in range(nblocks)]
+    first = make_stopped([])
+    records = [Record(first.replic, len(first.names), 0 if snaps is None else len(snaps[j])) for j in range(nblocks)]
+    try:
+        return map_forked(lambda j: chain(j, records[j]), range(nblocks), workers)
+    except WorkerDied as exc:
+        died = exc
+    st = make_stopped([r.read() for r in records])
+    est.stopped_chains = st
+    keep = getattr(est, "_keep_stopped", None)        # pydyn.mh_files: the file goes to Dynare's metropolis folder
+    path = _write(st, save) if keep is None else keep(st)
+    counts = ", ".join(f"chain {j + 1}: {d:,}" for j, d in enumerate(st.done))
+    text = (f"the Metropolis-Hastings chains have stopped: the process of chain {died.job + 1} {how_it_ended(died.exitcode)}. The other chains were stopped too. "
+            f"The draws made so far are kept ({counts} of {st.replic:,}) in ")
+    if keep is not None:
+        text += f"{path}. To go on from there, run the same file again with mh_recover added to the estimation command"
+    else:
+        where = "the estimation object's stopped_chains" + ("" if path is None else f" and in the file {path}")
+        text += where + (". To go on from there, repeat the same call of sample() with recover=est.stopped_chains"
+                         + ("" if path is None else f" or, in a new session, recover={str(path)!r}"))
+    text += ("; the result is that of a run without the stop. If memory was the cause, run the chains one after the other: "
+             + ("set parallel_workers=1 on the estimation object" if keep is None else "set the environment variable PYDYN_PARALLEL=0")
+             + ", or close other programs first.")
+    raise ChainsStopped(text, st, path) from None

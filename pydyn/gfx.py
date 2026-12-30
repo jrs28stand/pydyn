@@ -347,7 +347,13 @@ class Gfx:
         if len(jobs) > 1 and self._workers > 1:
             import matplotlib.pyplot  # noqa: F401 - loaded once, before forking
             from . import _mplfast  # noqa: F401
-        for (_, paths), (done, said, error) in zip(jobs, _parallel.map_forked(self._write_job, jobs, self._workers)):
+        try:
+            written = _parallel.map_forked(self._write_job, jobs, self._workers)
+        except _parallel.WorkerDied as exc:           # the figures that are missing are drawn here
+            warnings.warn(f"a process that draws figures {_parallel.how_it_ended(exc.exitcode)}; the figures that are missing are drawn one after the "
+                          "other.", _parallel.ParallelFallbackWarning, stacklevel=4)
+            written = [exc.results[i] if i in exc.results else self._write_job(job) for i, job in enumerate(jobs)]
+        for (_, paths), (done, said, error) in zip(jobs, written):
             for message, category in said:
                 warnings.warn(message, category, stacklevel=4)
             for path in done:

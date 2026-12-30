@@ -1096,7 +1096,7 @@ class MCMCResult:
 
 
 def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations, uniforms, uniform_stream=False,
-                        progress=None):
+                        progress=None, record=None, before=None):
     """One random-walk Metropolis-Hastings chain driven by given random numbers.
 
     ``chol_upper`` is the upper Cholesky factor of the proposal covariance (already scaled);
@@ -1108,6 +1108,8 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
     consumed in order, one for every proposal with a finite log posterior: that is how Dynare's
     ``posterior_sampler_iteration.m`` uses its random-number stream (``log(rand)`` is only evaluated
     then), so a chain can be reproduced from Dynare's seeds.
+    ``record``: a :class:`pydyn.stopped_chains.Record` that keeps what is done; ``before``: such a record's content, the
+    draws of a stopped run of this chain, from which it goes on.
     Returns (draws, log posteriors, accepted flags).
     """
     n_draws, n = innovations.shape
@@ -1115,8 +1117,15 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
     logpo = np.empty(n_draws)
     acc = np.zeros(n_draws, bool)
     last, last_lp = np.array(x0, float), float(logpost0)
-    used = 0
-    for i in range(n_draws):
+    used = first = 0
+    if before is not None and len(before["log_posterior"]):
+        from .stopped_chains import unpack
+        first = len(before["log_posterior"])
+        draws[:first], logpo[:first], acc[:first] = before["draws"], before["log_posterior"], before["accepted"] != 0
+        last, last_lp, used = draws[first - 1].copy(), float(logpo[first - 1]), unpack(before["state"])
+        if record is not None:
+            record.save(first, draws, logpo, acc, None, used)
+    for i in range(first, n_draws):
         par = last + innovations[i] @ chol_upper
         if np.all(par > lb) and np.all(par < ub):
             try:
@@ -1135,6 +1144,8 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
         logpo[i] = last_lp
         if progress is not None and ((i + 1) % progress[0] == 0 or i + 1 == n_draws):
             progress_line(progress[1], i + 1, n_draws, acc[:i + 1], last_lp)
+        if record is not None and (record.due() or i + 1 == n_draws):
+            record.save(i + 1, draws, logpo, acc, None, used)
     return draws, logpo, acc
 
 
@@ -1201,10 +1212,10 @@ def _steady_state_reuse_plan(model):
     return deps, written
 
 
-def _mh_chain(job):
-    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream, progress = job
+def _mh_chain(job, record=None):
+    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream, progress, before = job
     return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream,
-                               progress=progress)
+                               progress=progress, record=record, before=before)
 
 
 def _sample_extras(sample):
@@ -1962,6 +1973,7 @@ class Estimation:
         self._setup_restrictions()
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
+        self.stopped_chains = None           # the draws of a sample() whose processes died (pydyn.stopped_chains)
         self._warn_ignored_skewness()
         if self.analytic_derivation:
             from . import analytic_derivation as _ad
@@ -4431,7 +4443,7 @@ class Estimation:
     def sample(self, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None,
                drop=None, init_scale_factor=None, innovations=None, uniforms=None, uniform_stream=False,
                init_innovations=None, jumping_covariance=None, tune_jscale=None, tune_guess=None,
-               tune_options=None, load=None, save=None, **sampler_kw) -> MCMCResult:
+               tune_options=None, load=None, save=None, recover=None, **sampler_kw) -> MCMCResult:
         """Random-walk Metropolis-Hastings sampler (Dynare's default posterior sampler).
 
         The proposal is Gaussian, ``last + N(0, J V J)`` with ``J = diag(jscale)`` and ``V`` the
@@ -4467,6 +4479,11 @@ class Estimation:
         ``load_mh_file``) and the result holds the old and the new draws. ``replic=0`` with ``load``
         just returns the stored chains.
 
+        ``recover``: when a process of a parallel run dies (memory, usually), the call stops with
+        :class:`pydyn.stopped_chains.ChainsStopped`; the draws made by then are in ``stopped_chains`` of this object and in the
+        file that the message names. The same call with ``recover=`` one of the two goes on from there; the result is
+        that of a run without the stop.
+
         ``parallel_workers`` (this call only; default: that of the object): processes for independent chains, 1 runs
         them one after the other. ``progress`` (default off): ``True`` prints a line per chain every 1,000 draws, an
         integer every that many draws (draws done, acceptance rate so far, log posterior of the current draw).
@@ -4480,6 +4497,7 @@ class Estimation:
         """
         from . import posterior as _post
         from . import samplers as _samplers
+        from . import stopped_chains as _stopped
         o = self.options
         if not self.prior.is_bayesian:
             raise EstimationError("the sampler needs priors")
@@ -4488,7 +4506,7 @@ class Estimation:
                                     x0=x0, drop=drop, init_scale_factor=init_scale_factor,
                                     jumping_covariance=jumping_covariance, load=load, save=save, innovations=innovations,
                                     uniforms=uniforms, init_innovations=init_innovations, tune_jscale=tune_jscale,
-                                    **sampler_kw)
+                                    recover=recover, **sampler_kw)
         replic = int(o["mh_replic"] if replic is None else replic)
         drop = o["mh_drop"] if drop is None else drop
         previous = None
@@ -4503,6 +4521,8 @@ class Estimation:
                 return previous
         nblocks = int(o["mh_nblck"] if nblocks is None else nblocks)
         lb, ub = self.prior.bounds(o["prior_trunc"])              # set_mcmc_prior_bounds.m
+        method = "random_walk_metropolis_hastings"
+        stopped = None if recover is None else _stopped.read(recover, self.names, method, replic, nblocks, int(seed))
 
         def log_post(x):                          # Dynare evaluates the posterior with these bounds
             return self.log_posterior(x, bounds=(lb, ub))
@@ -4510,7 +4530,10 @@ class Estimation:
         children = ss.spawn(nblocks + 2)
         rngs = [np.random.default_rng(c) for c in children[:nblocks]]
         rng_init, rng_tune = np.random.default_rng(children[nblocks]), np.random.default_rng(children[nblocks + 1])
-        if previous is not None:
+        if stopped is not None:
+            d, js, base = stopped.proposal_chol, stopped.jscale_vector, stopped.jscale
+            starts, lp0 = stopped.starts, stopped.start_log_posterior
+        elif previous is not None:
             d, js, base = previous.proposal_chol, np.asarray(previous.jscale_vector, float), previous.jscale
             starts, lp0 = previous.draws[:, -1, :].copy(), previous.log_posterior[:, -1].copy()
         else:
@@ -4590,9 +4613,13 @@ class Estimation:
         mh_lb, mh_ub = self.mcmc_sampler_bounds()
         every = getattr(self, "_progress", None)
         jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream,
-                 None if every is None else (every, j))
+                 None if every is None else (every, j), None if stopped is None else stopped.chains[j])
                 for j in range(nblocks)]
-        for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
+
+        def make_stopped(chains):
+            return _stopped.StoppedChains(list(self.names), method, replic, int(seed), starts, lp0, d, js, float(base), starts[0], chains)
+        for j, res in enumerate(_stopped.run(self, lambda j, record: _mh_chain(jobs[j], record), nblocks, self._parallel_workers(nblocks, replic),
+                                             make_stopped, save)):
             draws[j], logpo[j], acc[j] = res
         x_init = starts
         if previous is not None:

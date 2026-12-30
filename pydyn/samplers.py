@@ -1256,7 +1256,7 @@ def rotation_from_covariance(V):
 
 
 _EXTRA_KW = {"method", "rng", "random", "sampler_options", "rotation", "optimizer", "verbose", "sampler_bounds",
-             "kernel_bounds", "states", "resume", "snapshots", "init_prev", "init_stream"}
+             "kernel_bounds", "states", "resume", "snapshots", "init_prev", "init_stream", "recover"}
 
 
 def dispatch(est, kw) -> bool:
@@ -1306,7 +1306,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,
            init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None, states=None, resume=None,
-           snapshots=None, init_prev=None, init_stream=None):
+           snapshots=None, init_prev=None, init_stream=None, recover=None):
     """Run ``method`` (default: the ``posterior_sampling_method`` option) for an :class:`~pydyn.estimation.Estimation`.
 
     Arguments as :meth:`Estimation.sample <pydyn.estimation.Estimation.sample>`; in addition:
@@ -1340,6 +1340,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     ``snapshots``
         per chain, the numbers of draws after which the state of the Octave generators is recorded (``rng='octave'``):
         the result's ``rng_snapshots[j][count]`` (Dynare stores the state at the end of every MH file).
+    ``recover``
+        the chains of a run whose processes died (:mod:`pydyn.stopped_chains`): the same call goes on from there.
     ``init_stream``
         with estimated initial states (``estimate_initial_states_endogenous_prior``): the random source Dynare's global stream is
         when the sampler starts, which the initial draw of the states (``posterior_sampler_initialization.m``) uses; by default
@@ -1371,6 +1373,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             raise NotImplementedError("mh_tune_jscale with a Student proposal or rng='octave' is not implemented")
     spec = o["posterior_sampler_options"] if sampler_options is None else sampler_options
     opts = globals()["sampler_options"](method, spec, est)
+    if recover is not None and method not in (RWMH, IMH, TARB):
+        raise SamplerError(f"recover: only the random-walk, independent and tailored Metropolis-Hastings samplers run their chains in several processes "
+                           f"and keep stopped chains, not {method}")
     if method == "online":
         if load is not None or save is not None:
             raise SamplerError(f"{method}: load and save are not supported for SMC samplers")
@@ -1463,7 +1468,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     if resume is not None:
         nblocks = len(resume["starts"])
     nblocks = int(o["mh_nblck"] if nblocks is None else nblocks)
-    cont = previous is not None or resume is not None       # chains continued from stored points
+    from . import stopped_chains as _stopped
+    stopped = None if recover is None else _stopped.read(recover, est.names, method, replic, nblocks, int(seed))
+    cont = previous is not None or resume is not None or stopped is not None       # chains continued from stored points
     chain_rand, init_rand, gen = _sources(rng, random, seed, nblocks, 0 if previous is None else previous.draws.shape[1],
                                           states)
     init_states = [r.get_state() for r in chain_rand] if all(hasattr(r, "get_state") for r in chain_rand) else None
@@ -1523,12 +1530,14 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                 V1, WR = rotation_from_covariance(V)
         if not opts["rotated"] and not with_mode and not cont:
             V = None                              # invhess = []: several chains start from prior draws
-    elif previous is not None and use_mh_cov:
+    elif previous is not None and use_mh_cov and stopped is None:
         V = _mh_covariance(previous, drop)[1]
     elif method in (RWMH, IMH, TARB) and not cont:
         V = mode_covariance()                     # TaRB: only for the starting points of several chains
     d = None
-    if cont and method in (RWMH, IMH, TARB) and not use_mh_cov:
+    if stopped is not None:
+        d, js, base, xmode = stopped.proposal_chol, stopped.jscale_vector, stopped.jscale, stopped.center.copy()
+    elif cont and method in (RWMH, IMH, TARB) and not use_mh_cov:
         # set_proposal_density_to_previous_value.m: the stored proposal covariance and scales
         if resume is not None:
             d, js = resume["d"], np.asarray(resume["js"], float)
@@ -1550,7 +1559,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                     else "the proposal covariance matrix")
             raise SamplerError(f"chol: input matrix must be positive definite: {what} is not positive definite, so the "
                                f"sampler has no proposal distribution. {est.NOT_PD_REMEDY}")
-    if method == IMH and previous is not None and mode is None:
+    if method == IMH and previous is not None and mode is None and stopped is None:
         if getattr(previous, "proposal_center", None) is None:
             raise SamplerError("load: the independent sampler needs the mode (proposal centre): pass mode=...")
         xmode = np.asarray(previous.proposal_center, float)
@@ -1565,7 +1574,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             est.global_rng = gen_
     # starting points
     starts, lp0 = np.empty((nblocks, est.n)), np.empty(nblocks)
-    if resume is not None:
+    if stopped is not None:
+        starts, lp0 = stopped.starts.copy(), stopped.start_log_posterior.copy()
+    elif resume is not None:
         starts, lp0 = np.array(resume["starts"], float).reshape(nblocks, est.n), np.array(resume["lp"], float).reshape(nblocks)
     elif previous is not None:
         starts, lp0 = previous.draws[:, -1, :].copy(), previous.log_posterior[:, -1].copy()
@@ -1655,7 +1666,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     prior_flags = [bool(opts.get("use_prior_draws", False))] * nblocks
     want = [set(int(c) for c in w) for w in snapshots] if snapshots is not None else [set()] * nblocks
 
-    def run_chain(j):
+    def run_chain(j, record=None):
         # one chain: its own random source, its own outputs (so chains can run in parallel processes)
         r = chain_rand[j]
         _use_global(r)                             # posterior_sampler_core.m: the chain's generator is the global stream
@@ -1666,7 +1677,17 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
 
         def pdraw(r=r):
             return prior_draw(est.prior, mlb, mub, r, gen)
-        for t in range(replic):
+        first = 0
+        if stopped is not None and stopped.done[j]:
+            before = stopped.chains[j]
+            first = stopped.done[j]
+            dj[:first], lj[:first], aj[:first], nj[:first] = (before[k] for k in ("draws", "log_posterior", "accepted", "neval"))
+            x, lp = dj[first - 1].copy(), float(lj[first - 1])
+            _stopped.unpack(before["state"], r)
+            snap.update({int(v[0]): (v[1:626].copy(), v[626:].copy()) for v in before["snap"]})
+            if record is not None:
+                record.save(first, dj, lj, aj, nj, r, snap)
+        for t in range(first, replic):
             if method == SLICE and maximize is not None:
                 x = maximize(lambda v: est.objective(v, bounds=(mlb, mub)), np.array(x, float), np.arange(est.n), r, [0],
                                    bounds=(slb, sub), assemble=lambda v: v, kernel_bounds=(mlb, mub))[0]
@@ -1734,6 +1755,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                 progress_line(j, t + 1, replic, aj[:t + 1], lp)
             if t + 1 in want[j]:
                 snap[t + 1] = r.get_state()
+            if record is not None and (record.due() or t + 1 == replic):
+                record.save(t + 1, dj, lj, aj, nj, r, snap)
         return dj, lj, aj, nj, r, prior_flags[j], snap
 
     # chains in parallel processes when possible: each returns its generator, whose final state is copied back (the
@@ -1741,8 +1764,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     workers = est._parallel_workers(nblocks, replic) if hasattr(est, "_parallel_workers") else 1
     if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
         workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
+
+    def make_stopped(chains):
+        return _stopped.StoppedChains(list(est.names), method, replic, int(seed), starts, lp0, d, np.asarray(js, float), float(base), xmode, chains)
     try:
-        results = _parallel.map_forked(run_chain, range(nblocks), workers)
+        results = _stopped.run(est, run_chain, nblocks, workers, make_stopped, save, want)
     finally:
         if _swap:
             est.global_rng = _global0                  # the caller copies the last chain's state into it (final_rng)
