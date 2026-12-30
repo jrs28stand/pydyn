@@ -65,6 +65,8 @@ nk_est 203 and 16; cod_ML_morris 42 and 2.3; ls2003scr 15 and 0.6.
 | calibration blocks with `dsge_var` or at order 2 and above | warning | Dynare applies them only in `dsge_likelihood.m` and `dsge_conditional_likelihood_1.m` |
 | `updated_covariance`, `forecasts.conf_sig`, `mh_conf_sig`, `analytic_derivation`, `analytic_derivation_mode` | warning | no code of the toolbox reads them |
 | `options_gsa.namendo_tex`, `namexo_tex`, `namlagendo_tex` | refused | the TeX names come from the model |
+| options the run does not read or resets (`pfilt_rmse` without `rmse=1`, `namendo` without `redform=1`, `ar` without `identification=1`, `rmse=1` with `identification=1`, the likelihood options without `rmse=1`, ...) | warning | Dynare 7.2 is silent about them |
+| `mode_file` that does not exist, in a run that initialises the estimation | stops | as Dynare (`check_mode_file.m`), also where no mode is used |
 
 ## Places where Dynare 7.2 looks wrong
 
