@@ -911,6 +911,15 @@ def mom_no_effect(given, method, order, bayesian, mcmc, cova_compute, common_dra
         if 6 in optimizers:
             idle -= {"mh_jscale"}
         groups.append((idle, "there is no posterior sampling (mh_replic=0)"))
+    else:                                                      # sub-options of a switch that is not given
+        for switch, keys, why in (
+                ("mh_tune_jscale.status", ("mh_tune_jscale.guess",), "mh_tune_jscale is not given"),
+                ("mh_initialize_from_previous_mcmc.status", tuple(f"mh_initialize_from_previous_mcmc.{k}" for k in
+                                                                  ("directory", "prior", "record")),
+                 "mh_initialize_from_previous_mcmc is not given"),
+                ("load_mh_file", ("load_results_after_load_mh",), "load_mh_file is not given")):
+            if switch not in given:
+                groups.append((given & set(keys), why))
     if method != "IRF_MATCHING" and not cova_compute and not mcmc:
         groups.append((given & {"cova_compute"}, "the standard errors of GMM and SMM are computed all the same"))
     return [f"method_of_moments({', '.join(sorted(names.get(k, k) for k in keys))}): no effect in Dynare 7.2 or in pydyn: {why}"

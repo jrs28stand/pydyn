@@ -315,3 +315,18 @@ def test_options_lines_that_method_of_moments_does_not_read_are_said(tmp_path):
 def test_bound_filters_name_the_particle_options_of_matlab_lines(tmp_path, filt):
     said = bound(tmp_path, filt, "options_.particle.number_of_particles=7;")[1]
     assert any(t.startswith("particle.number_of_particles: settings of Dynare's nonlinear particle filters") for t in said), said
+
+
+def test_analytic_derivatives_at_order_3_of_a_model_without_third_derivatives(tmp_path):
+    a, b = (moments_of(tmp_path, order=3, opt=o)[1].oo_["mom"]["gmm_std_at_mode"]["parameters"]
+            for o in ("", ", analytic_standard_errors"))
+    np.testing.assert_allclose([b["rho"], b["a"]], [a["rho"], a["a"]], rtol=1e-4)
+
+
+def test_sampler_sub_options_without_their_switch_are_said(tmp_path):
+    _, said = mom(tmp_path, "irf_matching", priors=True,
+                  opt=", mh_replic=40, mh_nblocks=1, mh_tune_guess=0.5, load_results_after_load_mh, "
+                      "mh_initialize_from_previous_mcmc_directory='zz'")
+    for text in ("(mh_tune_guess): no effect in Dynare 7.2 or in pydyn: mh_tune_jscale is not given",
+                 "(mh_initialize_from_previous_mcmc_directory): no effect", "(load_results_after_load_mh): no effect"):
+        assert any(text in t for t in said), (text, said)
