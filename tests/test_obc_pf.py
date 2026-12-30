@@ -541,7 +541,7 @@ def test_rules_of_two_constraints(tmp_path, monkeypatch):
         tr = en.EngineTransition(build_engine(Occbin(m), dict(obc_method="news", obc_order=1, obc_formulation=form)))
         rng, n, N = np.random.default_rng(0), tr.n, 200
         X = tr.initial(en.Draws(dict(en.DEFAULTS, members=N, draws="random", moment_matching=False)))
-        U = 1.5 * en.sym_root(tr.h.Sigma) @ rng.standard_normal((tr.n_exo, N))
+        U = 1.5 * en.cov_root(tr.h.Sigma) @ rng.standard_normal((tr.n_exo, N))
         Xn, failed = tr.step(X, U)
         r = np.arange(n)
         ok = np.ones(N, bool) if failed is None else ~failed

@@ -159,8 +159,8 @@ def test_same_draws_as_boehl_strobel(linear):
     rng = np.random.default_rng(0)
     N, T = 50, Yd.shape[1]
     X0 = tr.initial(en.Draws(en.settings(dict(members=N), "")))
-    shocks = rng.standard_normal((T, N, 3)) @ en.sym_root(ss["Q"])
-    pert = rng.standard_normal((T, N, 3)) @ en.sym_root(H)
+    shocks = rng.standard_normal((T, N, 3)) @ en.cov_root(ss["Q"]).T
+    pert = rng.standard_normal((T, N, 3)) @ en.cov_root(H).T
     ll, X = _tenkf_reference(lambda x, u: tr.T @ x + tr.R @ u, X0, Yd.T, H, shocks, pert, tr.obs_rows)
     res = en.enkf_filter(tr, Yd, H, ss["Q"], en.settings(dict(members=N, update="perturbed"), ""), store=True,
                          injected=dict(initial=X0, shocks=shocks.transpose(0, 2, 1), perturbations=pert.transpose(0, 2, 1)))
@@ -354,7 +354,7 @@ def test_second_order_smooth_model(tmp_path):
     x = tr.initial(en.Draws(en.settings(dict(members=20), "")))[:, :1]
     Y = np.empty((50, 3))
     for t in range(50):
-        x, _ = tr.step(x, en.sym_root(Q) @ rng.standard_normal((1, 1)))
+        x, _ = tr.step(x, en.cov_root(Q) @ rng.standard_normal((1, 1)))
         Y[t] = tr.total(x)[obs, 0] + ys[obs] + 0.01 * rng.standard_normal(3)
     data = {v: Y[:, j] for j, v in enumerate(m.varobs)}
     e = NonlinearEstimation(m, data=data, nobs=50, first_obs=1, filter_algorithm="enkf")
@@ -434,3 +434,17 @@ def test_second_order_likelihood_only(tmp_path, update):
         assert (type(b) is en._Lean) == (update == "sqrt")          # (the perturbations are orthogonal to every carried row)
         np.testing.assert_allclose(b.lik, a.lik, rtol=1e-9)
         np.testing.assert_array_equal(b.filtered, a.filtered)
+
+
+def test_cov_root_does_not_depend_on_the_units():
+    """A singular covariance matrix, some variables in units 1e6 times smaller: the draws are those of the first units, times the factor."""
+    rng = np.random.default_rng(4)
+    A = rng.normal(size=(7, 4)) * np.array([1, 1, 1, 1, 0.1, 10, 1])[:, None]
+    S, by = A @ A.T, np.array([1, 1e6, 1, 1e-6, 1, 1e5, 1])
+    R, Rs = en.cov_root(S), en.cov_root(S * np.outer(by, by))
+    np.testing.assert_allclose(R @ R.T, S, atol=1e-12 * np.abs(S).max())
+    np.testing.assert_allclose(Rs / by[:, None], R, atol=1e-6 * np.abs(R).max())       # (singular: the root of a rounding error)
+    z = rng.standard_normal((7, 50))
+    np.testing.assert_allclose((Rs @ z) / by[:, None], R @ z, atol=1e-5 * np.abs(R).max())
+    S[2] = S[:, 2] = 0
+    assert np.isfinite(en.cov_root(S)).all() and not en.cov_root(S)[2].any()
