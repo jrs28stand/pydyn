@@ -341,7 +341,7 @@ class FiguresMixin:
                 + "\\caption{Ensemble traces of posterior densities for DIME.}\n\\label{Fig:DIME_trace}\n\\end{figure}\n\n")
 
     @_together
-    def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None):
+    def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None, first_date=None):
         """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""
         from .matlab import farr, arrn
         xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
@@ -466,7 +466,13 @@ class FiguresMixin:
         preamble_fig = "_initval_decomposition_" if init_cond or relabel else "_shock_decomposition_"
         gend = z.shape[2]
         from .dates import Date
-        d0 = data["first"] if data is not None else getattr(self, "_sd_initial_date", None) or Date(1, 1)
+        d0 = data["first"] if data is not None else first_date
+        if d0 is None:                                             # plot_shock_decomposition.m: options_.initial_date, else 1Y, 2Y, ...
+            from .q2a import option_date
+            d0 = option_date(self, "initial_date")
+            if d0 is None:                                         # (the dates of the data are pydyn's: not registered, for ruling)
+                sample = None if getattr(self.model, "_replicate_dynare_bugs", False) else getattr(self, "_sd_initial_date", None)
+                d0 = sample or Date(1, 1)
         if d0.freq not in (1, 2, 4, 12):
             raise R.ResultsError("plot_shock_decomposition: the date axis of a weekly or daily sample is not supported")
         freq = d0.freq

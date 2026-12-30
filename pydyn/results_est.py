@@ -2324,7 +2324,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if "i_var" in info:
                 i_var = np.unique(np.concatenate([i_var.ravel(), np.asarray(farr(info["i_var"]), float).ravel()])).reshape(-1, 1)
             self.set_oo("plot_shock_decomposition_info", R.struct_set(info, "i_var", R.mat(i_var)))
-            self.fig_shock_decomposition(i_var.ravel(), forecast_type=ft)
+            self.fig_shock_decomposition(i_var.ravel(), forecast_type=ft, first_date=self._sd_initial_date)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_shock_decomposition", np.bool_(True)))
 
     def _refuse_squeezed(self, kind, fields, msg):

@@ -72,3 +72,21 @@ def test_initial_condition_decomposition_label_and_file(tmp_path, rep):
     assert books == ["m_shock_decomposition.xlsx" if rep else "m_initval_decomposition.xlsx"]
     head = [c.value for c in next(openpyxl.load_workbook(tmp_path / "m" / "Output" / books[0])["y"].iter_rows())]
     assert head[-3] == ("Initial values" if rep else "All shocks")
+
+
+@pytest.mark.parametrize("option, first", [("options_.initial_date=dates('2000Q1');\n", 2000.0), ("", 1.0)])
+def test_the_axis_starts_at_the_date_of_the_option(tmp_path, option, first):
+    """plot_shock_decomposition.m: options_.initial_date, else 1Y, 2Y, ... (the sample of q.mat carries no dates)."""
+    openpyxl = pytest.importorskip("openpyxl")
+    run(tmp_path, option + "plot_shock_decomposition(write_xls) y;\n", realtime=False)
+    rows = list(openpyxl.load_workbook(next((tmp_path / "m" / "Output").glob("*.xlsx")))["y"].iter_rows(values_only=True))
+    x = [r[0] for r in rows if isinstance(r[0], (int, float))]
+    assert x[0] == first and x[1] - x[0] == (0.25 if option else 1)
+
+
+def test_quarterly_growth_without_a_date(tmp_path):
+    """Without options_.initial_date Dynare takes the sample to start in 1Q1 (pydyn stopped)."""
+    openpyxl = pytest.importorskip("openpyxl")
+    run(tmp_path, "plot_shock_decomposition(write_xls, type=qoq) y;\n", realtime=False)
+    rows = list(openpyxl.load_workbook(next((tmp_path / "m" / "Output").glob("*.xlsx")))["y"].iter_rows(values_only=True))
+    assert [r[0] for r in rows if isinstance(r[0], (int, float))][:2] == [1.0, 1.25]

@@ -372,6 +372,20 @@ def _realtime_annual(src, q, name, ss, realtime, vintage, t0, nobs, forecast, di
     return pool, annual_ss[0]
 
 
+def option_date(run, key):
+    """The date in ``options_.<key>`` (dates or text), or None when it is empty."""
+    v = run.options_.get(key) if "." not in key else run.options_[key.split(".")[0]].get(key.split(".")[1])
+    if v is None or _empty(v) or getattr(v, "ndat", None) == 0 or (isinstance(v, str) and not v):
+        return None
+    if isinstance(v, Struct) and np.size(v.get("time")) == 0:            # dates() as default_option_values.m leaves it
+        return None
+    if isinstance(v, str):
+        return Date.parse(v)
+    if getattr(v, "ndat", None) == 1:
+        return Date(v.freq, int(v.time[0]))
+    raise _stop(f"options_.{key} must be one date")
+
+
 def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True):
     """What plot_shock_decomposition.m hands to graph_decomp for the variables ``i_var`` (1-based rows of the stored
     decompositions, named ``rows``, with steady states ``ss``): a dict with ``z`` (variables, components + 1, periods),
@@ -385,14 +399,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     diff, flip = run.opt_flag("plot_shock_decomp.diff"), run.opt_flag("plot_shock_decomp.flip")
 
     def date_option(key):
-        v = run.options_.get(key) if "." not in key else run.options_[key.split(".")[0]].get(key.split(".")[1])
-        if v is None or _empty(v) or getattr(v, "ndat", None) == 0 or (isinstance(v, str) and not v):
-            return None
-        if isinstance(v, str):
-            return Date.parse(v)
-        if getattr(v, "ndat", None) == 1:
-            return Date(v.freq, int(v.time[0]))
-        raise _stop(f"options_.{key} must be one date")
+        return option_date(run, key)
 
     user_date = date_option("initial_date")
     initial = user_date or Date.parse("1Q1" if type_ else "1Y")
