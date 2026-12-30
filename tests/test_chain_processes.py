@@ -95,3 +95,27 @@ def test_particle_initialization_2(tmp_path, monkeypatch, rng):
     assert bool(calls) == (rng == "octave")
     np.testing.assert_array_equal(out[0].draws, out[1].draws)
     np.testing.assert_array_equal(out[0].log_posterior, out[1].log_posterior)
+
+
+@pytest.mark.parametrize("method", [None, "slice"])
+def test_a_python_steady_state_does_not_stop_processes(problem, monkeypatch, method):
+    m, _, x, V = problem
+    monkeypatch.setattr(m, "functions", {"helper": abs}, raising=False)
+    est = Estimation(m)
+    assert est._parallel_blocker() is not None and stopped_chains.carried_between_chains(est) is None
+    calls = _spy(monkeypatch)
+    out = [_sample(est, x, V, method, w, x0=np.array([x, x])) for w in (1, 2)]
+    assert calls == [2]
+    np.testing.assert_array_equal(out[0].draws, out[1].draws)
+
+
+def test_a_steady_state_file_with_state_is_found(tmp_path):
+    class M:
+        steady_state_model = steady_state_fn = None
+        steady_state_file = tmp_path / "a_steadystate.m"
+    (tmp_path / "other.m").write_text("x = rand(1);")
+    (tmp_path / "helper.m").write_text("function y = helper(x)\npersistent z\ny = x;")
+    M.steady_state_file.write_text("ys = load('p.mat'); % rand persistent helper")
+    assert not stopped_chains._steady_state_file_keeps_state(M)
+    M.steady_state_file.write_text("ys = helper(1);")
+    assert stopped_chains._steady_state_file_keeps_state(M)

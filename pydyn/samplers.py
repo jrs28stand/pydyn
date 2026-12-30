@@ -1932,7 +1932,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         # one after the other where a chain leaves something for the next: a likelihood that depends on the evaluations before it,
         # recorded random numbers (pydyn.replay), use_prior_draws with the shared generator
         from . import replay
-        if workers > 1 and (not _fixed_function(est) or _stopped.carried_between_chains(est, _swap) is not None
+        if workers > 1 and (_stopped.carried_between_chains(est, _swap) is not None
                             or replay.current() is not None or not _parallel.available()
                             or (not own_generators and needs_generator and any(prior_flags))):
             workers = 1

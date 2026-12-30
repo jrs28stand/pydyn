@@ -47,10 +47,13 @@ memory ran out. The run then stops with a message that says so (it used to wait 
 To use less memory, run the chains one after the other: `parallel_workers=1`, or the environment variable `PYDYN_PARALLEL=0`. The samplers that evaluate many points at a time (`hssmc`,
 `dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning.
 
-Chains also run one after the other, with the numbers of a serial run, where a chain depends on the ones before it: discretionary policy, Ramsey models,
-`lyapunov=fixed_point`, prior restrictions files, external functions, a steady state from code pydyn cannot see, and, without `rng='octave'`,
+Chains also run one after the other, with the numbers of a serial run, where a chain depends on the ones before it: discretionary policy,
+`lyapunov=fixed_point`, a `.m` steady state file with persistent variables or random numbers, and, without `rng='octave'`,
 `nonlinear_filter_initialization=2` (and the inversion filter under `replicate_dynare_bugs`). Earlier versions ran these in processes: see below. Warnings
 raised in the processes of the chains are issued again by the call itself.
+
+Code of your own that pydyn cannot look into (a Python `steady_state_fn`, external functions, a prior restrictions file) does not stop the chains from
+running side by side. If it keeps something from one call to the next, use `parallel_workers=1`.
 
 Numbers from earlier versions with two or more chains in processes (by default: chains times draws of 2000 or more), against a serial run (measured
 on small test models):

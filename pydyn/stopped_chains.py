@@ -14,6 +14,7 @@ import mmap
 import os
 import tempfile
 import time
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -193,12 +194,42 @@ def _write(st, save):
     return None
 
 
+_KEEPS_STATE = re.compile(r"\b(rand|randn|randi|randperm|randg|rng|set_dynare_seed|persistent|assignin)\b")
+
+
+def _steady_state_file_keeps_state(model):
+    """Whether the .m steady state file in use, or a file beside it that it names, has persistent variables or random numbers."""
+    f = getattr(model, "steady_state_file", None) if model.steady_state_model is None and model.steady_state_fn is None else None
+    todo, done = [] if f is None else [f], set()
+    while todo:
+        f = todo.pop()
+        done.add(f)
+        try:
+            text = re.sub(r"%[^\n]*", "", f.read_text(errors="replace"))
+        except OSError:
+            continue
+        if _KEEPS_STATE.search(text):
+            return True
+        words = set(re.findall(r"[A-Za-z_]\w*", text))
+        todo += [g for g in f.parent.glob("*.m") if g.stem in words and g not in done]
+    return False
+
+
 def carried_between_chains(est, own_streams=False):
     """Why a chain's numbers depend on the chains run before it, or None.  ``own_streams``: every chain's generator stands for Dynare's global
-    stream while it runs (rng='octave'), so what the likelihood draws from that stream is the chain's own."""
-    why = est._parallel_blocker()
-    if why is not None or own_streams:
-        return why
+    stream while it runs (rng='octave'), so what the likelihood draws from that stream is the chain's own.
+
+    Only what is known to keep state counts. Code that pydyn cannot look into (a Python ``steady_state_fn``, external functions, a prior
+    restrictions file) does not stop chains from running side by side, as in Dynare, whose parallel chains are processes of their own."""
+    from . import optimal_policy
+    if optimal_policy.is_discretionary(est.model):
+        return "the objective depends on the evaluations before it (discretionary_policy_1.m starts each solution from the previous one)"
+    if est.options.get("lyapunov_fp"):
+        return "the objective depends on the evaluations before it (lyapunov_symm.m's fixed point starts from the previous solution)"
+    if _steady_state_file_keeps_state(est.model):
+        return "the steady state file has persistent variables or draws random numbers"
+    if own_streams:
+        return None
     if getattr(getattr(est, "particle", None), "initialization", None) == 2:
         return "nonlinear_filter_initialization=2 draws the initial particles from one random stream, which every evaluation moves on"
     if (getattr(est, "global_rng", None) is not None and getattr(est.model, "_replicate_dynare_bugs", False)
