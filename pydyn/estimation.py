@@ -3406,7 +3406,7 @@ class Estimation:
             TT = self.nobs + nlag
         if lam < (k + n) / TT:
             raise _Rejected("dsge_prior_weight is below (number of VAR parameters + observables) / T (info 51)",
-                            51, abs(TT * lam - (k + n)))
+                            51, abs(TT * lam - (k + n)), info=(51, lam, (k + n) / TT, abs(TT * lam - (k + n))))
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
