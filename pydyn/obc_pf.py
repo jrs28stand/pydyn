@@ -628,6 +628,8 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     m, a0 = trans.start_mean()[h.ov], np.zeros(n)
     if getattr(trans, "shift", None) is not None:                                 # filter_initial_state
         a0[h.ist] = trans.shift[h.ov[h.ist]]
+        if trans.shift2 is not None:
+            a0[h.ist] += trans.shift2[h.ov[h.ist]]
     r = rows[o] - (trans.blocks - 1) * n
     gu = h.ghu @ root
     late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later

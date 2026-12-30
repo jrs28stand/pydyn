@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import pydyn
-from pydyn import nonlinear_options as nlo, reflapack
+from pydyn import reflapack
 from pydyn.estimation import Estimation
 from pydyn.nonlinear_estimation import NonlinearEstimation
 from pydyn.online import online_filter
@@ -164,18 +164,26 @@ def caught(f):
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         out = f()
-    return out, [str(x.message) for x in w if issubclass(x.category, nlo.NonlinearExtensionWarning)]
+    return out, [str(x.message) for x in w if "initial-state-block-ignored" in str(x.message)]
 
 
 @pytest.mark.parametrize("name", ["sis", "enkf"])
 def test_replicate_dynare_bugs_ignores_the_block(model, name):
     """Dynare 7.2 (run under Octave with every filter and the online sampler): the same likelihood with and without the block, no message."""
     Y, th = data(), np.array([0.8, 0.5])
-    e, said = caught(lambda: est(model(BLOCK, replicate=True), Y, name))
-    assert len(said) == 1 and "ignores this block without a message" in said[0] and "ignored here too" in said[0]
-    assert e._minus_loglik(th) == est(model(replicate=True), Y, name)._minus_loglik(th)
-    e, said = caught(lambda: est(model(BLOCK), Y, name))
-    assert len(said) == 1 and "pydyn takes the block for the mean of the states before the sample" in said[0]
+    e = est(model(BLOCK, replicate=True), Y, name)
+    v, said = caught(lambda: e._minus_loglik(th))
+    assert len(said) == 1 and not e.extensions
+    assert v == est(model(replicate=True), Y, name)._minus_loglik(th)
+    e = est(model(BLOCK), Y, name)
+    assert len(caught(lambda: e._minus_loglik(th))[1]) == 1 and e.extensions.names == ["filter_initial_state"]
+
+
+@pytest.mark.parametrize("name", ["sis", "enkf"])
+def test_a_block_that_changes_nothing_does_not_warn(model, name):
+    Y, th, block = data(), np.array([0.8, 0.5]), "filter_initial_state; x(0)=0; end;\n"
+    v, said = caught(lambda: est(model(block), Y, name)._minus_loglik(th))
+    assert not said and v == est(model(), Y, name)._minus_loglik(th)
 
 
 def test_online_sampler_replicates_too(model):
@@ -222,11 +230,11 @@ def test_conditional_likelihood(tmp_path):
         return Estimation(m, {"c": Y[:, 0], "y": Y[:, 1]}, **kw)
     exact = make("k", BLOCK, lik_init=2, Harvey_scale_factor=0.0, riccati_tol=1e-15)._minus_loglik(th)
     value, said = others(lambda: make("c", BLOCK, conditional_likelihood=True)._minus_loglik(th))
-    assert value == pytest.approx(exact, abs=1e-8) and any("ignores this block" in s for s in said)
+    assert value == pytest.approx(exact, abs=1e-8) and any("initial-state-block-ignored" in s for s in said)
     plain = make("p", "", conditional_likelihood=True)._minus_loglik(th)
     assert abs(plain - exact) > 1
     value, said = others(lambda: make("r", BLOCK, conditional_likelihood=True, replicate=True)._minus_loglik(th))
-    assert value == plain and any("ignored here too" in s for s in said)
+    assert value == plain and any("initial-state-block-ignored" in s for s in said)
     _, said = others(lambda: make("l", "", conditional_likelihood=True, lik_init=2))
     assert any("lik_init = 2 has no effect" in s for s in said)
 
@@ -250,4 +258,4 @@ def test_dsge_var_refuses_the_block(tmp_path):
         Estimation(m, columns, dsge_var=1.5, first_obs=6)._minus_loglik(np.array([0.8, 0.5]))
     m._replicate_dynare_bugs = True
     v, said = others(lambda: Estimation(m, columns, dsge_var=1.5, first_obs=6)._minus_loglik(np.array([0.8, 0.5])))
-    assert np.isfinite(v) and any("no effect with dsge_var" in s for s in said)
+    assert np.isfinite(v) and any("initial-state-block-ignored" in s for s in said)

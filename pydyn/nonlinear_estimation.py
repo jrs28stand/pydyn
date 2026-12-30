@@ -453,9 +453,10 @@ class NonlinearEstimation(Estimation):
             rf.path = path if any(r.Q is not path[0].Q for r in path) or not np.array_equal(path[0].Q, Q) else None
         rf.StateVectorMean = rf.constant[mf0].copy()
         if self.extensions.initial_state:         # filter_initial_state: the mean of the named states, all of it of first order
-            a0, named = nlo.initial_state(self, ys, params, self._order_var[k2][mf0])
-            rf.first_order_mean = rf.state_variables_steady_state + a0
-            rf.StateVectorMean = np.where(named, rf.first_order_mean, rf.StateVectorMean)
+            start = nlo.initial_state(self, ys, params, self._order_var[k2][mf0], rf.StateVectorMean - rf.state_variables_steady_state)
+            if start is not None:
+                rf.first_order_mean = rf.state_variables_steady_state + start[0]
+                rf.StateVectorMean = np.where(start[1], rf.first_order_mean, rf.StateVectorMean)
         if po.initialization == 1:
             # kalman_transition_matrix(dr, restrict_var_list, restrict_columns); lyapunov_symm
             A = np.zeros((len(k2), len(k2)))

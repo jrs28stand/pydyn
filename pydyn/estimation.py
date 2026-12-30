@@ -3009,7 +3009,9 @@ class Estimation:
         if not np.isfinite(P).all():
             raise _Rejected("initial state covariance is not finite", 45)
         if first is not None and o["lik_init"] != 3:
-            P = heteroskedastic.first_prediction(P, first, replicate, self.model)
+            seen = (T != 0).any(axis=0)
+            seen[z] = True
+            P = heteroskedastic.first_prediction(P, first, replicate, self.model, rest=seen)
         di = None if self._data_index is None else self._data_index[dp:]
         nmm = max(self._no_more_missing - dp, 0)
         lik = None
@@ -3239,16 +3241,11 @@ class Estimation:
     def _after_initial_state(self, ys, params, T, z, Y):
         """conditional_likelihood with a ``filter_initial_state`` block: the observations less the path ``Z T^t a_0`` of the state of period 0,
         which is the likelihood conditional on that state.  dsge_conditional_likelihood_1.m starts at the steady state and ignores the block
-        without a message: so with ``replicate_dynare_bugs``, with a warning."""
-        if self.model.declared.initial_state is None:
+        (Dynare bug initial-state-block-ignored)."""
+        a = self._filter_initial_state(ys, params)
+        if a is None or not np.any(a) or dynare_bug("initial-state-block-ignored", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             return Y
-        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
-        warn_outer("filter_initial_state with conditional_likelihood: Dynare 7.2 ignores this block without a message and starts at the steady "
-                   "state. " + ("It is ignored here too (replicate_dynare_bugs)." if rep else
-                                "Here the likelihood is conditional on the state of the block."), UserWarning)
-        if rep:
-            return Y
-        a = self._filter_initial_state(ys, params)[self._restrict]
+        a = a[self._restrict]
         path = np.empty_like(Y)
         for t in range(Y.shape[1]):
             a = T @ a

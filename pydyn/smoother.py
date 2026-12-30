@@ -49,7 +49,7 @@ from scipy import linalg
 from .model import ModelError
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
-from .heteroskedastic import first_period_change, first_prediction
+from .heteroskedastic import FirstPeriod, first_period_change, first_prediction, valid_first_prediction
 from .reflapack import regroup as _regroup
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
@@ -491,7 +491,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
             a[0] = T @ a[0]                               # Dynare: a_pred is T*a_0 already
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
     else:
-        Pstar[0] = first_prediction(Pstar[0], change, compat)
+        Pstar[0] = first_prediction(Pstar[0], change, compat, rest=(T != 0).any(axis=0) | (Z != 0).any(axis=0))
     while new_rank and t < smpl:
         di = di_list[t]
         QQ = QQ_at(t)
@@ -936,7 +936,7 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
         Pinf_init, Pstar_init = Pinf[0].copy(), Pstar[0].copy()
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
     else:
-        Pstar[0] = first_prediction(Pstar[0], change, compat)
+        Pstar[0] = first_prediction(Pstar[0], change, compat, rest=(T != 0).any(axis=0) | (Z != 0).any(axis=0))
     while new_rank and t < smpl:
         a[t] = a1[t]
         Pstar_pred[t], Pinf_pred[t] = Pstar[t].copy(), Pinf[t].copy()
@@ -1136,7 +1136,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
         else:
             Pst, Pin = recompute_P(Ta, Ra, Qa)
     if change is not None:
-        change = np.pad(change, (0, pp))                  # (the measurement errors keep their variances)
+        change = change.padded(H)                         # (the measurement errors keep their variances)
     if P0 is not None:
         # estimated initial states: the period-0 state and the first prediction, the measurement errors in the state at 0 (P0 = blkdiag(0, H))
         pad = np.zeros(pp)
@@ -1742,6 +1742,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Qs = time_varying_q()
         if P0_init is None:                           # (with a known initial state Pstar has the variances of period 1)
             change = first_period_change(Hs, Q, Qs[:, :, 0])
+            if change is not None and lik_init in (2, 5) and opts["smoother_redux"]:
+                ov0, iv0, _st = _redux_partition(model, mf)
+                rest = np.isin(np.arange(n), ov0[iv0])
+                ix0 = np.ix_(rest, rest)
+                M = Pstar + change.D
+                Mr = valid_first_prediction(Pstar[ix0], FirstPeriod(change.D[ix0], change.new[ix0]), np.ones(rest.sum(), bool))
+                if not np.array_equal(Mr, M[ix0]):       # the others follow from the states and the shocks of period 1, as always here
+                    M[ix0] = Mr
+                    change.valid = _redux_initial_covariance(model, M, G, Hs, Qs[:, :, 0], mf)
     out = skewed_out
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
@@ -1937,7 +1946,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
                                                replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
-                                               check=False, initial_state=_of.period0_state(model, ob.ys, ob.params, "the inversion filter"))
+                                               check=False, initial_state=_of.period0_state(model, ob.ys, ob.params))
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

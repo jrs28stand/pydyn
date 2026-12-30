@@ -39,31 +39,33 @@ def _value(oo, kind, name):
 @pytest.mark.parametrize("octave", [True, False])
 def test_dynares_numbers(tmp_path, name, octave):
     """A search that cycles in period 1 (state of one regime sequence, shock of another), a variable that depends on the lagged state only,
-    first_period_occbin_update = 4, missing data, an equation that switches in its constant and its lag."""
+    first_period_occbin_update = 4, missing data, an equation that switches in its constant and its lag.  In the default mode all but the
+    first updated value of w (Dynare bug redux-occbin-updated-first-period)."""
     oo = _run(tmp_path, name, **(dict(replicate_dynare_bugs=True, octave_exact=True) if octave else {}))
     for kind, values in OCTAVE[name].items():
         for v, x in values.items():
-            np.testing.assert_allclose(_value(oo, kind, v), x, rtol=0, atol=3e-14, err_msg=f"{kind}.{v}")
+            start = 1 if not octave and (kind, v) == ("UpdatedVariables", "w") and name in ("lagged", "late", "missing") else 0
+            np.testing.assert_allclose(_value(oo, kind, v)[start:], x[start:], rtol=0, atol=3e-14, err_msg=f"{kind}.{v}")
 
 
 def test_full_smoother_where_the_search_converges(tmp_path):
-    """Without a cycle the reconstruction is the smoother over all variables; except, in Dynare, period 1 of the updated values of a
-    variable that depends on the lagged state only (zero there; not registered as a bug, waiting for a ruling)."""
+    """Without a cycle the reconstruction is the smoother over all variables, in period 1 too."""
     redux, full = _run(tmp_path, "lagged"), _run(tmp_path, "lagged", ("smoother_redux,", ""))
-    for v in OCTAVE["lagged"]["UpdatedVariables"]:
-        np.testing.assert_allclose(_value(redux, "SmoothedVariables", v), _value(full, "SmoothedVariables", v), atol=1e-13)
-        a, b = _value(redux, "UpdatedVariables", v), _value(full, "UpdatedVariables", v)
-        np.testing.assert_allclose(a[1:], b[1:], atol=1e-13)
-        if v == "w":
-            assert abs(a[0]) < 1e-15 and b[0] == pytest.approx(0.1203, abs=1e-4)
-        else:
-            assert a[0] == pytest.approx(b[0], abs=1e-13)
+    for kind in ("SmoothedVariables", "UpdatedVariables"):
+        for v in OCTAVE["lagged"][kind]:
+            np.testing.assert_allclose(_value(redux, kind, v), _value(full, kind, v), atol=1e-13)
+    assert _value(redux, "UpdatedVariables", "w")[0] == pytest.approx(0.1203, abs=1e-4) and abs(OCTAVE["lagged"]["UpdatedVariables"]["w"][0]) < 1e-15
 
 
-def test_right_value_in_the_first_period(tmp_path, monkeypatch):
-    """``first_period=False`` (the correction that waits for a ruling) gives the full smoother's value in period 1 too."""
-    from pydyn import occbin_filter as f
-    old = f._redux_static
-    monkeypatch.setattr(f, "_redux_static", lambda *a, **k: old(*a, **dict(k, first_period=False)))
-    redux, full = _run(tmp_path, "lagged"), _run(tmp_path, "lagged", ("smoother_redux,", ""))
-    np.testing.assert_allclose(_value(redux, "UpdatedVariables", "w"), _value(full, "UpdatedVariables", "w"), atol=1e-13)
+def test_first_period_warns(tmp_path):
+    text = (DATA / "lagged.mod").read_text()
+    for f, t in (("a", text), ("b", text.replace("smoother_redux,", ""))):
+        (tmp_path / f"{f}.mod").write_text(t)
+    shutil.copy(DATA / "fisdat.mat", tmp_path)
+    said = []
+    for f in "ab":
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            pydyn.dynare(tmp_path / f"{f}.mod", nosave=True)
+        said.append(sum("redux-occbin-updated-first-period" in str(x.message) for x in w))
+    assert said == [1, 0]

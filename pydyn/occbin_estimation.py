@@ -452,7 +452,7 @@ class OccbinEstimation(Estimation):
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options, solver=solver, check=False,
-                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
+                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params), **self._rng_kw())
             ivf.occbin = ob
             self._took(ivf, "inversion filter")
             if ivf.error_code:
@@ -771,7 +771,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
             mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
                                    solver=self._news_solver(ob), check=False,
-                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
+                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params), **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)

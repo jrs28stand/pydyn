@@ -410,7 +410,7 @@ class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
     _last_error = ""
-    shift = None
+    shift = shift2 = None
 
     @property
     def last_error(self):
@@ -484,7 +484,8 @@ class _Batched:
 class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
-    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``).
+    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``), ``shift2`` that of
+    their second-order part (order 2: minus its unconditional mean, so that the mean of the state is the stated value).
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
     (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
     starting distribution relative to the unconditional one (its mean stays)."""
@@ -566,6 +567,9 @@ class EngineTransition(_Batched):
         if self.shift is not None:                        # filter_initial_state: the mean of the states of period 0
             y1 = y1.copy()
             y1[h.ist] += self.shift[h.ov[h.ist], None]
+            if self.shift2 is not None:
+                y2 = y2.copy()
+                y2[h.ist] += self.shift2[h.ov[h.ist], None]
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))

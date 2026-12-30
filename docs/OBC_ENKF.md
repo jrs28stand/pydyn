@@ -87,6 +87,8 @@ the old results).
 
 ## Design notes
 
+- **`filter_initial_state`**: the block gives the mean of the states before the sample, exactly the stated value, at order 1 and 2 (at order 2 without the
+  mean of the second-order part); the covariance stays the unconditional one. The particle filter (docs/OBC_PARTICLE.md) does the same.
 - **Initial ensemble**: the unconditional distribution of the unconstrained model (order 1: Lyapunov; order 2: also the
   pruned second-order states). A bound that binds often makes this inaccurate; `burnin` runs constrained periods first.
 - **Update**: one linear gain for all carried components (first-order, second-order, news effects, totals). Updated

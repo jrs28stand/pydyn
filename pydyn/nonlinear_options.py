@@ -29,7 +29,7 @@ import dataclasses
 import numpy as np
 
 from . import heteroskedastic
-from .dynare_bugs import warn_outer
+from .dynare_bugs import dynare_bug, warn_outer
 from .estimation import EstimationError
 
 #: name -> values, the first one is the default
@@ -41,12 +41,11 @@ _OPTION_OF = {"heteroskedastic_expectations": "heteroskedastic_filter", "endogen
 _DYNARE_STOPS = {
     "observation_trends": "initial_estimation_checks:: particle filtering does not support trends",
     "heteroskedastic_filter": "initial_estimation_checks:: heteroskedastic shocks are only supported with the Kalman filter/smoother",
-    "endogenous_prior": None, "filter_initial_state": None}
+    "endogenous_prior": None}
 _WHAT_PYDYN_DOES = {
     "observation_trends": "pydyn removes the trends from the data before the filter",
     "heteroskedastic_filter": "pydyn uses the shock variances of each period",
-    "endogenous_prior": "pydyn adds the endogenous prior to the posterior",
-    "filter_initial_state": "pydyn takes the block for the mean of the states before the sample"}
+    "endogenous_prior": "pydyn adds the endogenous prior to the posterior"}
 
 
 class NonlinearExtensionWarning(UserWarning):
@@ -84,7 +83,7 @@ class Extensions:
         self.permanent = chosen["heteroskedastic_expectations"] == "permanent"
         self.variances = chosen["endogenous_prior_variances"]
         on = {"observation_trends": est._trend_expr is not None, "heteroskedastic_filter": bool(est.options["heteroskedastic_filter"]),
-              "endogenous_prior": bool(est.options["endogenous_prior"]), "filter_initial_state": est.model.declared.initial_state is not None}
+              "endogenous_prior": bool(est.options["endogenous_prior"])}
         replicate = bool(getattr(est.model, "_replicate_dynare_bugs", False))
         where = f"the online sampler at order {order}" if online else f"estimation at order {order}"
         for name in [k for k in on if on[k]]:
@@ -92,15 +91,16 @@ class Extensions:
             if replicate and stop:
                 raise NotImplementedError(f"{stop} (Dynare 7.2 stops here; leave replicate_dynare_bugs out: "
                                           f"{_WHAT_PYDYN_DOES[name]})")
-            what = "block" if name == "filter_initial_state" else "option"
-            does = f"stops with this option (\"{stop}\")" if stop else f"ignores this {what} without a message"
+            does = f"stops with this option (\"{stop}\")" if stop else f"ignores this option without a message"
             warn_outer(f"{name} with {where}: Dynare 7.2 {does}. " + (
                 "It is ignored here too (replicate_dynare_bugs)." if replicate else
                 f"Here {_WHAT_PYDYN_DOES[name]}: an extension, see docs/NONLINEAR_FILTERS.md."),
                 NonlinearExtensionWarning, stacklevel=4)
             on[name] = not replicate
-        self.names = [k for k in on if on[k]]
-        self.trends, self.endogenous_prior, self.initial_state = (on[k] for k in ("observation_trends", "endogenous_prior", "filter_initial_state"))
+        #: a filter_initial_state block (Dynare bug initial-state-block-ignored, see :func:`initial_state`)
+        self.initial_state = est.model.declared.initial_state is not None
+        self.names = [k for k in on if on[k]] + ["filter_initial_state"] * (self.initial_state and not replicate)
+        self.trends, self.endogenous_prior = on["observation_trends"], on["endogenous_prior"]
         self.shocks = _shock_arrays(est) if on["heteroskedastic_filter"] else None
         if self.endogenous_prior and self.variances == "solution" and order > 3:
             raise NotImplementedError(f"endogenous_prior at order {order}: the pruned state space, which gives the variances of the model, "
@@ -120,13 +120,21 @@ def _shock_arrays(est):
 
 
 # ----------------------------------------------------------------------------------------------- the states before the sample
-def initial_state(est, ys, params, states):
+def initial_state(est, ys, params, states, mean):
     """``(deviation, named)`` for the variables ``states`` (declaration order): the values of the ``filter_initial_state`` block less the steady
-    state, and which states the block names (the others keep the mean they have without it)."""
+    state, and which states the block names (the others keep the mean they have without it).  None without a block, where the block says
+    what holds without it (``mean``: the mean of the states then, less the steady state), and with ``replicate_dynare_bugs``: Dynare
+    ignores the block (Dynare bug initial-state-block-ignored)."""
+    if est.model.declared.initial_state is None:
+        return None
     from .smoother import _initial_state_entries
     dev = est._filter_initial_state(np.asarray(ys, float).ravel(), params)
     named = {i for i, _ in _initial_state_entries(est.model, list(est.model.endo_names), states)}
-    return dev[states], np.array([int(i) in named for i in states], bool)
+    dev, named = dev[states], np.array([int(i) in named for i in states], bool)
+    if np.array_equal(dev[named], np.asarray(mean, float)[named]) or dynare_bug(
+            "initial-state-block-ignored", getattr(est.model, "_replicate_dynare_bugs", False), est.model):
+        return None
+    return dev, named
 
 
 # ------------------------------------------------------------------------------------------------ shock variances by period

@@ -427,7 +427,8 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
             raise
     mean0 = rf.state_variables_steady_state
     if ext.initial_state:                     # filter_initial_state, at the initial parameters for all particles, as the steady state and the variance
-        mean0 = mean0 + nlo.initial_state(est, solve.ys, rf.params, solve.states)[0]
+        start = nlo.initial_state(est, solve.ys, rf.params, solve.states, np.zeros(len(solve.states)))
+        mean0 = mean0 if start is None else mean0 + start[0]
     X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + mean0[:, None]
     X_ = X.copy() if pruning and order == 2 else None
 

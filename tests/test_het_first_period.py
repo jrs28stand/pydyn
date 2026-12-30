@@ -281,3 +281,94 @@ def test_redux_with_zero_initial_state_does_not_warn(tmp_path):
         warnings.simplefilter("always")
         smoother.smooth(m, data={"y": Y}, smoother_redux=True)
     assert not bugs(w)
+
+
+# --------------------------------------------------------------------- Harvey_scale_factor below the variance of the ordinary shocks
+#: lik_init = 2: P = 10 where the ordinary shocks alone have 25; with 0.0025 in period 1 the formula gives 10 - 25 + 0.0025 < 0
+SMALL = AR.replace("stderr 1;", "stderr 5;")
+
+
+@pytest.mark.parametrize("algo", [1, 2])
+def test_no_covariance_matrix_left(tmp_path, algo):
+    """The filter over (x, y) from the nearest matrix to ``10 I - R Q R'`` with the shocks of period 1 on top, written out."""
+    T, R, Q = np.array([[.9, 0], [.9, 0]]), np.array([[1, 0], [1, 1.]]), np.diag([25, .25])
+    w, V = np.linalg.eigh(10 * np.eye(2) - R @ Q @ R.T)
+    P, a, ll = (V * np.maximum(w, 0)) @ V.T + R @ np.diag([.0025, .25]) @ R.T, np.zeros(2), 0.0
+    assert w[0] < -30
+    for y in Y:
+        F, e = P[1, 1], y - a[1]
+        ll -= 0.5 * (np.log(2 * np.pi * F) + e * e / F)
+        a, P = T @ (a + P[:, 1] * e / F), T @ (P - np.outer(P[:, 1], P[:, 1]) / F) @ T.T + R @ Q @ R.T
+    m = model(tmp_path, SMALL % (1, 0.01))
+    kw = dict(lik_init=2, kalman_algo=algo, heteroskedastic_filter=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        est = Estimation(m, data={"y": Y}, **kw)
+        np.testing.assert_allclose(est.log_likelihood(est.x0), ll, rtol=1e-10)
+        for redux in (False, True):
+            s = smoother.smooth(m, data={"y": Y}, smoother_redux=redux, smoothed_state_uncertainty=True, **kw)
+            assert abs(s.shocks[0, 0]) < 0.05 and s.State_uncertainty[0, 0].min() > -1e-10
+
+
+TWO = """var x w c y q s; varexo e u; parameters rho a; rho=%s; a=0.5;
+model(linear); x=rho*x(-1)+e; w=a*w(-1)+0.3*x(-1)+u; c=x+0.3*w; y=0.4*x-w; q=x+2*u; s=0.7*w(-1)+e; end;
+shocks; var e; stderr 5; var u; stderr 4; var c; stderr 1; var y; stderr 1; %s end;
+heteroskedastic_shocks; var e; periods 1; scales 0.01; end;
+varobs c y; estimated_params; a, 0.5, normal_pdf, 0.5, 0.1; end;
+"""
+
+
+@pytest.mark.parametrize("rho, lik_init", [(0.8, 2), (1.0, 5)])
+@pytest.mark.parametrize("corr", ["", "corr c, y = 0.4;"])
+def test_likelihood_and_all_smoothers_agree(tmp_path, rho, lik_init, corr):
+    m, data = model(tmp_path, TWO % (rho, corr)), np.cumsum(np.random.default_rng(0).normal(size=(12, 2)), 0) * 3
+    data = {"c": data[:, 0], "y": data[:, 1]}
+    lik, runs = [], {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for algo in (1, 2):
+            kw = dict(lik_init=lik_init, kalman_algo=algo, heteroskedastic_filter=True)
+            lik.append(Estimation(m, data=data, **kw).log_likelihood([0.5]))
+            for redux in (False, True):
+                runs[algo, redux] = s = smoother.smooth(m, data=data, smoother_redux=redux, smoothed_state_uncertainty=True, **kw)
+                assert min(np.linalg.eigvalsh(s.State_uncertainty[:, :, t])[0] for t in range(12)) > -1e-9
+    assert np.isfinite(lik[0]) and lik[1] == pytest.approx(lik[0], abs=1e-9)
+    for redux in (False, True):
+        np.testing.assert_allclose(runs[1, redux].smoothed, runs[2, redux].smoothed, atol=1e-8)
+        np.testing.assert_allclose(runs[1, redux].shocks, runs[1, False].shocks, atol=1e-8)
+        np.testing.assert_allclose(runs[1, redux].smoothed[:, :4], runs[1, False].smoothed[:, :4], atol=1e-8)
+    # the reduced smoother rebuilds q from the states, the observed variables and the shocks as DsgeSmoother.m, in period 1 too
+    s = runs[1, True]
+    C = s.G[4, :4] @ np.linalg.pinv(s.G[:4, :4])
+    np.testing.assert_allclose(s.smoothed[:, 4], s.smoothed[:, :4] @ C + s.shocks @ (s.H[4] - C @ s.H[:4]), atol=1e-8)
+
+
+def test_a_covariance_matrix_is_left_as_it_is():
+    from pydyn import heteroskedastic as H
+    r = np.random.default_rng(3)
+    for k in range(50):
+        R, A = r.normal(size=(5, 2)), r.normal(size=(5, 5))
+        P, Q, Q1 = A @ A.T + R @ R.T, np.eye(2), np.diag(r.uniform(0, 3, 2))
+        change = H.first_period_change(R, Q, Q1)
+        got = H.valid_first_prediction(P, change, np.array([1, 1, 1, 0, 0], bool))
+        D = R @ (Q1 - Q) @ R.T
+        assert got.tobytes() == (P + (D + D.T) / 2).tobytes()
+        bad = H.valid_first_prediction(0.01 * np.eye(5), H.first_period_change(R, Q, 0 * Q), np.array([1, 1, 1, 0, 0], bool))
+        assert np.linalg.eigvalsh(bad)[0] > -1e-12
+        S = 0.01 * np.eye(3) - R[:3] @ R[:3].T
+        w, V = np.linalg.eigh(S)
+        np.testing.assert_allclose(bad[:3, :3], (V * np.maximum(w, 0)) @ V.T, atol=1e-12)
+
+
+@pytest.mark.parametrize("first", [1, 4])
+def test_occbin_without_a_covariance_matrix(tmp_path, first):
+    m = model(tmp_path, OCCBIN.replace("stderr 1;", "stderr 5;") % (1, 0.01))
+    est = OccbinEstimation(m, data={"y": Y}, heteroskedastic_filter=True, lik_init=2, occbin={"likelihood.first_period_occbin_update": first})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        v, s = est.log_likelihood(est.x0), est.occbin_smoother(est.x0)
+        plain = Estimation(model(tmp_path, SMALL % (1, 0.01), "p"), data={"y": Y}, heteroskedastic_filter=True, lik_init=2)
+        if first > 1:                       # (from period 1 on the piecewise filter takes P for the state of period 0: Dynare's convention)
+            assert v == pytest.approx(plain.log_likelihood(plain.x0), abs=1e-8)
+            np.testing.assert_allclose(s.linear_shocks[0, 0], smoother.smooth(plain.model, data={"y": Y}, heteroskedastic_filter=True, lik_init=2, kalman_algo=2).shocks[0, 0], atol=1e-9)
+    assert np.isfinite(v) and np.isfinite(s.linear_shocks).all()

@@ -384,19 +384,16 @@ def ivf_shocks(model, variance, mapping, observed):
     return np.array(mapped, int)
 
 
-def period0_state(model, ys, params, what, given=None):
+def period0_state(model, ys, params, given=None):
     """The state of period 0 of a ``filter_initial_state`` block for the inversion filter (deviations, declaration order), or None: the steady
-    state.  IVF_core.m always starts there and ignores the block without a message: so with ``replicate_dynare_bugs``, with a warning."""
+    state.  IVF_core.m always starts there and ignores the block (Dynare bug initial-state-block-ignored)."""
     if model.declared.initial_state is None:
         return None
     if given is None:
         from .perturbation import dr_ordering
         from .smoother import _initial_state
         given = _initial_state(model, list(model.endo_names), dr_ordering(model.lead_lag_incidence)[1], ys, params, False)
-    if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):
-        from .dynare_bugs import warn_outer
-        warn_outer(f"filter_initial_state has no effect with {what}, as in Dynare 7.2 (replicate_dynare_bugs=True): the filter starts at the steady "
-                   "state. By default pydyn starts it at the state of the block.", UserWarning)
+    if np.any(given) and dynare_bug("initial-state-block-ignored", getattr(model, "_replicate_dynare_bugs", False), model):
         return None
     return given
 
@@ -1477,7 +1474,8 @@ def _first_prediction(ctx, P):
         return P
     from .heteroskedastic import first_period_change, first_prediction
     return first_prediction(P, first_period_change(ctx.R0, ctx.Q, ctx.Qt(0)),
-                            getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)
+                            getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model,
+                            rest=(ctx.T0 != 0).any(axis=0) | (ctx.Z != 0).any(axis=0))
 
 
 def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing):
@@ -2051,14 +2049,15 @@ class OccbinSmootherResult:
     periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
 
-def _redux_static(ctx, iv, alpha, alpha0, eta, TT, RR, CC, lagged=None, d=0, first_period=True):
+def _redux_static(ctx, iv, alpha, alpha0, eta, TT, RR, CC, lagged=None, d=0):
     """DsgeSmoother.m's reconstruction with ``smoother_redux`` and OccBin of the variables outside the restricted state space (decision-rule
     order; ``iv``: the restricted positions, observed and predetermined) from the restricted rows of ``alpha`` (n x T), the shocks ``eta`` and
     the matrices of each period: ``y = AS a(t) + BS e(t) + CS``, or ``Tstar a(t-1) + Rstar e(t) + Cstar`` where the present states do not
     determine ``y``.  Smoothed values: ``alpha0`` is the state of period 0.  Updated values: ``lagged`` (n x T, column t: the state of
     period t given the data up to t + 1) and ``d`` diffuse periods; up to period ``d + 1`` DsgeSmoother.m leaves the second kind at zero, so
-    that they lose the shock and the constant of their regime (``first_period=False``: the right value in period 1, ``alpha0`` being
-    the state of period 0 given the data of period 1).
+    that they lose the shock and the constant of their regime: corrected in period 1 without a diffuse phase (Dynare bug
+    redux-occbin-updated-first-period; ``alpha0``: the state of period 0 given the data of period 1).  After a diffuse phase zero stays,
+    as in the smoother without OccBin.
 
     It equals the full smoother's result as long as ``a(t) = T a(t-1) + R e(t) + C`` holds, which a regime search that cycles breaks
     (``pkf-cycle-two-states``: the state is of one regime sequence, the shock of another)."""
@@ -2084,8 +2083,12 @@ def _redux_static(ctx, iv, alpha, alpha0, eta, TT, RR, CC, lagged=None, d=0, fir
             before = alpha0 if t == 0 else alpha[:, t - 1]
         elif t > d:
             before = lagged[:, t - 1]
-        elif t == 0 and d == 0 and not first_period:
-            before = alpha0
+        elif d == 0:
+            right = Tstar[lag] @ alpha0[iv] + Rstar[lag] @ eta[:, 0] + Cstar[lag]
+            bug = np.abs(right).max() > 1e-12 * max(1.0, np.abs(alpha[iv, 0]).max()) and dynare_bug(
+                "redux-occbin-updated-first-period", getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)
+            out[static[lag], 0] = 0.0 if bug else right
+            continue
         else:
             out[static[lag], t] = 0.0
             continue

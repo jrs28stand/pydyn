@@ -201,7 +201,7 @@ support trends") and with `heteroskedastic_filter` ("heteroskedastic shocks are 
 and the online sampler. The online sampler honours them at order 1 too, where Dynare ignores all four.
 
 A run says so once, with a `NonlinearExtensionWarning`. With `replicate_dynare_bugs=True` pydyn does as Dynare: it stops with Dynare's message for the
-first two, and it ignores the others, with a warning. Code: `pydyn/nonlinear_options.py`. Tests: `tests/test_nonlinear_options.py`,
+first two, and it ignores the others, with a warning (for the block: Dynare bug [`initial-state-block-ignored`](DYNARE_BUGS.md#dynare-bug-initial-state-block-ignored)). Code: `pydyn/nonlinear_options.py`. Tests: `tests/test_nonlinear_options.py`,
 `tests/test_nonlinear_initial_state.py`.
 
 ### `observation_trends`

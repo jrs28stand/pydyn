@@ -71,7 +71,7 @@ def test_inversion_filter(tmp_path):
         e = _est(_model(tmp_path, "ivf"), **kw)
         assert e.log_likelihood([0.9]) == pytest.approx(exact, abs=1e-8)
     assert e.smoother([0.9]).smoothed0[0] == 3.0
-    with pytest.warns(UserWarning, match="filter_initial_state has no effect with the inversion filter"):
+    with pytest.warns(pydyn.DynareBugWarning, match="initial-state-block-ignored"):
         v = _est(_model(tmp_path, "ivf", replicate=True)).log_likelihood([0.9])
     assert v == pytest.approx(_exact(0.0, me=0.0, known=True), abs=1e-8)
 
@@ -120,3 +120,34 @@ def test_against_dynare(tmp_path, name):
         opt = oo["posterior"]["optimization"]
         assert float(np.ravel(opt["mode"])[0]) == pytest.approx(ref["rho"], rel=1e-6)
         assert float(np.ravel(opt["log_density"])[0]) == pytest.approx(ref["log_density"], rel=1e-7)
+
+
+SECOND = """var x w z i; varexo e u; parameters rho; rho=0.8;
+model; x=rho*x(-1)+0.3*x(-1)^2+e; w=0.5*w(-1)+0.2*x(-1)+0.4*e^2+u; z=0.5*z(+1)+x+w;
+[name='pol', relax='zlb'] i=0.5*x; [name='pol', bind='zlb'] i=-1000; end;
+steady_state_model; x=0; w=0; z=0; i=0; end;
+occbin_constraints; name 'zlb'; bind i<=-1000; relax i>-1000; end;
+shocks; var e; stderr 0.2; var u; stderr 0.2; var z; stderr 0.3; end;
+varobs z; estimated_params; rho, beta_pdf, 0.8, 0.05; end;
+filter_initial_state; w(0)=0.7; end;
+"""
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_order_2_starts_at_the_stated_value(tmp_path):
+    """The mean of a state that the block names is the value of the block, without the mean of the second-order part; the others keep theirs."""
+    from pydyn import enkf_estimation as EE
+    (tmp_path / "s.mod").write_text(SECOND)
+    data = np.cumsum(np.random.default_rng(2).normal(size=12)) * 0.3
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "s.mod"))
+    kw = dict(obc_method="news", obc_order=2)
+    e = OccbinEstimation(m, data={"z": data}, obc_filter="enkf", obc_enkf_members=4000, **kw)
+    trans = EE.occbin_problem(e, np.array([0.8]))[0]
+    x, w = m.endo_names.index("x"), m.endo_names.index("w")
+    start = trans.total(trans.initial(EE.draws_for(e)))
+    usual = trans.start_mean()
+    assert abs(usual[w]) > 0.02 and abs(usual[x]) > 0.02
+    assert start[w].mean() == pytest.approx(0.7, abs=0.02) and start[x].mean() == pytest.approx(usual[x], abs=0.03)
+    # two ways of the particle filter from the same distribution: with and without the guided start
+    a, b = (OccbinEstimation(m, data={"z": data}, obc_filter="particle", obc_pf_particles=20000, obc_pf_guided_start=g, **kw).log_likelihood([0.8]) for g in (True, False))
+    assert a == pytest.approx(b, abs=0.15)

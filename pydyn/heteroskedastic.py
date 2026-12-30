@@ -152,29 +152,91 @@ def rqr(R, Qv):
     return np.einsum("ij,jkt,lk->ilt", R, Qv, R)
 
 
+class FirstPeriod:
+    """What period 1's own shock covariance ``Q1`` changes in the covariance of the first prediction: ``D = R (Q1 - Q) R'``, and ``new = R Q1 R'``.
+    ``valid``: the covariance to take where ``P + D`` is none (``smoother_redux``, which has a rule of its own for the other variables)."""
+
+    def __init__(self, D, new, valid=None):
+        self.D, self.new, self.valid = D, new, valid
+
+    def padded(self, H):
+        """For a state vector with the measurement errors (covariance matrix ``H``) appended, which keep their variances."""
+        valid = None
+        if self.valid is not None:
+            valid = np.pad(self.valid, (0, len(H)))
+            valid[-len(H):, -len(H):] = H
+        return FirstPeriod(np.pad(self.D, (0, len(H))), np.pad(self.new, (0, len(H))), valid)
+
+
 def first_period_change(R, Q, Q1):
-    """``R (Q1 - Q) R'``: what period 1's own shock covariance ``Q1`` changes in the covariance of the first prediction, or None if nothing."""
+    """:class:`FirstPeriod`, or None if ``Q1`` changes nothing."""
     Q, Q1 = np.asarray(Q, float), np.asarray(Q1, float)
     if np.array_equal(Q, Q1):
         return None
     D = R @ (Q1 - Q) @ R.T
-    return (D + D.T) / 2 if np.any(D) else None
+    if not np.any(D):
+        return None
+    N = R @ Q1 @ R.T
+    return FirstPeriod((D + D.T) / 2, (N + N.T) / 2)
 
 
-def first_prediction(P, change, replicate, run=None, Pinf=None):
+def _indefinite(M, size):
+    """Whether the symmetric ``M`` has a negative eigenvalue beyond the rounding of numbers of the given size."""
+    return bool(M.size and np.isfinite(M).all() and np.linalg.eigvalsh((M + M.T) / 2)[0] < -1e-12 * size)
+
+
+def _nearest(S):
+    """The positive semi-definite matrix nearest to the symmetric ``S`` (Frobenius norm): its negative eigenvalues set to zero."""
+    w, V = np.linalg.eigh((S + S.T) / 2)
+    return (V * np.maximum(w, 0.0)) @ V.T
+
+
+def valid_first_prediction(P, change, rest):
+    """``P + D`` if it is a covariance matrix.  With ``lik_init`` 2 and 5, ``P`` (``Harvey_scale_factor``) can be smaller than the ordinary shocks'
+    share ``R Q R'``; much smaller variances in period 1 then leave a matrix with negative eigenvalues.  Only then the part of period 0,
+    ``P - R Q R'``, is replaced by the nearest positive semi-definite matrix, and the shocks of period 1 come on top.
+
+    ``rest``: the variables the likelihood knows (observed ones and states).  Their block is worked out on its own, so that the likelihood
+    and the smoother over all variables agree; the others keep the regression on them of the nearest matrix over all variables."""
+    M, size = P + change.D, max(np.abs(P).max(initial=0.0), np.abs(change.D).max())
+    ix, others = np.ix_(rest, rest), np.flatnonzero(~rest)
+    Mr = M[ix]
+    bad = _indefinite(Mr, size)
+    if not bad and not (others.size and _indefinite(M, size)):
+        return M
+    S0 = P + change.D - change.new                                   # P - R Q R'
+    if bad:
+        Mr = _nearest(S0[ix]) + change.new[ix]
+    if not others.size:
+        return Mr
+    N = _nearest(S0) + change.new
+    Nsr = N[np.ix_(others, rest)]
+    B = Nsr @ np.linalg.pinv(N[ix], rcond=1e-12, hermitian=True)
+    out = np.empty_like(M)
+    out[ix], out[np.ix_(others, rest)] = Mr, B @ Mr
+    out[np.ix_(rest, others)] = (B @ Mr).T
+    out[np.ix_(others, others)] = B @ Mr @ B.T + _nearest(N[np.ix_(others, others)] - B @ Nsr.T)
+    return out
+
+
+def first_prediction(P, change, replicate, run=None, Pinf=None, rest=None):
     """The covariance of the prediction for period 1, from ``P``, the one with the ordinary shock variances (Dynare's), and ``change``
     (:func:`first_period_change`; None: ``P`` is right).  ``Pinf``: an exact diffuse start, where ``P`` counts beside the infinite
-    variance ``Pinf`` only.  Dynare bug heteroskedastic-first-period."""
+    variance ``Pinf`` only.  ``rest`` (flags; None: all): see :func:`valid_first_prediction`.  Dynare bug heteroskedastic-first-period."""
     if change is None:
         return P
     if Pinf is not None:
         w, V = np.linalg.eigh((Pinf + Pinf.T) / 2)
         N = V[:, np.abs(w) <= 1e-10 * max(1.0, np.abs(w).max(initial=0.0))]
-        if np.abs(N.T @ change @ N).max(initial=0.0) <= 1e-12 * np.abs(change).max():
+        if np.abs(N.T @ change.D @ N).max(initial=0.0) <= 1e-12 * np.abs(change.D).max():
             return P                                  # the variances of period 1 move states of infinite variance only
     if dynare_bug("heteroskedastic-first-period", replicate, run):
         return P
-    return P + change
+    if Pinf is not None:
+        return P + change.D
+    if change.valid is not None:
+        return change.valid
+    return valid_first_prediction(P, change, np.ones(len(P), bool) if rest is None else rest)
 
 
 def densities_by_period(Q, Qv, replicate, run, names, presample, observed):

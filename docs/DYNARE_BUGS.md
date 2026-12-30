@@ -1657,9 +1657,9 @@ at 2.7 (`tests/test_occbin_initial_state.py`; the numbers of Dynare's estimation
 
 pydyn gives the filter the state of period 0; `replicate_dynare_bugs=True` gives Dynare's number. Dynare's OccBin particle filter (`ppf`) starts from the same state and is corrected with it.
 
-The other filters: Dynare's inversion filter starts at the steady state and ignores the block, without a message. pydyn starts it at the state of the block (in the example without measurement
-error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare, with a warning. pydyn's own ensemble and particle filters take the block for the mean of the
-states of period 0, with the unconditional covariance around it; at order 2 the shift belongs to the first-order part. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
+The other filters: Dynare's inversion filter starts at the steady state and ignores the block, without a message ([`initial-state-block-ignored`](#dynare-bug-initial-state-block-ignored)).
+pydyn starts it at the state of the block (in the example without measurement error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare. pydyn's own ensemble and particle filters take the block for the mean of the
+states of period 0, with the unconditional covariance around it; at order 2 too the mean is exactly the stated value: it belongs to the first-order part, and the second-order part of a named state starts around 0. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
 Before 30 December 2026 all of pydyn's OccBin filters and the OccBin smoother ignored the block: repeat such estimates.
 
 <a id="dynare-bug-pkf-cycle-two-states"></a>
@@ -2396,6 +2396,11 @@ The correction is in the likelihood and in the smoother, for the multivariate an
 * `lik_init=2`, `4`, `5`: the initial covariance (`Harvey_scale_factor`, the Riccati solution) stands for the first prediction with ordinary
   variances, so the same term is added. With `Harvey_scale_factor=0` (a known initial state, also an estimated one) Dynare's smoother uses the
   variances of period 1 already and only its likelihood does not.
+* `lik_init=2`, `5`, a trap of the formula: `Harvey_scale_factor` (10 by default) can be smaller than the variance the ordinary shocks add, `R Q R'`. Much smaller variances in period 1 then
+  leave a matrix with negative eigenvalues: the likelihood is NaN, the multivariate smoother stops, the univariate one gives numbers without meaning (smoothed variances of -1300 in the test). Only when that
+  matrix has a negative eigenvalue (beyond rounding), pydyn replaces the part of period 0, `P - R Q R'`, by the nearest positive semi-definite matrix and adds `R Q1 R'`. All other results are
+  untouched, bit for bit. Found by JDyn, which does the same. Better: a larger `Harvey_scale_factor`. Likelihood and smoothers agree; the variables that are neither states nor observed follow from
+  those that are.
 * `lik_init=3`: Dynare's smoother is right while there is a diffuse phase; the likelihood is corrected.
 * `filter_initial_state` gives the mean of the state before the sample, so the shocks of period 1 come on top, as without it.
 * OccBin: the piecewise filter adds the shocks of period 1 itself and is right. The linear smoother that comes first, the likelihood with
@@ -2422,6 +2427,34 @@ warning fires when a period after the `presample` has other variances. Ruled by 
 
 `dsge_var` ignores the option as well (`dsge_var_likelihood.m`, from the source): its moments are the unconditional ones of the model, which do not exist with variances
 that change by date. pydyn refuses the combination; `replicate_dynare_bugs=True` ignores the option as Dynare does.
+
+<a id="dynare-bug-initial-state-block-ignored"></a>
+## Likelihoods that ignore `filter_initial_state` (`initial-state-block-ignored`)
+
+The block gives the state of period 0 (`E_0(x_0)` in the manual). Only `set_Kalman_starting_values.m` and `DsgeSmoother.m` read it. `non_linear_dsge_likelihood.m`,
+`solve_model_for_online_filter.m`, `dsge_conditional_likelihood_1.m`, `dsge_var_likelihood.m` and `+occbin/IVF_core.m` do not, and there is no message.
+
+Evidence (Octave 8.4). A quadratic model with two states, 20 observations, `x(0) = 4`, `w(0) = 1`: log posterior with and without the block -38.5594 (`sis`), -38.4332 (`apf`),
+-38.1802 (`cpf`), -51.2018 (`gf`), -56.932 (`gmf`), -51.1359 (`nlkf`), -38.5594 (`sis`, order 3), the same numbers each time; the linear likelihood of the same file moves
+from -38.8523 to -35.7081. The online sampler ends with the same particles, bit for bit, at orders 1 and 2. The inversion filter: see `occbin-initial-state-moved-twice`.
+`conditional_likelihood` and `dsge_var`: from the source.
+
+pydyn takes the block for the mean of the states of period 0; the covariance matrix around it stays what it is without the block, as with the Kalman filter and `lik_init = 1`.
+`conditional_likelihood` and the inversion filter start exactly from the state of the block. `dsge_var` has no initial state: pydyn refuses the block there.
+On a linear model `gf` and `nlkf` then give the Kalman filter's likelihood to 1e-14 (`tests/test_nonlinear_initial_state.py`). See [NONLINEAR_FILTERS.md](NONLINEAR_FILTERS.md).
+
+`replicate_dynare_bugs=True` ignores the block. The warning fires when the block moves the start. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-redux-occbin-updated-first-period"></a>
+## Updated values of period 1, `smoother_redux` with OccBin (`redux-occbin-updated-first-period`)
+
+With `smoother_redux`, Dynare rebuilds the variables that are neither states nor observed. In the OccBin branch of `DsgeSmoother.m` the updated value of one that depends on
+lagged states only is set for `k > d+1`, so not in period 1: it stays at the steady state, without the shock and the constant of the regime. The branch without OccBin
+has the line for that period (`aalphahat0`).
+
+Example (`tests/data/occbin_redux_static/lagged.mod`, a bound that is never reached): `w = 0.7 s(-1) + 0.2 e` in period 1 is 0.1203, also in Dynare without `smoother_redux`;
+with it Dynare has 0. pydyn gives 0.1203; `replicate_dynare_bugs=True` gives 0. The warning fires when the value is not the steady state. After a diffuse phase pydyn has
+zeros in these periods, as Dynare does with and without OccBin. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-redux-filter-initial-state"></a>
 ## `smoother_redux` forgets the initial state (`redux-filter-initial-state`)
