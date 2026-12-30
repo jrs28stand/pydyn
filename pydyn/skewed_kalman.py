@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.linalg.lapack import dtrtrs as _trtrs
 
 from . import _ckernel
 from . import reflapack as _rl
@@ -96,6 +97,23 @@ def _innovation(al, Omega, kalman_tol, rescale):
         if (d < kalman_tol).any() or _finite_rcond(al, C) < kalman_tol:
             return None
         return _sn._log(_det(al, C)) + 2 * float(_sn._seq(_rl.log(s))), _inv(al, C) / ss
+
+
+def _whiten(Omega, PZ):
+    """``(L, U)``: the Cholesky factor of ``Omega`` and ``L^-1 PZ'``, so that ``PZ Omega^-1 PZ' = U'U``.  With a large initial variance (lik_init 2 and 5) the
+    explicit inverse costs digits in the covariance of the updated state that the difference with ``U'U`` keeps."""
+    L = np.linalg.cholesky(Omega)
+    return L, _forward(L, PZ.T)
+
+
+def _forward(L, B):
+    """``L^-1 B``."""
+    return _trtrs(L, B, lower=1)[0] if B.size else B.copy()
+
+
+def _backward(L, B):
+    """``L'^-1 B``."""
+    return _trtrs(L, B, lower=1, trans=1)[0] if B.size else B.copy()
 
 
 def _det(al, A):
@@ -333,18 +351,22 @@ def _filter_moments(Y, a, P, T, z, H, mu_e, S_e, W, Ce, nu_e, presample, kalman_
         inn = _innovation(al, Omega, kalman_tol, rescale)
         if inn is None:
             return math.inf, None
-        logdet, iO = inn
         PZ, MZ = S[:, zo], M[:, zo]
-        G = MZ @ iO
-        Cy = C - G @ MZ.T
-        nuy = nu - G @ e
+        try:
+            L, U = _whiten(Omega, PZ)
+        except np.linalg.LinAlgError:                       # not positive definite
+            return math.inf, None
+        logdet = 2 * float(np.log(np.diag(L)).sum())
+        E, V = _forward(L, e), _forward(L, MZ.T)
+        Cy = C - V.T @ V
+        nuy = nu - V.T @ E
         try:
             top, bottom = (_log_cdf(0.5 * (c + c.T), np.zeros(len(v)), v, _sn.MENDELL, None) for c, v in ((Cy, nuy), (C, nu)))
         except _sn.CSNError:
             return math.inf, None
-        lik[t] = top - bottom - 0.5 * o.size * LOG2PI - 0.5 * logdet - 0.5 * float(e @ iO @ e)
-        m, M, C, nu = m + PZ @ (iO @ e), M - G @ PZ.T, 0.5 * (Cy + Cy.T), nuy
-        S = S - PZ @ iO @ PZ.T
+        lik[t] = top - bottom - 0.5 * o.size * LOG2PI - 0.5 * logdet - 0.5 * float(E @ E)
+        m, M, C, nu = m + U.T @ E, M - V.T @ U, 0.5 * (Cy + Cy.T), nuy
+        S = S - U.T @ U
         S = 0.5 * (S + S.T)
     return -1 * float(_sn._seq(lik[presample:])), -1 * lik
 
@@ -377,12 +399,17 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
         o = np.arange(pp) if seen is None else np.flatnonzero(seen[:, t])
         zo = z[o]
         if o.size:
-            e, iO = Y[o, t] - m[zo], _inv(al, S[np.ix_(zo, zo)] + H[np.ix_(o, o)])
-            K = S[:, zo] @ iO
+            e = Y[o, t] - m[zo]
+            try:
+                F, U = _whiten(S[np.ix_(zo, zo)] + H[np.ix_(o, o)], S[:, zo])
+            except np.linalg.LinAlgError:
+                raise _sn.CSNError(f"kalman_smoother_pruned_skewed: the covariance matrix of the prediction errors of period {t + 1} is not "
+                                   "positive definite") from None
+            iF = _forward(F, np.eye(o.size))
             L = T.copy()
-            L[:, zo] -= T @ K
-            news.append((zo, iO @ e, iO))
-            m, S = m + K @ e, S - K @ S[zo]
+            L[:, zo] -= T @ _backward(F, U).T
+            news.append((zo, _backward(F, _forward(F, e)), iF.T @ iF))
+            m, S = m + U.T @ _forward(F, e), S - U.T @ U
             S = 0.5 * (S + S.T)
         else:
             L = T
@@ -449,7 +476,7 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
             kept = ~(top < prune_tol * np.sqrt(np.abs(np.diag(C))))
         else:
             kept = np.ones(q, bool)
-        return m + weights(kept) @ cov
+        return m + weights(kept) @ cov, kept
     scale_x = np.max([np.diag(s) for s in ([S0] + Sp if Q is None else Sp[1:])], axis=0)
     scale_e = np.diag(csn.Sigma)
     alphahat, etahat, alphahat0 = np.empty((n, smpl)), np.empty((neta, smpl)), None
@@ -470,15 +497,18 @@ def _smoother_moments(Y, mu0, S0, T, R, z, csn, H, eta, W, Ce, prune_tol, seen, 
         ms = mp[t] + Sp[t] @ r[t]
         SN = Sp[t] @ N[t]
         noted = noted or note(Sp[t]) or note(ES @ to_eta.T - ES @ N[t] @ ES.T)
-        alphahat[:, t] = expect(ms, np.diag(Sp[t]) - np.einsum("ij,ij->i", SN, Sp[t]), cov, scale_x)
+        alphahat[:, t], kept = expect(ms, np.diag(Sp[t]) - np.einsum("ij,ij->i", SN, Sp[t]), cov, scale_x)
         if t or Q is None:
             var = np.einsum("ij,ij->i", ES, to_eta) - np.einsum("ij,ij->i", ES @ N[t], ES)
-            etahat[:, t] = expect(to_eta @ (mu_e + S_e @ r[t]), var, cu, scale_e)
+            etahat[:, t] = expect(to_eta @ (mu_e + S_e @ r[t]), var, cu, scale_e)[0]
+    rho = None
     if Q is None:
         TS = S0 @ T.T
         B[at[0]] = WN[0]
-        alphahat0 = expect(mu0 + TS @ r[0], np.diag(S0) - np.einsum("ij,ij->i", TS @ N[0], TS), -B @ TS.T, scale_x)
-    return alphahat, etahat, alphahat0, mp[0], Sp[0]
+        alphahat0 = expect(mu0 + TS @ r[0], np.diag(S0) - np.einsum("ij,ij->i", TS @ N[0], TS), -B @ TS.T, scale_x)[0]
+    else:                                                                 # smoothed state 1 = mp[0] + Sp[0] @ rho: no inverse of Sp[0]
+        rho = r[0] - weights(kept) @ B
+    return alphahat, etahat, alphahat0, rho
 
 
 def _blkdiag(A, B):
@@ -541,10 +571,9 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     iRR = _inv(al, al.mul(R.T, R))
     A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
     if _without_inverse(al, a, P, T, S_e, Q is not None, mvnlogcdf, False, replicate):
-        alphahat, etahat, alphahat0, m1, S1 = _smoother_moments(Y, np.asarray(a, float), np.asarray(P, float), T, R, z, csn, np.zeros((pp, pp)) + H, eta,
+        alphahat, etahat, alphahat0, r = _smoother_moments(Y, np.asarray(a, float), np.asarray(P, float), T, R, z, csn, np.zeros((pp, pp)) + H, eta,
                                                                 GS_e, D22, prune_tol, seen, Q, note)
         if Q is not None:
-            r = pinv(S1) @ (alphahat[:, 0] - m1)
             etahat[:, 0], alphahat0 = Q @ (R.T @ r), np.asarray(a, float) + P @ (T.T @ r)
         return alphahat, Y - al.mul(Z, alphahat), etahat, alphahat0
     mu0, S0, G0, n0, D0 = np.asarray(a, float), np.asarray(P, float), np.zeros((n, n)), np.zeros(n), np.eye(n)
