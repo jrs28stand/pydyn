@@ -33,7 +33,8 @@ def a2alpha(a):
     if m > 2:
         alpha[1:m - 1] = a[1:m - 1] - a[2:m]
     if m < 2:
-        raise PacError("Index exceeds the number of array elements.")
+        raise PacError("The PAC equation has no lagged change of its own variable (such as diff(z(-1))) on the right-hand side. "
+                       "The computation of the expectation term needs at least one; Dynare stops here too (a2alpha.m).")
     alpha[0] = a[0] - a[1] - 1
     return alpha
 

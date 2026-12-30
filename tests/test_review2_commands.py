@@ -267,3 +267,10 @@ def test_pac_mce_with_a_weighted_exogenous_variable(tmp_path, replicate):
     changed = np.flatnonzero(~np.isclose(p["true"], p["false"], rtol=0, atol=1e-13))
     assert changed.size == 1                                            # the growth neutrality parameter
     np.testing.assert_allclose(p["true"][changed] - p["false"][changed], -0.4, atol=1e-13)
+
+
+def test_pac_equation_without_a_lagged_change_says_so(tmp_path):
+    """TB-6: Dynare stops in a2alpha.m with "a(2): out of bound 1"."""
+    text = _PAC_MCE.replace(" + z1*diff(z(-1)) + z2*diff(z(-2))", "").replace("pac.bgp.set('pacman', 'pac', 'x', FLAG);", "")
+    with pytest.raises(Exception, match="no lagged change"):
+        _run(tmp_path, text)
