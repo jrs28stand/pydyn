@@ -1596,11 +1596,7 @@ class Identification:
             return np.array(e.prior.p1, float), "prior_mean"
         if ps == "prior_mode":
             from .smoother import prior_mode
-            mode = prior_mode(e.prior)
-            if np.isnan(mode).any():
-                bad = ", ".join(n for n, x in zip(e.names, mode) if np.isnan(x))
-                raise ValueError(f"parameter_set=prior_mode: the prior has no mode for {bad}")
-            return mode, "prior_mode"
+            return prior_mode(e.prior), "prior_mode"      # NaN for a uniform prior: the model does not solve there
         if ps in ("posterior_mode", "posterior_mean", "posterior_median"):
             if self.posterior_getter is None:
                 raise NotImplementedError(f"identification: parameter_set={ps} needs the results of an estimation in the .mod file")
@@ -2345,6 +2341,11 @@ class Identification:
                                 "Current_params": "all current stderr and model parameter values"}.get(label,
                                                                                                       label.replace("_", " ")))
         try:
+            if label == "prior_mode" and np.isnan(theta).any():
+                stop = IdentificationStop(f"the prior has no mode for "
+                                          f"{', '.join(n for n, x in zip(self.est.names, theta) if np.isnan(x))}")
+                stop.info = [22, 0]                  # Dynare: "The steady state has NaNs or Inf."
+                raise stop
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
             # identification.run (line 492): 'The model does not solve for %s (info = %d: %s)' with get_error_message's text
@@ -2353,6 +2354,8 @@ class Identification:
                 from .dynare_errors import get_error_message
                 messages.append(f"The model does not solve for {label} (info = {int(info[0])}: "
                                 f"{get_error_message(info, None, list(self.model.param_names))})")
+                if label == "prior_mode" and np.isnan(theta).any():
+                    messages[-1] += f" ({exc}: a uniform prior has none)"
             else:
                 messages.append(f"The model does not solve for {label}: {exc}")
             self._say("-----------", messages[-1], "-----------")

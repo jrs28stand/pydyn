@@ -347,3 +347,17 @@ calib_smoother(datafile=data);
     np.testing.assert_array_equal(dr.g_0, np.zeros((4, 1)))
     np.testing.assert_allclose(dr.g_1, [[0.141667, 1.516640], [0.182719, 0.266034], [0.858948, 1.250606],
                                         [-0.157179, -0.079665]], atol=5e-7)
+
+
+def test_identification_at_the_prior_mode_of_a_uniform_prior(tmp_path, capsys):
+    """TA-05: Dynare says info = 22 and draws from the prior; the draw is Octave's (rho 0.775537, kap 0.138758)."""
+    (tmp_path / "m.mod").write_text(_AR.replace("varobs yo pio;\n", "") + """varobs x pio;
+estimated_params; rho, uniform_pdf, , , 0.1, 0.9; kap, normal_pdf, 0.2, 0.05; end;
+identification(parameter_set=prior_mode, nograph);
+""")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(str(tmp_path / "m.mod"), nosave=True)
+    out = capsys.readouterr().out
+    assert "info = 22" in out and "Found a random draw from the priors" in out
+    assert "0.775537" in out and "0.138758" in out
