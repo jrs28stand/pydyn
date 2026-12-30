@@ -109,16 +109,16 @@ class ForecastDecompMixin:
         except ForecastDecompositionError as exc:
             raise _matlab_error(str(exc)) from None
         self._sd_forecast_length = len(means[i_var[0]])
-        if ft == "unconditional" and ps == "calibration":
-            self._sd_check_start(res, means, endo)
+        if ps == "calibration":
+            self._sd_check_start(res, means, endo, ft)
         cur = self.oo_.get("forecast_shock_decomposition")
         self.set_oo("forecast_shock_decomposition", R.struct_set(cur if isinstance(cur, Struct) else Struct(), ft, R.mat(z)))
         self.unrefuse("oo_", ["forecast_shock_decomposition"])
         self._decomp_info(f"forecast.{ft}.parameter_set", ps)
 
-    def _sd_check_start(self, res, means, endo):
+    def _sd_check_start(self, res, means, endo, kind):
         """Warn when the forecast that is decomposed does not continue the sample: the paths of oo_.forecast against the
-        forecast from the last smoothed state."""
+        forecast from the last smoothed state; a conditional forecast holds its starting values, the first of each path."""
         from .forecast_decomp import continued, warn_other_start
         eh = self.M_.get("endo_histval")
         histval = eh is not None and np.size(farr(eh)) > 0
@@ -128,7 +128,11 @@ class ForecastDecompMixin:
             ys = np.where(log_mask(self.model), np.log(np.where(ys > 0, ys, 1.0)), ys)
         idx = list(means)
         start = self.__dict__.get("_forecast_start")
-        if start is not None and start["other_mean"]:
+        if kind == "conditional":
+            own = np.array([np.asarray(means[i], float)[0] - ys[i] for i in idx])
+            now = np.asarray(res.smoothed)[-1][idx]
+            gap, size = np.abs(own - now), np.abs(ys[idx]) + np.abs(now)
+        elif start is not None and start["other_mean"]:
             # order > 1 or varexo_det: the paths differ for other reasons too, so the starting values of the states are compared
             states = np.asarray(res.solution.state_var, int)
             a = start["y0"][states] - start["ys"][states]
@@ -142,4 +146,4 @@ class ForecastDecompMixin:
         if gap.size and np.any(gap > 1e-7 * np.maximum(size, 1e-3)):
             last = self._sd_initial_date + (len(res.smoothed) - 1)
             when = str(last) if getattr(self, "_sd_sample_date", None) is not None else f"period {len(res.smoothed)}"
-            warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length)
+            warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind)

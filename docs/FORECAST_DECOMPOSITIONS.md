@@ -73,6 +73,7 @@ This is not quite a conditional forecast: the known future is information, so th
 
 ```matlab
 calib_smoother(datafile=q) y p r a;
+smoother2histval;                                // as above: without it the start is the steady state
 conditional_forecast_paths;
 var r; periods 1:4; values 0.03;
 var y; periods 1:4; values 0.01;
@@ -82,7 +83,7 @@ conditional_forecast(parameter_set=calibration, controlled_varexo=(ep, ey, ea), 
 shock_decomposition(datafile=q, parameter_set=calibration, forecast_type=conditional) y p r a;
 ```
 
-`conditional_forecast` starts from the last smoothed state by itself. The second trap applies here too. `controlled_varexo` must name **all** shocks of the
+Both traps apply here too, and pydyn warns about the first. `controlled_varexo` must name **all** shocks of the
 model: otherwise the decomposition stops with an error (Dynare 7.2: `structure has no member 'ea'`). With fewer controlled shocks use the way of the last section.
 
 ## Rows without numbers in Excel and .csv files

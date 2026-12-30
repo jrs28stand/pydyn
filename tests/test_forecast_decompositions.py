@@ -112,7 +112,11 @@ def test_the_recipes_of_the_page(tmp_path):
     cond = CALIB + ("conditional_forecast_paths; var r; periods 1:4; values 0.03; var y; periods 1:4; values 0.01; var a; periods 1:4; "
                     "values 0.005; end;\nconditional_forecast(parameter_set=calibration, controlled_varexo=(%s), periods=8);\n"
                     ) + FORECAST.replace("unconditional", "conditional")
-    c, _ = run(tmp_path / "c", BASE + cond % "ep, ey, ea")
+    _, w = run(tmp_path / "d", BASE + cond % "ep, ey, ea")
+    text, = said(w, ForecastDecompositionWarning)
+    assert "forecast_type=conditional" in text and "between calib_smoother and conditional_forecast." in text and "forecast_periods" not in text
+    c, w = run(tmp_path / "c", BASE + cond.replace("conditional_forecast_paths", "smoother2histval;\nconditional_forecast_paths") % "ep, ey, ea")
+    assert not said(w, ForecastDecompositionWarning)
     b = np.asarray(c.oo_["forecast_shock_decomposition"]["conditional"])
     np.testing.assert_allclose(b[[3, 0, 2], -1, 40:44] + np.array([[0.02 / 0.75], [0], [0]]), np.array([[.03], [.01], [.005]]) * np.ones(4), atol=1e-10)
     assert np.abs(b[:, -2, 40:]).max() < 1e-7                                                   # it starts from the sample's end

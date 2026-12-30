@@ -110,23 +110,29 @@ def continued(smoothed, shocks, G, periods):
     return np.vstack([smoothed, rows]), np.vstack([shocks, np.zeros((periods, np.shape(shocks)[1]))])
 
 
-def warn_other_start(gap, names, sample_end, histval, periods):
-    """Say that the forecast that ``shock_decomposition(forecast_type=unconditional)`` decomposes does not start from the last
+def warn_other_start(gap, names, sample_end, histval, periods, kind="unconditional"):
+    """Say that the forecast that ``shock_decomposition(forecast_type=<kind>)`` decomposes does not start from the last
     smoothed state.  ``gap``: the largest difference of each variable; ``histval``: M_.endo_histval is set; ``periods``: the length of the forecast."""
     from .dynare_bugs import warn_outer
     k = int(np.argmax(gap))
-    text = ("shock_decomposition(forecast_type=unconditional, parameter_set=calibration): the forecast in oo_.forecast does not "
-            f"start from the end of the sample ({sample_end}). It differs from the forecast that continues the smoothed variables, by up to "
+    plain = kind == "unconditional"
+    command, field = ("forecast", "forecast") if plain else ("conditional_forecast", "conditional_forecast")
+    text = (f"shock_decomposition(forecast_type={kind}, parameter_set=calibration): the forecast in oo_.{field} does not "
+            f"start from the end of the sample ({sample_end}). It differs from "
+            + ("the forecast that continues the smoothed variables, by up to " if plain else "the smoothed variables at that date, by ") +
             f"{gap[k]:.3g} for {names[k]}, and the decomposition puts this gap into \"Initial values\". ")
     if histval:
         text += ("The forecast started from the values of histval or of an earlier smoother2histval, or it was computed with other "
                  "parameters. ")
     else:
-        text += "Without starting values, the forecast command starts from the steady state. "
-    text += ("To decompose the forecast that continues the sample, write `smoother2histval;` between calib_smoother and forecast. "
-             f"Or leave out forecast and forecast_type and write `{SETTING} = {periods};` (pydyn only) before shock_decomposition: it adds "
-             f"{periods} periods after the sample. See docs/FORECAST_DECOMPOSITIONS.md.")
-    warn_outer(text, ForecastDecompositionWarning, stacklevel=3, key="forecast_type-start")
+        text += f"Without starting values, the {command} command starts from the steady state. "
+    text += ("To decompose the forecast that continues the sample, write `smoother2histval;` between calib_smoother and "
+             f"{command}. ")
+    if plain:
+        text += (f"Or leave out forecast and forecast_type and write `{SETTING} = {periods};` (pydyn only) before shock_decomposition: it adds "
+             f"{periods} periods after the sample. ")
+    text += "See docs/FORECAST_DECOMPOSITIONS.md."
+    warn_outer(text, ForecastDecompositionWarning, stacklevel=3, key="forecast_type-start " + kind)
 
 
 def warn_realtime(periods):
