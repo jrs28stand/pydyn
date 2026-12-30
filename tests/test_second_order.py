@@ -253,3 +253,47 @@ def test_errors_of_stochastic_solvers(tmp_path):
         pydyn.dynare(mod, nosave=True, order2_solver="dynare")
     with pytest.raises(ResultsError, match="[Ll]oglinear"):
         _run(tmp_path, ",loglinear", order2_solver="dynare")
+
+
+def _sectors(n):
+    """n growth models whose productivities are linked."""
+    r = range(1, n + 1)
+    return "\n".join(
+        ["var " + " ".join(f"k{i} a{i} c{i}" for i in r) + ";", "varexo " + " ".join(f"e{i}" for i in r) + ";",
+         "parameters alp bet del rho gam; alp=0.33; bet=0.99; del=0.025; rho=0.9; gam=2;", "model;"]
+        + [f"c{i}^(-gam) = bet*c{i}(+1)^(-gam)*(alp*exp(a{i}(+1))*k{i}^(alp-1)+1-del);\nc{i} + k{i} = exp(a{i})*k{i}(-1)^alp + (1-del)*k{i}(-1);\n"
+           f"a{i} = rho*a{i}(-1) + e{i}" + (f" + 0.05*a{i - 1}(-1);" if i > 1 else ";") for i in r]
+        + ["end;", "steady_state_model;"] + [f"a{i} = 0; k{i} = ((1/bet-1+del)/alp)^(1/(alp-1)); c{i} = k{i}^alp - del*k{i};" for i in r]
+        + ["end;", "shocks;"] + [f"var e{i}; stderr 0.01;" for i in r] + ["end;", "stoch_simul(order=2,irf=5,nograph,noprint);", ""])
+
+
+def test_large_models_by_matrix_products(tmp_path):
+    """The default mode's route for models with many states: the rules, fuu and the results of stoch_simul are those of Dynare's steps."""
+    (tmp_path / "s.mod").write_text(_sectors(7))
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "s.mod"))
+    assert m.n_endo == 21 and len(first_order(m).state_var) >= so.FROM_STATES
+    pa, pb = {}, {}
+    a, b = so.second_order(m, route="dynare", parts=pa), so.second_order(m, parts=pb)
+    assert (a["route"], b["route"]) == ("dynare", "products")
+    for k in ("ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2", "fuu"):
+        assert a[k].shape == b[k].shape
+        np.testing.assert_allclose(b[k], a[k], rtol=0, atol=1e-10 * np.abs(a[k]).max(), err_msg=k)
+    for k in ("LHS", "RHS"):
+        np.testing.assert_allclose(pb[k], pa[k], rtol=0, atol=1e-10 * np.abs(pa[k]).max())
+    m._order2_as_dynare = True                                       # order2_solver='dynare' given to pydyn.dynare()
+    assert so.second_order(m)["route"] == "dynare"
+    r = [pydyn.dynare(tmp_path / "s.mod", nosave=True, **kw).oo_ for kw in ({}, {"order2_solver": "dynare"})]
+    for f in ("mean", "var"):
+        np.testing.assert_allclose(r[0][f], r[1][f], rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(r[0]["dr"]["ghxx"], r[1]["dr"]["ghxx"], rtol=0, atol=1e-10 * np.abs(r[1]["dr"]["ghxx"]).max())
+    assert sorted(r[0]["dr"]) == sorted(r[1]["dr"])
+
+
+def test_octave_mode_and_small_models_keep_dynares_steps(tmp_path, monkeypatch):
+    assert so.second_order(_model("fs2000", tmp_path))["route"] == "dynare"
+    (tmp_path / "s.mod").write_text(_sectors(7))
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "s.mod"))
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+    assert so.second_order(m)["route"] == "dynare"
+    with pytest.raises(ValueError, match="route"):
+        so.second_order(m, route="other")

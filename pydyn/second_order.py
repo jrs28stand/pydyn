@@ -49,6 +49,11 @@ DYNARE_DEFAULT_ORDER2_SOLVER = "dynare"
 DEFAULT_ORDER2_SOLVER = "korder"
 
 
+#: states from which on the default mode takes the matrix products of ``third_order`` (``second_order(route=None)``).  Measured on 22 models: as fast or slower
+#: up to 8 states, 2 times faster at 12, 4 at 16, 8 at 56 (264 -> 32 ms), 9 at 191 (13 -> 1.4 s)
+FROM_STATES = 12
+
+
 class SolverInfoError(BlanchardKahnError):
     """A failure of ``stochastic_solvers.m`` that Dynare reports through ``info`` (``print_info``), e.g. NaN in the Hessian."""
 
@@ -350,7 +355,7 @@ def _check_solvable(model, order):
 
 
 def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None, sol=None, Sigma_e=None, threads=1,
-                 pruning=False, loglinear=False, parts=None) -> dict:
+                 pruning=False, loglinear=False, parts=None, route=None) -> dict:
     """Second-order decision rules by Dynare's default algorithm: ``dyn_first_order_solver.m`` (pydyn's first-order solver:
     QZ, or ``reduction`` = ``{"kind": "cycle"|"logarithmic", "tol", "maxiter"}`` as in :func:`pydyn.perturbation.first_order`)
     and ``dyn_second_order_solver.m``.
@@ -358,7 +363,15 @@ def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None,
     Returns the same dict as :func:`pydyn.korder.k_order` at order 2 (``ghx``, ``ghu``, ``ghxx``, ``ghxu``, ``ghuu``,
     ``ghs2``, ``ys``, ``order_var``, ``state_var``, ...) plus ``fuu``; it holds no folded tensors (``g_0`` ... ``g_2``)
     and no pruning tensors (neither does Dynare's solver).  ``sol`` is an already computed first-order solution
-    (``first_order(model, ys, params, qz_criterium, reduction=reduction)``) to start from."""
+    (``first_order(model, ys, params, qz_criterium, reduction=reduction)``) to start from.
+
+    ``route``: ``'dynare'``, the steps of Dynare's m-file and its three MEX functions; ``'products'``, the same equations
+    by the matrix products of :mod:`pydyn.third_order` (equal up to rounding).  None: the first in Octave mode, where the user asked for
+    ``order2_solver='dynare'``, and for models with fewer than ``FROM_STATES`` states; else the second.  The dict's ``route`` says which it was."""
+    if route not in (None, "dynare", "products"):
+        raise ValueError(f"route must be 'dynare' or 'products', not {route!r}")
+    if route == "products" and model.n_exo_det:
+        raise ValueError("route='products' is not available with deterministic exogenous variables (varexo_det)")
     if loglinear:
         raise SolverOptionError("Loglinear options currently only works at order 1")
     _check_solvable(model, 2)
@@ -371,8 +384,20 @@ def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None,
     dr = {"ys": ys, "order_var": sol.order_var, "state_var": sol.state_var, "ghx": sol.ghx, "ghu": sol.ghu, "order": 2,
           "pruning": bool(pruning), "params": params.copy()}
     Sigma = np.asarray(model.Sigma_e if Sigma_e is None else Sigma_e, float)
+    from . import reflapack
+    if route == "products" or (route is None and reflapack.regroup() and len(sol.state_var) >= FROM_STATES and not model.n_exo_det
+                               and not getattr(model, "_order2_as_dynare", False)):
+        from .third_order import solve
+        rows, cols = np.nonzero(g1)
+        risk = {}
+        got = solve(model, [(rows, cols[:, None], g1[rows, cols]), g2], ys, Sigma, qz_criterium, False, first=(sol.ghx, sol.ghu), risk=risk)
+        if got is not None:
+            dr.update({k: got[k] for k in ("ghxx", "ghxu", "ghuu", "ghs2")}, fuu=risk["fuu"], eigenvalues=sol.eigenvalues, route="products")
+            if parts is not None:
+                parts.update(LHS=risk["LHS"], RHS=risk["RHS"])
+            return dr
     dr = dyn_second_order_solver(g1, g2, dr, model.lead_lag_incidence, nk, model.n_exo, model.n_exo_det, Sigma, threads, parts)
-    dr["eigenvalues"] = sol.eigenvalues
+    dr["eigenvalues"], dr["route"] = sol.eigenvalues, "dynare"
     return dr
 
 

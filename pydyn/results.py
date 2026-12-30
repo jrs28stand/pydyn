@@ -2285,6 +2285,7 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     model._dynare_bug_seen = set()                 # the bugs already warned about in this run (pydyn.dynare_bugs)
     from .second_order import DYNARE_DEFAULT_ORDER2_SOLVER, resolve_order2_solver
     model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
+    model._order2_as_dynare = order2_solver == "dynare"             # asked for: the steps of Dynare's m-file also for large models
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     res.quiet = bool(quiet)
