@@ -1644,6 +1644,24 @@ filtered, forecast and moment posteriors, the posterior plots, the densities of 
 from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, deciles and bandwidths do not change.
 `replicate_dynare_bugs=True` (or `pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)`) reproduces Dynare.
 
+<a id="dynare-bug-occbin-initial-state-moved-twice"></a>
+## `filter_initial_state` with an OccBin model (`occbin-initial-state-moved-twice`)
+
+The block gives the state of period 0. With `lik_init = 1`, `dsge_likelihood.m` (line 258) hands the filter the prediction for period 1, `T a`. That is right for the ordinary Kalman filter.
+The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1 itself, so the state moves
+one period too far. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
+30 December 2026.
+
+Example: `x = 0.9 x(-1) + e`, `y = x + u`, `x(0) = 3`, ten observations, a constraint that is never reached. Exact log likelihood -12.6176; Dynare -12.8406, the exact value for a start
+at 2.7 (`tests/test_occbin_initial_state.py`; the numbers of Dynare's estimation and smoother under Octave are reproduced there).
+
+pydyn gives the filter the state of period 0; `replicate_dynare_bugs=True` gives Dynare's number. Dynare's OccBin particle filter (`ppf`) starts from the same state and is corrected with it.
+
+The other filters: Dynare's inversion filter starts at the steady state and ignores the block, without a message. pydyn starts it at the state of the block (in the example without measurement
+error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare, with a warning. pydyn's own ensemble and particle filters take the block for the mean of the
+states of period 0, with the unconditional covariance around it; at order 2 the shift belongs to the first-order part. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
+Before 30 December 2026 all of pydyn's OccBin filters and the OccBin smoother ignored the block: repeat such estimates.
+
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
 

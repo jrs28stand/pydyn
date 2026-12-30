@@ -1931,7 +1931,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
                                                replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
-                                               check=False)
+                                               check=False, initial_state=_of.period0_state(model, ob.ys, ob.params, "the inversion filter"))
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None
@@ -1962,6 +1962,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     elif estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
         # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m, lik_init = 2)
         a0 = estimation._init_state_deviation(np.asarray(theta, float), ob.ys)
+    else:                             # DsgeSmoother.m with OccBin: the filter_initial_state block, the state of period 0 as it is
+        a0 = _initial_state(model, names, sol.state_var, ob.ys, ob.params, False)
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),

@@ -26,6 +26,7 @@ from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
+from .dynare_bugs import dynare_bug
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
@@ -393,12 +394,27 @@ class OccbinEstimation(Estimation):
                 self.occbin_options[key] = old
         return scope()
 
-    def _initial_state(self, ctx, lik_init=None):
+    def _block_state(self, ctx, lik_init):
+        """The filter's start from a ``filter_initial_state`` block (states of the filter, deviations), or None without a block.  With
+        first_period_occbin_update = 1 the filter wants the state of period 0: it predicts period 1 itself.  dsge_likelihood.m gives it the prediction
+        already with lik_init = 1 (line 258), so that the state is moved twice; with lik_init = 2 it gives the state of period 0 (line 284)."""
+        dev = self._filter_initial_state(ctx.ob.ys, ctx.ob.params)
+        if dev is None:
+            return None
+        a = dev[ctx.r]
+        moved = _rl.mtimes(ctx.T0, a).ravel() if _rl.exact() else ctx.T0 @ a
+        if int(self.occbin_options["likelihood.first_period_occbin_update"]) != 1:
+            return moved                                  # the linear filter of the first periods starts from the prediction for period 1
+        if lik_init == 1 and not np.array_equal(moved, a) and dynare_bug(
+                "occbin-initial-state-moved-twice", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            return moved
+        return a
+
+    def _initial_state(self, ctx, lik_init=None, theta=None):
         o = self.options
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
         if lik_init == 1:
-            from . import reflapack as _rl
             if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
                 RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
                 P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
@@ -411,7 +427,8 @@ class OccbinEstimation(Estimation):
                     P = ctx.T0 @ P @ ctx.T0.T + ctx.R0 @ ctx.Q @ ctx.R0.T
         else:
             raise NotImplementedError(f"lik_init={o['lik_init']} is not available with OccBin")
-        return np.zeros(mm), P
+        a = self._block_state(ctx, lik_init)
+        return np.zeros(mm) if a is None else a, P
 
     # ------------------------------------------------------------------ filters
     def run_filter(self, theta, periods=True):
@@ -433,8 +450,8 @@ class OccbinEstimation(Estimation):
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
-            ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
-                                       solver=solver, check=False, **self._rng_kw())
+            ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options, solver=solver, check=False,
+                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
             ivf.occbin = ob
             self._took(ivf, "inversion filter")
             if ivf.error_code:
@@ -456,7 +473,7 @@ class OccbinEstimation(Estimation):
         o = self.options
         uncond = bool(self._unconditional)
         lik_init = 1 if uncond else o["lik_init"]
-        a, P = self._initial_state(ctx, lik_init)
+        a, P = self._initial_state(ctx, lik_init, theta)
         base_value = self._base_value
         if self._groups["i"] and not uncond:
             # estimate_initial_states_endogenous_prior (dsge_likelihood.m, lik_init = 2): set_Kalman_starting_values.m puts the
@@ -752,7 +769,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         if mapping is None:
             mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
-                                   solver=self._news_solver(ob), check=False, **self._rng_kw())
+                                   solver=self._news_solver(ob), check=False,
+                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
@@ -762,6 +780,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m with OccBin,
         # lik_init = 2, Harvey_scale_factor = 0): the classical smoother starts from the estimated initial states
         a0 = self._init_state_deviation(theta, ob.ys)
+    else:
+        a0 = self._filter_initial_state(ob.ys, ob.params)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
                                Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
@@ -793,7 +813,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True, Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
+                               want_V=True, initial_state=self._filter_initial_state(ob.ys, ob.params), Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

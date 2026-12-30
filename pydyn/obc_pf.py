@@ -625,7 +625,9 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     o = np.flatnonzero(np.isfinite(Y[:, gap]))
     p, y, Ho = o.size, Y[o, gap], H[np.ix_(o, o)]
     root, first, F, G, scale = sym_root(h.Sigma), trans.first_periods(), h.ghxs, h.ghus, trans.initial_scale
-    m = trans.start_mean()[h.ov]
+    m, a0 = trans.start_mean()[h.ov], np.zeros(n)
+    if getattr(trans, "shift", None) is not None:                                 # filter_initial_state
+        a0[h.ist] = trans.shift[h.ov[h.ist]]
     r = rows[o] - (trans.blocks - 1) * n
     gu = h.ghu @ root
     late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later
@@ -636,15 +638,16 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
         Q1, root1 = Qs[gap], sym_root(Qs[gap])
         SigS = h.ghus @ Q1 @ h.ghus.T
     for t in range(gap):
+        a0 = h.ghx @ a0[h.ist]
         g1 = gu if Qs is None else h.ghu @ sym_root(Qs[t])
         cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + g1 @ g1.T for x in (cov, added))
     now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + SigS
     comps, X, U = [], [], []
     for yy, c, Zy, Zu, effect, noise, extra, M in _start_models(trans, y, r, now, m, Ho, late, 0.0 if late is None else ahead.eps):
         V = noise + (Zu @ root1) @ (Zu @ root1).T
-        e, S = yy - c, Zy @ cov @ Zy.T + V
+        e, S = yy - c - Zy @ a0, Zy @ cov @ Zy.T + V
         g = np.linalg.solve(S, e)
-        dy, u = cov @ (Zy.T @ g), Q1 @ (Zu.T @ g)                            # best point: last period's variables, shocks
+        dy, u = a0 + cov @ (Zy.T @ g), Q1 @ (Zu.T @ g)                            # best point: last period's variables, shocks
         comps.append(dict(e=e, Zy=Zy, V=V + Zy @ added @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]) + extra,
                           bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V, M=M))
         prev = np.empty(n)

@@ -76,6 +76,10 @@ def occbin_problem(est, theta):
         trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q,
                                      dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin, initial_scale=scale0)
         ob_t = ob
+    trans.shift = est._filter_initial_state(ob_t.ys, ob_t.params)
+    if trans.shift is not None and burnin:
+        raise EstimationError(f"obc_{'enkf' if name == 'enkf' else 'pf'}_burnin with a filter_initial_state block is not available: the block sets the mean of the state "
+                              "before the sample, which the extra periods would move away from it. Leave one of the two out")
     Y = est._observations(ob_t)
     return trans, Y, H, Q, ob_t
 

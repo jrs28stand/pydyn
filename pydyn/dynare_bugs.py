@@ -290,6 +290,9 @@ _LIST = [
     _b("occbin-inversion-smoother-ml",
        "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
        "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("occbin-initial-state-moved-twice",
+       "filter_initial_state with an OccBin model and lik_init=1: the likelihood moves the initial state one period too far (dsge_likelihood.m hands the piecewise "
+       "Kalman filter the prediction for period 1, which it takes for the state of period 0)"),
     _b("pkf-cycle-two-states",
        "OccBin's piecewise Kalman filter and smoother after a regime search that cycles: the filtered state is that of the solver run made "
        "before the last update, the covariance and likelihood those of the last update; noted only (Dynare's behaviour in both modes, "

@@ -395,6 +395,7 @@ class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
     _last_error = ""
+    shift = None
 
     @property
     def last_error(self):
@@ -468,6 +469,7 @@ class _Batched:
 class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
+    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``).
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
     (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
     starting distribution relative to the unconditional one (its mean stays)."""
@@ -546,6 +548,9 @@ class EngineTransition(_Batched):
         if self.initial_scale != 1:                       # (the second-order component is quadratic in the shocks, around its mean)
             m2 = self._second_order().mean2()[1][:, None] if h.order == 2 else 0.0
             y1, y2 = self.initial_scale * y1, m2 + self.initial_scale ** 2 * (y2 - m2)
+        if self.shift is not None:                        # filter_initial_state: the mean of the states of period 0
+            y1 = y1.copy()
+            y1[h.ist] += self.shift[h.ov[h.ist], None]
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))
@@ -601,6 +606,9 @@ class OccbinTransition(_Batched):
         X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
         if self.initial_scale != 1:
             X = self.initial_scale * X
+        if self.shift is not None:
+            X = X.copy()
+            X[self.sv] += self.shift[self.sv, None]
         for t in range(self.nburn_obc):
             Xn, failed = self.step(X, root @ draws.burnin(1 + t, self.n_exo))
             X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn

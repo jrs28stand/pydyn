@@ -102,6 +102,7 @@ Where Dynare 7.2 has what looks like a defect, pydyn gives the corrected result 
 and a test of both modes. A summary of the ones found in the ports, by area:
 
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
+- **OccBin**: `occbin-initial-state-moved-twice`.
 - **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
   `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`, `occbin-k-step-variance-regimes`, `occbin-posterior-duration2`,
   `smoother-redux-zero-variances`, `redux-heteroskedastic`, `redux-updated-after-missing-period`.

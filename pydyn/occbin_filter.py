@@ -384,6 +384,23 @@ def ivf_shocks(model, variance, mapping, observed):
     return np.array(mapped, int)
 
 
+def period0_state(model, ys, params, what, given=None):
+    """The state of period 0 of a ``filter_initial_state`` block for the inversion filter (deviations, declaration order), or None: the steady
+    state.  IVF_core.m always starts there and ignores the block without a message: so with ``replicate_dynare_bugs``, with a warning."""
+    if model.declared.initial_state is None:
+        return None
+    if given is None:
+        from .perturbation import dr_ordering
+        from .smoother import _initial_state
+        given = _initial_state(model, list(model.endo_names), dr_ordering(model.lead_lag_incidence)[1], ys, params, False)
+    if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):
+        from .dynare_bugs import warn_outer
+        warn_outer(f"filter_initial_state has no effect with {what}, as in Dynare 7.2 (replicate_dynare_bugs=True): the filter starts at the steady "
+                   "state. By default pydyn starts it at the state of the block.", UserWarning)
+        return None
+    return given
+
+
 def smoothed_shock_columns(model, mapping):
     """The columns of the exogenous variables that receive the inversion filter's shocks.  IVF_posterior.m writes them with
     ``innov(diag(M_.Sigma_e)~=0,:)``, i.e. in declaration order, whatever the order of the mapping; pydyn gives each to its own shock."""
@@ -657,6 +674,7 @@ class InversionFilterResult:
     error_period: int = 0
     failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
     route: str = ""                      # which code ran, as PKFResult.route
+    initial_state: np.ndarray = None     # the state of period 0, deviations in declaration order
 
 
 def _compiled_ivf(why, solver, *args):
@@ -670,7 +688,7 @@ def _compiled_ivf(why, solver, *args):
 
 
 def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None, replicate_dynare_bugs=False, stream=None,
-                     run=None, check=True) -> InversionFilterResult:
+                     run=None, check=True, initial_state=None) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
     period through the piecewise-linear solution. ``obs_idx``: declaration indices of the observed
     variables; ``err_index``: exogenous indices of the shocks mapped to them (Dynare's
@@ -703,7 +721,9 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     Emat = np.zeros((T, n, nobs))
     errs = np.zeros((T, nobs))
     regimes = []
-    init = np.zeros(n)
+    # the state of period 0 (filter_initial_state), deviations in declaration order; IVF_core.m: the steady state
+    init = np.zeros(n) if initial_state is None else np.array(initial_state, float)
+    start0 = init.copy()
     glob = [stream]
 
     class _Draws:
@@ -740,7 +760,7 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
 
     def done(*a):
         route = "Python: " + why[0] if why else "compiled" + (f" ({by_hand[0]} of {T} periods in Python)" if by_hand[0] else "")
-        return InversionFilterResult(*a, **dict(route=route))
+        return InversionFilterResult(*a, **dict(route=route, initial_state=start0))
 
     compiled = _compiled_ivf(why, solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
     todo = skip = 0
@@ -2111,10 +2131,14 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         """The diffuse periods with the given matrices (every call of DsgeSmoother.m runs them again)."""
         return None if lik_init != 3 else _diffuse_forward(ctx, Y, a_init, P_init, Pinf, data_index, TT_, RR_, CC_)
 
+    # the smoothed state of period 0 is centred on the given one; DsgeSmoother.m on the prediction for period 1 (filter-initial-state)
+    centre0 = a_init
+    if not known0 and not np.array_equal(T0 @ a_init, a_init) and dynare_bug("filter-initial-state", getattr(ob.model, "_replicate_dynare_bugs", False), ob.model):
+        centre0 = T0 @ a_init
     ldf = diffuse(TTl, RRl, CCl)
     la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl, prediction=not known0, diffuse=ldf)
     lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                                  a_init if known0 else T0 @ a_init, P_init, want_V, ldf)
+                                                                  centre0, P_init, want_V, ldf)
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V
@@ -2354,14 +2378,14 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
 def inversion_filter_smoother(ivf: InversionFilterResult, ys, err_index, n_exo) -> OccbinSmootherResult:
     """Smoother output of the inversion filter (``smoother_inversion_filter``; Dynare's
     IVF_posterior ``atT``/``innov``): the filtered states and shocks are the smoothed ones, the
-    system is assumed to start at the steady state. ``updated``/``filtered`` are NaN (Dynare
+    system starts at the steady state, or at the state of a ``filter_initial_state`` block. ``updated``/``filtered`` are NaN (Dynare
     does not provide them with the inversion filter)."""
     T, n = ivf.stateval.shape
     shocks = np.zeros((T, n_exo))
     shocks[:, np.asarray(err_index, int)] = ivf.filtered_errs
     nan = np.full((T, n), np.nan)
     return OccbinSmootherResult(smoothed=ivf.stateval.copy(), shocks=shocks, updated=nan, filtered=nan.copy(),
-                                smoothed0=np.zeros(n), regime_history=list(ivf.regime_history),
+                                smoothed0=np.zeros(n) if ivf.initial_state is None else ivf.initial_state.copy(), regime_history=list(ivf.regime_history),
                                 realtime_regime_history=list(ivf.regime_history), error_flag=ivf.error_code,
                                 ys=np.asarray(ys, float))
 

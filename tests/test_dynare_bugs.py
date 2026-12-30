@@ -68,6 +68,10 @@ PLUMBING = {
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
     ("nonlinear_options.py", "on[name] = not replicate"),
     # the same for the endogenous prior at order 1 (EndogenousPriorNote)
+    # a setting of pydyn (max_rule_size), not a registered bug: owner's ruling of 30 December 2026
+    ("occbin.py", 'if np.isinf(self.max_rule_size) or getattr(self.model, "_replicate_dynare_bugs", False):'),
+    # the inversion filter ignores filter_initial_state in Dynare: a warning of its own (docs: occbin-initial-state-moved-twice)
+    ("occbin_filter.py", 'if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):'),
     ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
     ("estimation.py", '+ ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),'),
     ("estimation.py", '"" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))'),

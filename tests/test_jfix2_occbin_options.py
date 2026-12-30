@@ -62,6 +62,8 @@ def test_history_and_binding_indicator_together(tmp_path):
 
 
 def test_guess_regime_reaches_the_filter(tmp_path, monkeypatch):
+    """(The compiled code takes the option too, tests/test_filter_routes.py: here the Python code runs.)"""
+    monkeypatch.setenv("PYDYN_OCCBIN_KERNEL", "0")
     seen = []
     algo = occbin_filter._algo
 
