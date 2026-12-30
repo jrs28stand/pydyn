@@ -291,3 +291,20 @@ def test_estimation_object_follows_the_shock_variances(tmp_path):
         assert after != before
         assert after == pydyn.Estimation(model, data).log_likelihood([0.7])
     assert first != after
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_conditional_forecast_with_a_shock_that_cannot_move_the_variable(tmp_path, exact):
+    """N4: Octave warns that the matrix is singular and gives NaN; pydyn says so too (no "Singular matrix")."""
+    text = _AR + """stoch_simul(order=1, irf=0, noprint);
+conditional_forecast_paths; var x; periods 1:2; values 1; end;
+conditional_forecast(parameter_set=calibration, controlled_varexo=(ep), periods=4, replic=10);
+"""
+    (tmp_path / "m.mod").write_text(text)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, octave_exact=exact or None)
+    assert any("cannot move x" in str(w.message) for w in said)
+    cf = r.oo_.conditional_forecast
+    x = np.ravel(cf.cond.Mean.x)
+    assert x[0] == 0 and np.isnan(x[1:]).all()

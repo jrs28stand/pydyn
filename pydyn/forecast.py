@@ -885,13 +885,35 @@ def _cf_paths(model, paths):
     return names, arr
 
 
-def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu):
+def _controlled_shocks(t, k, rows, mu, rhs, names):
+    """``e(k,t) = inv(mv(k,:)*R*mu(:,k)) * rhs`` of get_shock_paths.m for all draws (``rhs`` is draws x constraints),
+    with ``rows = mv(k,:)*R``.  Controlled shocks that cannot move the constrained variables make the matrix singular."""
+    from . import reflapack
+    mk = rows @ mu[:, k]
+    scale = np.maximum(np.abs(rows).max(axis=1, initial=0.0), 1e-2)
+    singular = np.linalg.svd(mk / scale[:, None], compute_uv=False).min() <= 1e-13        # up to rounding
+    if not singular:
+        return np.linalg.solve(mk, rhs.T).T
+    what = ", ".join(names[i] for i in k) if names is not None else "the constrained variables"
+    warnings.warn(f"conditional_forecast: the controlled shocks cannot move {what} as the path of period {t + 1} asks (the "
+                  "matrix of their impact effects is singular): the conditional forecast is not defined from that period "
+                  "on" + ("." if reflapack.exact() else " and is NaN. Choose other controlled shocks."), stacklevel=4)
+    if not reflapack.exact():
+        return np.full(rhs.shape, np.nan)
+    try:
+        return np.linalg.solve(mk, rhs.T).T                  # singular up to rounding only: huge numbers, as in Dynare
+    except np.linalg.LinAlgError:
+        with np.errstate(invalid="ignore"):
+            return rhs @ np.full(mk.shape, np.inf)           # Octave's inv of a singular matrix: all Inf
+
+
+def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu, names=None):
     """``conditional_forecasts.get_shock_paths`` for all draws at once. ``shocks`` is ``(draws, n_exo, H)``, ``f0``
     the initial state ``(n,)``; returns the states ``(draws, n, H + 1)`` and the controlled shocks
     ``(draws, n_controlled, cL)`` (zero where the path is NaN)."""
     from . import reflapack
     if reflapack.regroup():
-        return _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu)
+        return _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu, names)
     nd, n = shocks.shape[0], T.shape[0]
     f = np.zeros((nd, n, H + 1))
     f[:, :, 0] = f0
@@ -901,9 +923,9 @@ def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu):
         s = shocks[:, :, t]
         ft = f[:, :, t]
         if k.size:
-            mk = mv[k] @ R @ mu[:, k]                                    # (nk, nk)
+            rows = mv[k] @ R
             rhs = mc[k, t][None, :] - ft @ (mv[k] @ T).T - s @ (mv[k] @ R).T
-            ek = np.linalg.solve(mk, rhs.T).T
+            ek = _controlled_shocks(t, k, rows, mu, rhs, names)
             e[:, k, t] = ek
             f[:, :, t + 1] = ft @ T.T + (ek @ mu[:, k].T + s) @ R.T
         else:
@@ -913,7 +935,7 @@ def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu):
     return f, e
 
 
-def _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu):
+def _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu, names=None):
     """:func:`_get_shock_paths` with the states of a period contiguous in memory (there they are one matrix per period with a
     stride between its columns, which numpy multiplies without BLAS) and without the columns of ``T`` that are zero (the
     variables that are not states): the same sums in another order (default mode)."""
@@ -928,9 +950,9 @@ def _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu):
         ft = f[t][:, j]
         k = np.nonzero(np.isfinite(mc[:, t]))[0] if t < cL else ()
         if len(k):
-            mk = mv[k] @ R @ mu[:, k]
+            rows = mv[k] @ R
             rhs = mc[k, t][None, :] - ft @ (mv[k] @ Tj).T - S[t] @ (mv[k] @ R).T
-            ek = np.linalg.solve(mk, rhs.T).T
+            ek = _controlled_shocks(t, k, rows, mu, rhs, names)
             e[t][:, k] = ek
             f[t + 1] = ft @ Tj.T + (ek @ mu[:, k].T + S[t]) @ R.T
         else:
@@ -1087,11 +1109,11 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
         s[:, ctrl, :] = 0.0
         return s
 
-    f1, e1 = _get_shock_paths(cL, periods, mc, draw(), state0, T, R, mv, mu)
+    f1, e1 = _get_shock_paths(cL, periods, mc, draw(), state0, T, R, mv, mu, names)
     f1 += trend[None]
-    err = np.nanmax(np.abs(f1[:, cv_dr, 1:1 + cL] - (trend[cv_dr][:, 1:1 + cL] + mc)[None])) if np.isfinite(mc).any() else 0.0
+    miss = np.abs(f1[:, cv_dr, 1:1 + cL] - (trend[cv_dr][:, 1:1 + cL] + mc)[None])
+    err = np.max(miss[~np.isnan(miss)], initial=0.0)
     if err > 1e-4:
-        import warnings
         warnings.warn("conditional_forecasts: controlling of variables was not successful. This can be due to numerical "
                       "imprecision (e.g. explosive simulations) or because the instrument(s) do not allow controlling "
                       "the variable(s).", stacklevel=2)
