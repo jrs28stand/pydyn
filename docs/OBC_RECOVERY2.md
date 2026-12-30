@@ -179,6 +179,33 @@ Coverage of the 95% intervals (width relative to the spread of the estimates acr
   of the estimates falls by 8%.  Its spread is too small: each search starts from the estimate, so it misses the jumps to other local maxima.
 - On sw nothing needs repairing.
 
+**A second, more careful trial (30 December) finds hardly any gain from the sandwich** (`robust_std.py`, `robust_check.py`): the cloud of points finds its
+own size, positive parameters are in logs and shares in logits, six points per coefficient.  Natural units; relative width in brackets, against a
+measure of spread that outliers do not affect:
+
+| b | borrow | nkbase (17 datasets) | sw |
+|---|---|---|---|
+| As in section 1 | 0.69 (0.8) | 0.83 (0.9) | 0.92 (1.2) |
+| Sandwich, floor 0.02 / 0.1 | 0.77 (1.4) / 0.73 (1.2) | 0.86 (1.7) / 0.81 (1.3) | 0.92 (1.2) / 0.91 (1.2) |
+| Sandwich, noisy curvature shrunk, floor 0.02 / 0.1 | 0.66 (0.8) / 0.63 (0.7) | 0.84 (1.4) / 0.78 (1.1) | 0.91 (1.1) / 0.90 (1.1) |
+
+The 0.85 to 0.94 of the first trial came from intervals that were too wide in the badly determined directions, not from better standard errors.  The spread of
+the estimates across datasets comes to a good part from jumps between separate local maxima, which no local curvature can show.  **We therefore do not
+recommend adding robust standard errors for this filter.**
+
+## 9. Missing data and the particle filter's look-ahead
+At the truth, order 2, 1,000 particles; about half of the series missing in quarters 1 to 40 (late) or 61 to 100 (gap).  Standard deviation of the log
+likelihood across seeds without / with `obc_pf_look_ahead` (`look_ahead.py`):
+
+| | seeds | late | gap |
+|---|---|---|---|
+| borrow 1, 2 | 30 | 0.31 / 0.31, 0.29 / 0.28 | 0.34 / 0.33, 0.35 / 0.41 |
+| nkbase 1, 3 | 20 | **61.7 / 1.9**, 0.79 / 0.45 | 1.03 / 0.77, 0.49 / 0.64 |
+| sw 1 | 8 | 1.02 / 0.93 | 0.68 / 1.24 |
+
+Usually it changes nothing; on nkbase 1 it prevents the filter from losing the state (worst seed 252 log points too low without it, 3 with it).  The means agree in
+all other cases.  Keep it on, as it is by default.  The ensemble filter gave a likelihood in all these cases (6 seeds each).
+
 ## Read with care
 - The data come from the second-order solution, which d and e assume; a, b and c use a first-order one.  Part of their disadvantage on borrow
   and nkbase is that, not the treatment of the bound.  sw is linear, and there the methods are close.

@@ -1,5 +1,7 @@
 # Particle filter for models with a bound (first and second order)
 
+Which filter to use for an estimation: `docs/OBC_WHICH_FILTER.md`.
+
 ## What it is
 
 A particle filter for models with **one** occasionally binding constraint, solved with the news method at order 1 or 2.

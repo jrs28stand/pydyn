@@ -1,0 +1,40 @@
+# Which filter should I use to estimate a model with a bound?
+
+Short advice from a study with simulated data: three models, up to 20 datasets each, 1,909 estimations (`docs/OBC_RECOVERY2.md`). Nothing here changes a default:
+without `obc_filter`, pydyn uses Dynare's piecewise Kalman filter.
+
+| Your case | Filter | Settings |
+|---|---|---|
+| Everyday work, model solved at second order | Ensemble filter | `obc_filter='enkf'`, `obc_method='news'`, `obc_order=2` |
+| Checking key results; or the ensemble filter gives no likelihood | Particle filter | `obc_filter='particle'`, `obc_method='news'`, `obc_order=2` |
+| Series that begin late or have gaps | Particle filter for the check | `obc_pf_look_ahead` stays on (the default) |
+| Model close to linear, bound binds now and then | Piecewise filter | the default |
+
+## Four rules
+
+1. **Estimate the measurement error** (`stderr` of the observed variables in `estimated_params`) rather than fix it. Fixed at a fifth of its true size, it put typical estimates
+   15 to 27% off on two of the models. Estimated, it usually cost little.
+2. **Compare the impulse responses to every shock, not only to the policy rate.** On the medium-sized model at the bound, the piecewise filter's estimates gave a response to the policy rate shock
+   that was 17% off, and responses to technology and investment shocks that were 70 to 81% off.
+3. **Check that the model still has a solution at the estimates, with the bound.** On that model it had none at 8 of 20 estimates of the piecewise filter, and at 10 of 20 if the bound was ignored. It always had
+   one at the estimates of the two second-order filters.
+4. **Do not compare likelihoods between filters.** The ensemble filter's was 5 to 44 log points below the particle filter's at the same parameters.
+
+## What to expect
+
+| | Piecewise | Ensemble, order 2 | Particle, order 2 |
+|---|---|---|---|
+| One estimation, model with 7 / 15 / 23 parameters | 4 s / 20 s / 40 s | 25 s / 3 min / 14 min | 8 min / 72 min / not run |
+| 95% intervals that hold the truth | 69 / 82 / 91% | 94 / 86 / 89% | 97 / 84% / not run |
+| Weak point | Overconfident on strongly nonlinear models; its likelihood has jumps, so try several starting points | No likelihood on 4 of 20 and 2 of 8 datasets of the two larger models | Slow; needs measurement error on every series; one constraint |
+
+- **The piecewise filter's intervals:** wider ("robust") standard errors were tried and did not repair them. Much of the problem is that the estimates are off-centre.
+- **Posterior sampling:** tune the proposal on draws from the same filter. With the ensemble filter's covariance the piecewise filter accepted 2 to 7% of the draws.
+- **Missing data:** the look-ahead usually changes nothing. In one of ten cases with missing data it kept the particle filter from losing the state (spread of the log likelihood across seeds 62 without, 2 with).
+
+## How far this goes
+
+The data came from the second-order solution, which the ensemble and the particle filter also assume. That favours them on the two nonlinear models. On the model that is linear apart from the bound, the piecewise and the ensemble filter
+were equally good. Three models cannot stand for all: if a result matters, simulate data from your own model and see which filter finds the parameters again.
+
+More: `docs/OBC_ENKF.md`, `docs/OBC_PARTICLE.md`, `docs/OCCBIN_PPF.md` (Dynare's own particle filter).

@@ -718,7 +718,7 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
 - Linear estimation and the smoother refuse models with `occbin_constraints`; use
   `pydyn.OccbinEstimation` and `pydyn.occbin_filter.occbin_smoother`. Not implemented for OccBin: the diffuse filter.
   Dynare's OccBin particle filter and `occbin.posterior_importance_sampling`: `docs/OCCBIN_PPF.md`, with a comparison with pydyn's own. (For models with a bound solved with `obc_method='news'` pydyn has its own particle and ensemble Kalman
-  filters: `docs/OBC_PARTICLE.md`, `docs/OBC_ENKF.md`.) (OccBin forecasts are implemented: see "Validation".)
+  filters: `docs/OBC_WHICH_FILTER.md` (start here), `docs/OBC_PARTICLE.md`, `docs/OBC_ENKF.md`.) (OccBin forecasts are implemented: see "Validation".)
 - `shocks(surprise, overwrite)`: the preprocessor's JSON does not record `overwrite` for surprise
   blocks, so pydyn reads it from the macro-expanded source; where it cannot be read there, several surprise blocks are
   merged (with a warning).
