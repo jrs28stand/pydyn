@@ -160,19 +160,27 @@ def get_ast(json_dir, eqtags):
 
 
 def _numbers_as_written(tree, equation):
-    """The syntax tree of the preprocessor's JSON output holds numbers to six significant digits; the text of the equation has
-    them in full.  Each number node gets ``written``, the literal of the text that rounds to its value."""
+    """The syntax tree of the preprocessor's JSON output holds numbers to six significant digits (of the single precision
+    value: NumConstNode::writeJsonAST); the text of the equation, printed from the same tree, has them in full.  The
+    numbers of the tree and of the text are in the same order: each number node gets ``written``, the literal at its place."""
     text = f"{equation.get('lhs', '')} {equation.get('rhs', '')}"
+    text = _LAG.sub(lambda m: m[0] if m[1] in _FUNCTIONS else m[1], text)      # x(-1): the lag is not a number of the tree
     literals = [float(x) for x in re.findall(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", text)]
-    stack = [tree]
+    at, stack = 0, [tree]
     while stack:
         node = stack.pop()
         if node["node_type"] == "NumConstNode":
-            v = float(node["value"])
-            same = {x for x in literals if f"{x:.6g}" == f"{v:.6g}"}
-            if len(same) == 1:
-                node["written"] = same.pop()
-        stack.extend(node[k] for k in ("arg2", "arg1", "arg") if isinstance(node.get(k), dict))
+            shown = f"{float(node['value']):.6g}"
+            for k in range(at, len(literals)):
+                if f"{float(np.float32(literals[k])):.6g}" == shown:
+                    node["written"], at = literals[k], k + 1
+                    break
+        stack.extend(node[k] for k in ("arg3", "arg2", "arg1", "arg") if isinstance(node.get(k), dict))
+
+
+_LAG = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\(\s*[-+]?\d+\s*\)")
+_FUNCTIONS = frozenset(("exp", "log", "ln", "log10", "sqrt", "cbrt", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan",
+                        "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "erf", "erfc"))
 
 
 def handle_constant_eqs(ast):

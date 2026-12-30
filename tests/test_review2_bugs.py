@@ -142,6 +142,20 @@ def test_constant_of_an_estimated_equation_is_not_rounded(tmp_path, replicate):
     assert float(r.vars["chat"]) == pytest.approx(1.9575666024 if replicate else 2.0, abs=1e-9)      # Octave: 1.9575666024
 
 
+@pytest.mark.parametrize("replicate", [False, True])
+def test_two_constants_that_agree_to_six_digits(tmp_path, replicate):
+    """Each constant is the one written at its place, also when the JSON tree gives two of them the same six digits (and a
+    lag or a function argument stands between them).  Dynare has 0.12346 for both."""
+    text = _OLS.replace("0.123456789*x + c*u + e", "0.1234561*x + 0.1234562*x(-1) + c*u + e").replace(
+        "0.123456789*1e4*xx+2*uu, 1e4*xx, uu", "0.1234561*1e4*xx+0.1234562*1e4*[0;xx(1:19)]+2*uu, 1e4*xx, uu")
+    with pytest.warns(DynareBugWarning, match="five significant digits"):
+        r = _run(tmp_path, text, replicate=replicate)
+    if replicate:
+        assert abs(float(r.vars["chat"]) - 2.0) > 0.01
+    else:
+        assert float(r.vars["chat"]) == pytest.approx(2.0, abs=1e-9)
+
+
 _IDENT = """var x y; varexo e u;
 parameters rho kap;
 rho=0.7; kap=0.3;
