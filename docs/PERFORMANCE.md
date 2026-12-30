@@ -59,6 +59,17 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
+## Round of 30 December 2026: semi-structural tools, user functions, discretionary policy, block models
+
+No result changes in either mode. CPU seconds, default mode.
+
+| Area | What changed | Example |
+|---|---|---|
+| `options_` looked at before every command called from MATLAB code (user functions per draw, parameter sweeps) | the leaves are compared in C and only the written ones are copied (`results._Snapshot`) | `prior_posterior_function` 4.0 -> 2.1 s; 300 x `stoch_simul` on Smets-Wouters 0.81 -> 0.68 s |
+| `discretionary_policy` | the fixed-point loop in C with the same products, solves and inverses; 8 equations 0.34 -> 0.15 ms a solution, 40 equations 4.8 -> 2.9 ms | `dennis_1_estim` 5.3 -> 3.4 s |
+| Block-decomposed perfect foresight | the stacked Jacobian without a `coo_matrix` every period; lighter `sparse()` | `lola_solve_one_boundary_mfs1` to `mfs3`: 17 / 15 / 12 -> 14 / 11 / 7 s |
+| `surgibbs` | symmetrisation before `chol` without two `np.triu` | 20,000 draws 1.3 -> 1.0 s |
+
 ## Principle: bit for bit, or behind an option
 
 Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.
