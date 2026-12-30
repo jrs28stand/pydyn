@@ -118,7 +118,7 @@ P_LOG = (DATA / "p_log.mod").read_text()
      "draw_init_state_with_rotated_slice with an objective function other than dsge_likelihood"),
     ("nodraw", ("estimate_initial_states_endogenous_prior,", ""), "posterior_sampler_options=('draw_init_state_from_smoother',1)",
      "structure has no member 'values'"),
-    ("o2", ("order=1,datafile", "order=2,datafile"), "nodiagnostic", "Initial covariance of the states is not positive definite"),
+    ("o2", ("order=1,datafile", "order=2,datafile"), "nodiagnostic", "particle filtering requires measurement error on the observables"),
 ])
 def test_refusals_carry_dynares_messages(tmp_path, tag, repl, add, message):
     src = P_LOG.replace(*repl) if repl else P_LOG
