@@ -64,7 +64,9 @@ def test_snapshot_against_flatten():
 def test_live_options_follow_writes():
     """The smoother's live options are kept between pulls until one of them is written."""
     import numpy as np
-    res = R.Results.__new__(R.Results)
+    class Bare(R.Results):
+        options_ = None                       # (a property of the interpreter's global in Results)
+    res = Bare.__new__(Bare)
     res.options_ = R.default_options()
     first = res._live_options()
     assert res._live_options() == first
