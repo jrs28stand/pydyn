@@ -28,8 +28,13 @@ def _long_cycle(ax):
     import matplotlib.pyplot as plt
     from .palettes import series_colours
     first = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
-    ax.set_prop_cycle(color=series_colours(len(first) + 40, first))
+    if tuple(first) not in _CYCLES:
+        _CYCLES[tuple(first)] = plt.cycler(color=series_colours(len(first) + 40, first))
+    ax.set_prop_cycle(_CYCLES[tuple(first)])
     return ax
+
+
+_CYCLES = {}
 
 
 def _text(s):
@@ -469,6 +474,7 @@ class Gfx:
                 continue
             self._write_files(fig, [str(path)], self._written_file)
             out.append(str(path))
+        self.release()
         self.written += out
         return out
 
