@@ -1,0 +1,14 @@
+mode [1.6739 0.8954 0.7164 0.9996 0.0293 0.0068 0.0194] -921.8915806748352 evaluations 6535
+tuning acceptance 0.027
+tuning acceptance 0.326
+tuning acceptance 0.29333333333333333
+tuning acceptance 0.24333333333333335
+acceptance 0.1551
+rwmh (40000, 7) evaluations 58357 s 175.786395072937
+GAMMAC  true 2.000 mean 2.3993 [2.1194, 2.7581]
+RHO     true 0.900 mean 0.9401 [0.9249, 0.9536]
+RHOM    true 0.700 mean 0.5899 [0.3784, 0.7511]
+M       true 1.000 mean 0.9987 [0.9329, 1.0706]
+su      true 0.030 mean 0.0297 [0.0264, 0.0335]
+sv      true 0.010 mean 0.0070 [0.0052, 0.0095]
+sm      true 0.020 mean 0.0225 [0.0187, 0.0273]

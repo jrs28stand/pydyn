@@ -1,0 +1,37 @@
+start -896.3 after 6.6 s; sd of x [0.101 0.135 0.087 0.493 0.098 0.429 0.128 0.451 0.161 0.179 0.082 0.06
+ 0.082]
+50 acc 0.77 leaps 30 div 4 eps 0.213 s/draw 3.52 lp -1206.0 fails 0
+100 acc 0.79 leaps 26 div 5 eps 0.195 s/draw 3.26 lp -1155.2 fails 1
+50 acc 0.78 leaps 27 div 3 eps 0.322 s/draw 3.22 lp -1202.6 fails 2
+100 acc 0.79 leaps 25 div 4 eps 0.255 s/draw 2.93 lp -1202.6 fails 2
+150 acc 0.79 leaps 20 div 0 eps 0.260 s/draw 2.32 lp -1224.0 fails 2
+50 acc 0.78 leaps 27 div 3 eps 0.272 s/draw 3.22 lp -1200.7 fails 2
+100 acc 0.82 leaps 17 div 1 eps 0.244 s/draw 2.03 lp -1187.2 fails 2
+150 acc 0.79 leaps 15 div 0 eps 0.244 s/draw 1.83 lp -1187.6 fails 2
+200 acc 0.84 leaps 15 div 0 eps 0.244 s/draw 1.83 lp -1176.2 fails 2
+250 acc 0.86 leaps 15 div 0 eps 0.244 s/draw 1.83 lp -1180.4 fails 2
+300 acc 0.85 leaps 15 div 0 eps 0.244 s/draw 1.83 lp -1169.4 fails 2
+350 acc 0.86 leaps 15 div 0 eps 0.244 s/draw 1.82 lp -1200.7 fails 2
+400 acc 0.86 leaps 15 div 0 eps 0.244 s/draw 1.81 lp -1185.7 fails 2
+450 acc 0.83 leaps 15 div 2 eps 0.244 s/draw 1.81 lp -1176.8 fails 2
+500 acc 0.85 leaps 15 div 0 eps 0.244 s/draw 1.83 lp -1209.6 fails 2
+550 acc 0.89 leaps 15 div 0 eps 0.244 s/draw 1.82 lp -1170.7 fails 2
+600 acc 0.78 leaps 15 div 2 eps 0.244 s/draw 1.80 lp -1186.3 fails 2
+650 acc 0.80 leaps 15 div 0 eps 0.244 s/draw 1.80 lp -1176.3 fails 2
+700 acc 0.83 leaps 15 div 0 eps 0.244 s/draw 1.72 lp -1188.0 fails 2
+750 acc 0.78 leaps 15 div 1 eps 0.244 s/draw 1.71 lp -1194.7 fails 2
+warm-up 976 s
+ESS [408. 457. 237.  70. 472. 385. 261.  36. 143. 146. 704. 570. 502.] of 700 in 1258 s; per 1000 s [324. 363. 188.  56. 375. 306. 207.  29. 114. 116. 560. 453. 399.]
+tau    true 2.000 mean 2.2856 sd 0.2578 [1.8519, 2.8444]
+kap    true 0.330 mean 0.3462 sd 0.0446 [0.2685, 0.4400]
+psi1   true 1.500 mean 1.4600 sd 0.1308 [1.2120, 1.7245]
+psi2   true 0.125 mean 0.2118 sd 0.0756 [0.0410, 0.3530]
+rhor   true 0.750 mean 0.7396 sd 0.0193 [0.6988, 0.7768]
+rhog   true 0.950 mean 0.9452 sd 0.0250 [0.8861, 0.9837]
+rhoz   true 0.900 mean 0.9080 sd 0.0125 [0.8814, 0.9306]
+rrst   true 1.000 mean 1.1445 sd 0.4437 [0.1302, 1.8952]
+pist   true 3.200 mean 3.3605 sd 0.5098 [2.5400, 4.5329]
+gamst  true 0.550 mean 0.5383 sd 0.1590 [0.2491, 0.8702]
+sr     true 0.200 mean 0.2178 sd 0.0189 [0.1847, 0.2575]
+sg     true 0.800 mean 0.8603 sd 0.0534 [0.7706, 0.9729]
+sz     true 0.450 mean 0.5111 sd 0.0469 [0.4222, 0.6021]

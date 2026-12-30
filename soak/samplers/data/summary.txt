@@ -1,0 +1,22 @@
+run, ESS min and median over parameters, likelihoods, seconds, ESS min per 1000 likelihoods; truth inside of 7
+b_1_dime_1            746    864   52518    125  14.21  6
+b_1_hssmc_1           nan    nan   49122    114    nan  6
+b_1_rwmh_1            600    685   60588    140   9.91  6
+b_1_slice_1           203    445   86539    203   2.35  6
+b_1_tarb_1              4     11  441289    908   0.01  4
+b_3_dime_1            314    448   52502    158   5.99  4
+b_3_hssmc_1           nan    nan   49264    136    nan  5
+b_3_rwmh_1            122    246   58357    176   2.08  4
+b_3_slice_1            11     45   92354    279   0.12  6
+b_3_tarb_1              4     10  522610   1240   0.01  5
+bflat_1_dime_1        727    838   52508    125  13.84  5
+bflat_1_rwmh_1        684    995   61920    144  11.05  4
+bflat_1_slice_1       343    536   85412    204   4.02  5
+bflat_2_dime_1        248    260   52487    156   4.73  5
+bflat_2_rwmh_1         31    278   56199    161   0.55  5
+bflat_2_slice_1        24     35   91122    280   0.26  5
+bflat_3_dime_1         87    720   52297    208   1.67  3
+bflat_3_rwmh_1        300    482   55960    209   5.36  3
+bflat_3_slice_1        73    159   90382    323   0.80  3
+eflat_1_dime_1        310    432   12601    717  24.63  6
+eflat_3_dime_1        304    365   12588    822  24.18  4

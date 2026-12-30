@@ -1,5 +1,5 @@
 """The study's borrow datasets, filter held fixed, sampled with the samplers of Dynare 7.2 as pydyn has them: run.py K FILTER SAMPLER SEED [N]
-FILTER b (piecewise Kalman) or e (ensemble, order 2).  Priors: those of borrow.mod.  Data 1% measurement error, known.
+FILTER b (piecewise Kalman) or e (ensemble, order 2).  Priors: those of borrow.mod; bflat, eflat: flat inside wide bounds, as in the study.  Data 1% measurement error, known.
 SAMPLER rwmh (start at the mode found from the prior mean, its Hessian, tuned scale: Dynare's usual way), rwmh2 (two starts: mode 1 and mode 2 of the
 study), dime, slice, tarb, hssmc, imh.  Result: data/{filter}_{k}_{sampler}_{seed}.npz with draws and number of likelihoods."""
 import sys, time
@@ -7,8 +7,9 @@ from fit2 import *
 
 if __name__ == "__main__":
     k, filt, what, seed = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+    flat = filt.endswith("flat")
     N = int(sys.argv[5]) if len(sys.argv) > 5 else None
-    P = Problem("borrow", k, filt, "me1-1")
+    P = Problem("borrow", k, filt[0], "me1-1")
     P.key = f"samplers|{k}|{filt}"
     e, count = P.e, [0]
     lo, hi = np.array([.05, 1e-4, 1e-4, .3, 1e-4, 1e-5, 1e-4]), np.array([20, .998, .998, 3, 1, 1, 1])
@@ -20,6 +21,8 @@ if __name__ == "__main__":
         count[0] += 1
         l = P(to_x(P.names, th))
         s = -np.inf if l is None else float(np.sum(l))
+        if flat and np.isfinite(s):                 # flat priors, as in the study: the samplers add the log prior back (starts still come from it)
+            s -= e.log_prior(th)
         return s if np.isfinite(s) else -np.inf
     e.log_likelihood = loglik
     if what == "slice": e.options["prior_trunc"] = 1e-10
@@ -38,8 +41,8 @@ if __name__ == "__main__":
         C = np.diag((.05 * mode) ** 2)
         rng = np.random.default_rng(seed)
         sc, y, ly = 2.38 ** 2 / 7, mode.copy(), post(mode)       # tuned on its own draws, as bchain.py
-        for stage in range(4 if filt == "b" else 3):
-            X, acc, M = [], 0, 3000 if filt == "b" else 800
+        for stage in range(4 if filt[0] == "b" else 3):
+            X, acc, M = [], 0, 3000 if filt[0] == "b" else 800
             L = np.linalg.cholesky(C * sc)
             for i in range(M):
                 z = y + L @ rng.standard_normal(7); lz = post(z)
