@@ -389,3 +389,19 @@ identification(order={order}, nograph);
 """
     with pytest.raises(Exception, match="not implemented for purely backward models"):
         _run(tmp_path, text)
+
+
+def test_tex_tables_of_the_conditional_variance_decomposition(tmp_path):
+    """TB-14: <name>_th_var_decomp_cond_h<k>.tex, one per period."""
+    (tmp_path / "m.mod").write_text("""var x y; varexo ex ey;
+model(linear); x=0.5*x(-1)+ex; y=0.7*y(-1)+0.2*x+ey; end;
+shocks; var ex; stderr 1; var ey; stderr 0.5; end;
+stoch_simul(order=1, irf=0, TeX, conditional_variance_decomposition=[1 4], nograph);
+""")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)
+    for h in (1, 4):
+        text = (tmp_path / "m" / "latex" / f"m_th_var_decomp_cond_h{h}.tex").read_text()
+        assert f"Period {h}" in text and "created by display_conditional_variance_decomposition" in text
+    assert "13.79" in (tmp_path / "m" / "latex" / "m_th_var_decomp_cond_h1.tex").read_text()

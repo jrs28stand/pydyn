@@ -248,6 +248,19 @@ class LatexMixin:
                     self.dyn_latex_table(title + " WITH MEASUREMENT ERROR", "th_var_decomp_uncond_ME", headers + ["ME"], labs_me,
                                          mom.variance_decomposition_me, lh, 8, 2,
                                          caller="display_unconditional_variance_decomposition")
+        if mom.conditional_variance_decomposition is not None:      # display_conditional_variance_decomposition.m
+            for cvd, addon, hdr, rows in (
+                    (mom.conditional_variance_decomposition, "", exo_tex, ivar),
+                    (mom.conditional_variance_decomposition_me, " - WITH MEASUREMENT ERROR", exo_tex + ["ME"],
+                     [ivar[names.index(v)] for v in mom.me_var_names or []])):
+                if cvd is None:
+                    continue
+                labs = get_labels_transformed_vars(endo_tex, rows, loglin, True)
+                title = f"{approx}CONDITIONAL VARIANCE DECOMPOSITION (in percent){addon}"
+                for j, h in enumerate(mom.conditional_steps):           # (the table with ME takes the same file name)
+                    self.dyn_latex_table(f"{title}; Period {int(h)}", f"th_var_decomp_cond_h{int(h)}", [" "] + hdr, labs,
+                                         100 * cvd[:, j, :], cellofchararraymaxlength(labs) + 2, 8, 2,
+                                         caller="display_conditional_variance_decomposition")
         i1 = np.nonzero(np.abs(mom.variance) > 1e-12)[0]
         if len(i1) == 0:
             return
