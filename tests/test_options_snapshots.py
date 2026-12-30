@@ -55,7 +55,7 @@ def _run(tmp_path, check=False, monkeypatch=None):
 def test_the_same_options_and_results_as_with_full_copies(tmp_path, monkeypatch):
     r = _run(tmp_path, True, monkeypatch)
     monkeypatch.undo()
-    monkeypatch.setattr(R, "_unchanged", lambda s, node: False)
+    monkeypatch.setattr(R._Snapshot, "diff", lambda self, s, adopt=False: None)
     q = _run(tmp_path)
     for a, b in ((r.options_, q.options_), (r.oo_, q.oo_), (r.M_, q.M_)):
         assert _same(a, b)
@@ -81,8 +81,8 @@ def test_every_change_is_seen(change):
     x = np.zeros(3)
     s, one = make(), 1.5
     s["a"] = one
-    node = R._nodes(s)
-    assert R._unchanged(s, node) and R._unchanged(R._copy_tree(s), node)
+    node = R._Snapshot(s)
+    assert node.unchanged(s) and node.unchanged(R._copy_tree(s))
     if change == "value":
         s["c"] = np.zeros(3)
     elif change == "new":
@@ -99,7 +99,7 @@ def test_every_change_is_seen(change):
         s["c"] = Struct()
     else:
         s["b"]["y"]["w"] = Struct()
-    assert not R._unchanged(s, node)
+    assert not node.unchanged(s)
 
 
 def test_the_models_own_writes_do_not_stay(tmp_path):
