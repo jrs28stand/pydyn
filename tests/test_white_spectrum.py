@@ -93,21 +93,19 @@ def test_derivatives(nx):
 
 
 def test_identification_with_the_switch(tmp_path, monkeypatch):
-    """An and Schorfheide's model: the analytic criterion against numerical derivatives; Dynare's stays where its bugs are reproduced."""
-    dirs = [tmp_path / k for k in "abcd"]
+    """An and Schorfheide's model: the analytic criterion against numerical derivatives."""
+    dirs = [tmp_path / k for k in "abc"]
     for d in dirs:
         d.mkdir()
     dynare = run(dirs[0], "id3")
-    replicated = run(dirs[1], "id3", replicate_dynare_bugs=True)
     monkeypatch.setattr(ident, "_WHITE_SPECTRUM", True)
-    white = run(dirs[2], "id3")
+    white = run(dirs[1], "id3")
     text = (DATA / "id3.mod").read_text().replace("grid_nbr=10", "grid_nbr=10, analytic_derivation_mode=-1")
-    numerical = run(dirs[3], "id3", text)
+    numerical = run(dirs[2], "id3", text)
     k = "dSPECTRUM_NO_MEAN"
     scale = np.sqrt(np.outer(*2 * (np.maximum(np.diag(white[k]), 1e-12 * white[k].max()),)))
     assert np.max(np.abs(white[k] - numerical[k]) / scale) < 1e-5
     assert np.max(np.abs(white[k] - dynare[k]) / scale) > 1e-2
-    assert_allclose(run(tmp_path, "id3", replicate_dynare_bugs=True)[k], replicated[k], rtol=0, atol=0)
     assert_allclose(white["dMOMENTS"], dynare["dMOMENTS"], rtol=1e-12)
 
 
