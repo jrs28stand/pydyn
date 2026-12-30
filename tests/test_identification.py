@@ -219,3 +219,13 @@ def test_unused_identification_options_are_said(tmp_path):
     for part in ("max_dim_cova_group: no effect here (read only with advanced=1)", "diffuse_kalman_tol: no effect here",
                  "no_identification_moments: no effect here"):
         assert "identification: " + part in text, res.warnings
+
+
+def test_measurement_errors_without_estimated_params_are_said(tmp_path):
+    """run.m prints that it ignores them."""
+    text = _SETTINGS_MOD.split("estimated_params;")[0] + "shocks; var x; stderr 0.1; end;\nvarobs x pinf rr;\n"
+    (tmp_path / "m.mod").write_text(text + "identification(no_identification_spectrum,no_identification_minimal);\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = pydyn.dynare(tmp_path / "m.mod", nograph=True, quiet=True)
+    assert any("does not support measurement errors" in w for w in res.warnings), res.warnings

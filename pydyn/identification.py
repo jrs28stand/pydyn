@@ -1430,6 +1430,11 @@ class Identification:
             if model.max_deriv_order < 2 or _hessian_eq_zero(model):
                 raise ValueError(f"order={self.opts['order']}: the second derivatives of the model are all zero; Dynare 7.2 stops too "
                                  "(its solution has order 1 then): use order=1")
+        if not self.prior_exist and (model.measurement_errors or model.me_cov):          # run.m prints this
+            self.messages_init = list(getattr(self, "messages_init", [])) + [
+                "identification.run:: Identification does not support measurement errors (yet) and will ignore them in the following. "
+                "To test their identifiability, instead define them explicitly as varexo and provide measurement equations in the "
+                "model definition."]
         unused = self._unused_options()
         if unused:
             self.messages_init = list(getattr(self, "messages_init", [])) + unused
