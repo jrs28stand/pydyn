@@ -71,7 +71,7 @@ def _nan_field(R):
 
 
 def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=True, log=print, warn=warnings.warn, results_file=None,
-                              replicate=False):
+                              replicate=False, trends=False):
     """``options_mom_ = mom.default_option_mom_values(options_mom_, options_, dname, fname, do_bayesian_estimation)``: ``o``
     (``options_mom_``, a struct) is completed in place."""
     R = _R()
@@ -90,7 +90,7 @@ def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=Tru
     if isinstance(o.get("hessian"), Struct) and _true(o["hessian"].get("use_penalized_objective")):
         warn(_E + "The 'use_penalized_objective_for_hessian' option is not supported yet and will be skipped.")
     o["hessian"] = Struct(use_penalized_objective=_FALSE)
-    if "trend_coeffs" in options_:
+    if "trend_coeffs" in options_ or trends:                        # (options_.trend_coeffs: pydyn keeps observation_trends elsewhere)
         stop(f"{method} does not allow for trend in data")
     ep = options_.get("endogenous_prior_restrictions")
     given = [isinstance(ep, Struct) and not _empty(ep.get(k, R.empty())) for k in ("irf", "moment")]
@@ -349,6 +349,8 @@ _NUMBERS = {"mom.se_tolx", "mom.weighting_matrix_scaling_factor", "add_tiny_numb
 
 
 class MethodOfMomentsMixin:
+    #: the options of the method_of_moments statement that is running (mom.run called from MATLAB code: none)
+    _mom_given = ()
     #: what ``mom.run`` printed in this run (the last ``method_of_moments`` last)
     _mom_text = ()
 
@@ -419,7 +421,11 @@ class MethodOfMomentsMixin:
                     val = float(val.lower().replace("d", "e"))
             o = R.struct_set(o, key, R.option_value(val, key))
         self.pull()
-        self.vars["options_mom_"] = self._mom_run(o)
+        self._mom_given = tuple(st.get("options") or ())
+        try:
+            self.vars["options_mom_"] = self._mom_run(o)
+        finally:
+            self._mom_given = ()
 
     def method_of_moments(self, mom_method, **opts):
         """``method_of_moments(mom_method = ..., ...)`` from Python, with the option names of the .mod file's command."""
@@ -570,13 +576,14 @@ class MethodOfMomentsMixin:
         fname = self.name
         default_option_mom_values(o, self.options_, str(self.M_["dname"]), fname, bayesian, log=log, warn=self._mom_warn,
                                   results_file=lambda d: self._mom_folder(d) / "method_of_moments" / f"{fname}_mom_results.mat",
-                                  replicate=self._mom_rep)
+                                  replicate=self._mom_rep, trends=m.declared.trends is not None)
         self._mom_refuse(o, method)
         dirname = str(o["dirname"])
         if Path(dirname).is_absolute() or ".." in Path(dirname).parts:
             stop(f"dirname={dirname} is not a folder below the .mod file's folder")
         self.set_M("dname", dirname)
         mcmc = bayesian and (float(o["mh_replic"]) > 0 or _true(o["load_mh_file"]))
+        self._mom_unused(o, method, bayesian, mcmc)
         mom = R.rstruct("oo_.mom")
         if isinstance(self.oo_.get("mom"), Struct):                   # fields of an earlier command stay
             mom.update(self.oo_["mom"])
@@ -623,6 +630,22 @@ class MethodOfMomentsMixin:
                                      "available under Octave, which pydyn reproduces, and pydyn has no version of it")
         if int(float(o["order"])) >= 2 and self.model.n_exo_det:
             raise R.ResultsError(_E + "varexo_det with order > 1 is not supported")
+
+    def _mom_unused(self, o, method, bayesian, mcmc):
+        """Say which options and blocks of the file this command does not read."""
+        from .option_policy import MOM_UNUSED_BLOCKS, mom_no_effect
+        for text in mom_no_effect(self._mom_given, method, float(o["order"]), bayesian, mcmc, _true(o["cova_compute"]), not self._mom_rep,
+                                  [int(v) for v in o["optimizer_vec"].items if not isinstance(v, str)]):
+            self._mom_warn(text)
+        blocks = [k for k in MOM_UNUSED_BLOCKS if self.model.declared.of_kind(k)]
+        R = _R()
+        if not _empty(self.M_.get("endo_histval", R.empty())):
+            blocks.append("histval")
+        det = self.M_.get("det_shocks")
+        if isinstance(det, Struct) or getattr(det, "elems", ()):              # one entry, or a struct array of several
+            blocks.append("shocks with periods")
+        if blocks:
+            self._mom_warn(f"method_of_moments does not use these blocks, in Dynare 7.2 or in pydyn: {', '.join(blocks)}")
 
     # -- estimated parameters, start values, bounds
     def _mom_setup(self, method, bayesian):

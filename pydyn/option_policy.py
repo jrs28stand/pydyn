@@ -849,3 +849,57 @@ def mom_option_names(mom_method, options):
             v = [v]
         out[field] = v
     return out
+
+
+#: options of method_of_moments by the estimator that reads them (default_option_mom_values.m, run.m and objective_function.m); Dynare 7.2
+#: drops the others without a word
+_MOM_GMM_SMM = frozenset({"mom.bartlett_kernel_lag", "mom.se_tolx", "mom.weighting_matrix", "mom.weighting_matrix_scaling_factor", "datafile",
+                          "first_obs", "nobs", "prefilter", "xls_sheet", "xls_range"})
+_MOM_SMM = frozenset({"mom.burnin", "mom.bounded_shock_support", "mom.simulation_multiple", "mom.seed"})
+_MOM_IRF = frozenset({"add_tiny_number_to_cholesky", "drop", "relative_irf", "replic", "mom.simulation_method", "mom.irf_matching_file.name"})
+#: of the posterior sampling: read only with priors and mh_replic > 0 (or load_mh_file)
+_MOM_MCMC = frozenset({
+    "mh_nblck", "mh_drop", "mh_conf_sig", "mh_jscale", "mh_init_scale_factor", "mh_recover", "MCMC_jumping_covariance", "sub_draws",
+    "posterior_max_subsample_draws", "posterior_sampler_options.posterior_sampling_method", "posterior_sampler_options.sampling_opt",
+    "mh_tune_jscale.status", "mh_tune_jscale.target", "mh_tune_jscale.guess", "nodiagnostic", "convergence.geweke.taper_steps",
+    "convergence.geweke.geweke_interval", "convergence.rafterylewis.indicator", "convergence.rafterylewis.qrs",
+    "convergence.brooksgelman.plotrows", "mh_initialize_from_previous_mcmc.status", "mh_initialize_from_previous_mcmc.directory",
+    "mh_initialize_from_previous_mcmc.prior", "mh_initialize_from_previous_mcmc.record", "load_results_after_load_mh",
+    "estimation.moments_posterior_density.indicator"})
+#: of a Bayesian estimation with or without sampling (mh_replic is left out: the command has its own message)
+_MOM_BAYES = frozenset({"plot_priors", "prior_trunc", "mh_posterior_mode_estimation", "load_mh_file"})
+
+
+def mom_no_effect(given, method, order, bayesian, mcmc, cova_compute, common_draws, optimizers=()):
+    """Messages about the options of a ``method_of_moments`` statement (``given``: their fields of options_mom_) that Dynare 7.2, and
+    pydyn, do not read for this estimator.  The names are those of the .mod file."""
+    names = {v: k for k, v in MOM_OPTION_FIELDS.items() if k != "mh_tune_jscale"}
+    names["mh_tune_jscale.status"] = names["mh_tune_jscale.target"] = "mh_tune_jscale"
+    given = set(given)
+    groups = []
+    if method == "IRF_MATCHING":
+        ignored = given & (_MOM_GMM_SMM | _MOM_SMM)
+        if order > 1 and common_draws:                        # the seed of the one set of draws that pydyn's objective uses
+            ignored -= {"mom.seed"}
+        groups.append((ignored, f"mom_method={method} does not use it"))
+        if order == 1:
+            groups.append((given & {"drop", "replic"}, "at order 1 the impulse responses are not simulated"))
+    else:
+        unused = _MOM_IRF | (_MOM_SMM if method == "GMM" else frozenset())
+        groups.append((given & unused, f"mom_method={method} does not use it"))
+    groups.append((given & {"logdata"}, "the data are used as they are: there is no loglinear option to take logs for"))
+    if not bayesian:
+        groups.append((given & (_MOM_MCMC | _MOM_BAYES), "there are no priors"))
+    elif not mcmc:
+        idle = given & _MOM_MCMC
+        if 6 in optimizers:
+            idle -= {"mh_jscale"}
+        groups.append((idle, "there is no posterior sampling (mh_replic=0)"))
+    if method != "IRF_MATCHING" and not cova_compute and not mcmc:
+        groups.append((given & {"cova_compute"}, "the standard errors of GMM and SMM are computed all the same"))
+    return [f"method_of_moments({', '.join(sorted(names.get(k, k) for k in keys))}): no effect in Dynare 7.2 or in pydyn: {why}"
+            for keys, why in groups if keys]
+
+
+#: blocks that no code of matlab/+mom reads
+MOM_UNUSED_BLOCKS = ("filter_initial_state", "heteroskedastic_shocks")
