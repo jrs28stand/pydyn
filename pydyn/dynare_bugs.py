@@ -42,6 +42,9 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("ident-one-parameter-first-row",
+       "identification with one parameter: analysis.m sums a row vector to a single diag_chh, so ind_dREDUCEDFORM, "
+       "norm_dREDUCEDFORM and si_dREDUCEDFORM keep the first row of the reduced form Jacobian only"),
     _b("ols-constant-rounded",
        "parse_ols_style_equation.m takes a number that multiplies a series to text with num2str and back: dyn_ols, sur, "
        "surgibbs, olsgibbs and the pooled estimators use it rounded to five significant digits (other numbers of the "

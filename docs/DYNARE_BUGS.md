@@ -2672,3 +2672,11 @@ their equations with it. The syntax tree of the preprocessor's JSON output alrea
 so a constant term such as `3.14159265` is 3.14159 there. Octave 8.4 / Dynare 7.2, `y = 0.123456789*x + c*u` with `y` built as
 `0.123456789*x + 2*u` and `x` of the order of 1e4: `c` = 1.9575666 (right: 2). pydyn uses the numbers as written; `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on
 30 December 2026.
+
+<a id="dynare-bug-ident-one-parameter-first-row"></a>
+## `identification` with one parameter keeps one row of the reduced form (`ident-one-parameter-first-row`)
+
+In `+identification/analysis.m` `diag_chh = sum(si_dREDUCEDFORM(:,ind1)'.*temp1)'` is meant to sum down the columns. With one
+parameter the product is a row vector and `sum` adds its elements: `diag_chh` is one number, `find(diag_chh)` is 1, and
+`ind_dREDUCEDFORM`, `si_dREDUCEDFORM` (and with it `norm_dREDUCEDFORM` and the normalised sensitivities) keep the first row of the
+reduced form only. pydyn keeps every row; `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.

@@ -9,8 +9,13 @@ import pydyn
 from pydyn.dynare_bugs import DynareBugWarning
 
 
-def _run(tmp_path, text, replicate=False, **kw):
+def _written(tmp_path, text):
     (tmp_path / "m.mod").write_text(text)
+    return tmp_path / "m.mod"
+
+
+def _run(tmp_path, text, replicate=False, **kw):
+    _written(tmp_path, text)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         warnings.simplefilter("always", DynareBugWarning)
@@ -135,3 +140,34 @@ def test_constant_of_an_estimated_equation_is_not_rounded(tmp_path, replicate):
     with pytest.warns(DynareBugWarning, match="five significant digits"):
         r = _run(tmp_path, _OLS, replicate=replicate)
     assert float(r.vars["chat"]) == pytest.approx(1.9575666024 if replicate else 2.0, abs=1e-9)      # Octave: 1.9575666024
+
+
+_IDENT = """var x y; varexo e u;
+parameters rho kap;
+rho=0.7; kap=0.3;
+model(linear);
+x=rho*x(-1)+e;
+y=0.5*y(-1)+kap*x+u;
+end;
+shocks; var e; stderr 1; var u; stderr 0.5; end;
+estimated_params; rho, 0.7, beta_pdf, 0.6, 0.1; end;
+varobs x y;
+identification(nograph,nodisplay);
+r=load([M_.dname '/identification/' M_.fname '_identif.mat']);
+i=r.ide_reducedform_point;
+ind=i.ind_dREDUCEDFORM; si=i.si_dREDUCEDFORM; nrm=i.norm_dREDUCEDFORM;
+"""
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_identification_with_one_parameter_keeps_every_row(tmp_path, replicate):
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(str(_written(tmp_path, _IDENT)), quiet=True, replicate_dynare_bugs=replicate)
+    assert any("one parameter" in str(w.message) for w in got if issubclass(w.category, DynareBugWarning))
+    if replicate:                                   # Octave: ind_dREDUCEDFORM = 3, si_dREDUCEDFORM = 1, norm_ = 1
+        assert np.ravel(r.vars["ind"]).tolist() == [3]
+        np.testing.assert_allclose(np.ravel(r.vars["si"].toarray() if hasattr(r.vars["si"], "toarray") else r.vars["si"]), [1.0])
+    else:
+        assert np.ravel(r.vars["ind"]).tolist() == [3, 4]
+        np.testing.assert_allclose(np.ravel(r.vars["si"]), [1.0, 0.3])

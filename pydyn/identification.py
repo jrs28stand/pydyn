@@ -2206,6 +2206,7 @@ class Identification:
             cmm = si_dMOMENTS[:, ind1] @ sol_
             temp1 = mldivide(AHess[np.ix_(ind1, ind1)], si_dREDUCEDFORM[:, ind1].T)
             diag_chh = np.sum(si_dREDUCEDFORM[:, ind1].T * temp1, axis=0)
+            ind1_rf = ind1
             ind1 = ind1[ind1 >= sc]
             sd_ = si_dDYNAMIC[:, ind1 - sc]
             cdynamic = sd_ @ mldivide(AHess[np.ix_(ind1, ind1)], sd_.T)
@@ -2230,6 +2231,7 @@ class Identification:
             ind1 = np.flatnonzero(ch["ind0"])
             temp1 = mldivide(MIM[np.ix_(ind1, ind1)], si_dREDUCEDFORM[:, ind1].T)
             diag_chh = np.sum(si_dREDUCEDFORM[:, ind1].T * temp1, axis=0)
+            ind1_rf = ind1
             ind1 = ind1[ind1 >= sc]
             sd_ = si_dDYNAMIC[:, ind1 - sc]
             cdynamic = sd_ @ mldivide(MIM[np.ix_(ind1, ind1)], sd_.T)
@@ -2244,6 +2246,11 @@ class Identification:
         deltaM = deltaM * np.abs(params)
         quant = si_dMOMENTS / np.sqrt(np.diag(cmm))[:, None]
         si_dMOMENTSnorm = np.abs(quant) * normaliz_prior_std if quant.shape[0] == 1 else vnorm(quant) * normaliz_prior_std
+        # analysis.m: diag_chh = sum(si_dREDUCEDFORM(:,ind1)'.*temp1)', which for one parameter is a row vector and is summed
+        # over its elements: one number, so only the first row of the reduced form Jacobian is kept
+        if len(ind1_rf) == 1 and len(diag_chh) > 1 and dynare_bug(
+                "ident-one-parameter-first-row", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+            diag_chh = np.array([diag_chh.sum()])
         iy = np.flatnonzero(diag_chh)
         ind_dREDUCEDFORM = ind_dREDUCEDFORM[iy]
         si_dREDUCEDFORM = si_dREDUCEDFORM[iy, :]
