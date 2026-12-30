@@ -215,6 +215,25 @@ def _dr_ordering(lead_lag_incidence):
 SOLVER = os.environ.get("PYDYN_FIRST_ORDER", "reduced")
 
 
+#: equations whose largest coefficients differ by more than this factor are brought to one size before the first-order solution
+UNBALANCED = 1e3
+
+
+def _balanced_equations(fm, f0, fp, fu, jac=None):
+    """The equations, each divided by the power of two next to its largest coefficient, where their sizes differ much (UNBALANCED); as they
+    are otherwise.  The QR factorisation that eliminates the static variables mixes the equations, and the rounding errors of a large one
+    would hide a small one: with factors between 1e-4 and 4e5 up to nine digits are lost.  Not in Octave mode (Dynare does not do it)."""
+    size = np.abs(jac).max(axis=1) if jac is not None else np.maximum(np.maximum(np.abs(fm).max(axis=1), np.abs(f0).max(axis=1)), np.abs(fp).max(axis=1))
+    low = size.min(initial=np.inf)
+    if not low > 0 or not size.max() > UNBALANCED * low or not np.isfinite(size).all():
+        return fm, f0, fp, fu, jac
+    d = np.ldexp(1.0, 1 - np.frexp(size)[1])[:, None]
+    if jac is None:
+        return fm * d, f0 * d, fp * d, fu * d, None
+    n, J = len(size), jac * d
+    return J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:], J
+
+
 def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidence=None, method=None,
                     qz_zero_threshold=None, reduction=None, extras=None, jac=None):
     """Solve fp E y(+1) + f0 y + fm y(-1) + fu u = 0 for y = G y(-1) + H u.
@@ -254,6 +273,9 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
         return _solve_full(fm, f0, fp, fu, qz_criterium)
     if method != "reduced":
         raise ValueError(f"unknown first-order solver {method!r}")
+    from . import reflapack as _rl
+    if not _rl.exact():
+        fm, f0, fp, fu, jac = _balanced_equations(fm, f0, fp, fu, jac)
     if reduction is None:
         lli = lead_lag_incidence
         r = _solve_compiled(fm, f0, fp, fu, None if lli is None else lli[:, 0] > 0, None if lli is None else lli[:, 2] > 0,

@@ -50,7 +50,7 @@ likelihood. The defaults of existing runs are unchanged.
 | `update` | `sqrt` | Deterministic. `perturbed` (random measurement errors) gave the same seed noise and results within 0.07 in likelihood differences on NKM and bf, and no difference without ME. Published work finds the random version more robust for strongly non-Gaussian forecasts; we did not see that consistently. |
 | `draws` | `lhs` | Latin hypercube. Seed sd on NKM: lhs 0.135, Sobol 0.28, random 0.45. |
 | `moment_matching` | on | Draws have mean 0 and covariance I in the sample. |
-| `orthogonal` | on | Shocks are uncorrelated in the sample with the state variables and last period's shocks. Makes the linear filter and smoother exact for any N above the number of states and shocks. Seed sd on NKM 0.135 against 0.52 without. |
+| `orthogonal` | on | Shocks are uncorrelated in the sample with the state variables and last period's shocks. A linear model (no bound) then gets the exact filter and smoother for any N above the number of states and shocks. A model with a bound does not, even where the bound is never reached: a small simulation error stays. In a small model with its bound out of reach the log likelihood was off by at most 0.40 / 0.09 / 0.06 / 0.05 at 50 / 200 / 1000 / 4000 members (12 seeds). Seed sd on NKM 0.135 against 0.52 without. |
 | `seed` | 0 | The same draws are used at every parameter value. |
 | `max_failures` | 0.05 | Largest share of members that may have no solution in one period before the point is rejected. See below. |
 | `guided_start` | on | With `density = importance` only: the density of the first period uses members chosen with the first data in view (below). |

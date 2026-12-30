@@ -415,3 +415,28 @@ def test_lowest_of_a_cycle_with_a_tolerance():
     assert _first_lowest([3.0, 1.0 + 1e-12, 1.0], 1e-9) == 1 and _first_lowest([3.0, 1.0 + 1e-12, 1.0], 0.0) == 2
     assert _first_lowest([np.inf, np.inf], 1e-9) == 0
     assert _lower(1.0, np.inf, 1e-9) and not _lower(np.inf, np.inf, 1e-9) and not _lower(-500.0 - 1e-8, -500.0, 1e-9) and _lower(-500.1, -500.0, 1e-9)
+
+
+# ------------------------------------------------------------------------------------------ equations of very different size
+EQUATIONS = ["y=c+0.3*i+0.1*mc", "c=0.7*c(+1)+0.2*w-0.3*(r-p(+1))+a", "w=1.2*n1+0.8*c", "y=a+0.66*n1+0.34*k(-1)", "mc=w-y+n1", "p=0.99*p(+1)+0.05*mc+u",
+             "r=0.7*r(-1)+0.3*(1.6*p+0.1*y)+er", "i=0.4*i(-1)+0.3*q1", "q1=0.9*q1(+1)-(r-p(+1))+0.05*y(+1)", "k=0.97*k(-1)+0.03*i", "a=0.9*a(-1)+ea",
+             "u=0.5*u(-1)+eu"]
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_equations_of_very_different_size_lose_no_digits(tmp_path, compiled, monkeypatch):
+    from pydyn import perturbation
+    if not compiled:
+        monkeypatch.setattr(perturbation, "_solve_compiled", lambda *a, **k: None)
+
+    def rules(size, name):
+        text = "".join("{0!r}*({1})={0!r}*({2});\n".format(float(s), *e.split("=")) for s, e in zip(size, EQUATIONS))
+        (tmp_path / f"{name}.mod").write_text("var y c i w n1 mc p r q1 k a u; varexo ea eu er; model(linear);\n" + text + "end;\n"
+                                              "shocks; var ea; stderr 1; var eu; stderr 1; var er; stderr 1; end;\n")
+        s = perturbation.first_order(pydyn.dynare(str(tmp_path / f"{name}.mod"), quiet=True, nosave=True).model)
+        return np.hstack([s.G, s.H])
+    plain = rules(np.ones(12), "plain")
+    sizes = 10 ** np.random.default_rng(0).uniform(-4, 5.6, (2, 12))[1]
+    np.testing.assert_allclose(rules(sizes, "sized"), plain, atol=1e-11)
+    monkeypatch.setattr(perturbation, "UNBALANCED", np.inf)
+    assert np.abs(rules(sizes, "lost") - plain).max() > 1e-8                       # without it five digits or more are gone
