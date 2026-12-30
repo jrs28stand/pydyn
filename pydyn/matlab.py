@@ -7146,8 +7146,10 @@ class Interpreter:
                 return r[0]
             if type(v) is Tainted:
                 raise Unsupported(f"'{base.name}' is unknown: {v.why}", "tainted")
+        elif evaluated is not _MISSING:
+            v = evaluated
         else:
-            v = self.ev(base, sc) if evaluated is _MISSING else evaluated
+            v = self._member(base, sc) if type(base) is Field and not n.brace else self.ev(base, sc)
         if isinstance(v, Handle) and not n.brace:
             r = self.call_handle(v, [self.ev(a, sc) for a in n.args], 1)
             if not r:
@@ -7208,6 +7210,11 @@ class Interpreter:
         return v, name
 
     def _field(self, n, sc):
+        """``base.name``; a method of a series that needs no argument is called (``a.ydiff * 2``, ``size(a.log)``)."""
+        return _property(self._member(n, sc))
+
+    def _member(self, n, sc):
+        """``base.name`` as it stands: what ``base.name(args)`` indexes or calls."""
         v, name = self._field_base(n, sc)
         return self.getfield(v, name)
 
@@ -7219,7 +7226,7 @@ class Interpreter:
             v, name = self._field_base(e, sc)
             if type(v) is StructArray:
                 return sa_field_list(v, name)
-            return [self.getfield(v, name)]
+            return [_property(self.getfield(v, name))]
         if t is Index and e.brace:
             return self._cs_list(e, sc)
         return None
@@ -7238,7 +7245,7 @@ class Interpreter:
                 if r is not None:
                     return r
             if type(base) is not Id or isinstance(self.getvar(sc, base.name), Handle):
-                v = self.ev(base, sc)
+                v = self._member(base, sc) if type(base) is Field else self.ev(base, sc)
                 if isinstance(v, Handle):
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
                 if type(base) is not Id:
@@ -7814,6 +7821,11 @@ Interpreter._ev = {Num: Interpreter._num, Str: Interpreter._strn, Id: Interprete
                    Index: Interpreter._index, Field: Interpreter._field}
 
 
+def _property(v):
+    """A method that was named without parentheses where a value is needed: called without arguments."""
+    return v.ml_index([]) if getattr(v, "ml_property", False) else v
+
+
 def _obj_builtins():
     """Built-ins that accept dates / dseries objects (the other built-ins refuse them: ``arrn`` raises Unsupported)."""
     def wrap(name, fn):
@@ -7897,6 +7909,12 @@ def _obj_builtins():
                 return _Method(a[0], nm).ml_index(a[1:])
         wrap(nm, g)
     _ds_method("tag")
+    for nm in ("vobs", "nobs"):
+        def shape(I, a, nout, nm=nm):
+            if len(a) != 1 or getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            return _F(getattr(a[0], nm))
+        wrap(nm, shape)
     from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
     for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
         if nm not in ("log", "exp", "abs", "isempty", "exist"):

@@ -127,3 +127,27 @@ k=int32(10); n=0; t=0; for i=1:500, k=k+int32(3); n=n+double(k); t=t-k+2.4; end;
     out = capsys.readouterr().out
     assert "x = 5\nw =\n\n   1  -2   3\n\n    1   22\n   -3    4\n1;\n2;\n5 3.00 10  -2|\n127\n" in out
     assert [r.vars["n"], r.vars["k"].value, r.vars["t"].value] == [380750, 1510, -379750]
+
+
+_SERIES = "a = dseries([1;2;4;7;11;16;22;29], '2000Q1', 'u');\n"
+
+
+def test_method_without_arguments_is_called_inside_expressions(tmp_path):
+    """``a.ydiff * 2``, ``size(a.log)``, ``[a.ydiff, b]``: a method that needs no argument is called (TB-13)."""
+    r = _run(tmp_path, _AR + _SERIES + """n = size(a.ydiff);
+k = isdseries(a.ydiff);
+w = a.ydiff * 2;
+c = {a.log};
+both = [a.ydiff, a.rename('w')];
+v = vobs(both);
+m = a.log.mean;
+s.q = a;
+q = numel(s.q.ydiff.data);
+""")
+    assert np.array_equal(r.vars["n"], [[8, 1]]) and bool(r.vars["k"])
+    u = np.array([1, 2, 4, 7, 11, 16, 22, 29.0])
+    np.testing.assert_allclose(r.vars["w"].data[4:, 0], 2 * (u[4:] - u[:-4]))
+    np.testing.assert_allclose(r.vars["c"].items[0].data[:, 0], np.log(u))
+    assert float(np.squeeze(r.vars["v"])) == 2
+    np.testing.assert_allclose(float(np.squeeze(r.vars["m"])), np.log(u).mean())
+    assert float(np.squeeze(r.vars["q"])) == 8
