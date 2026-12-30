@@ -689,8 +689,8 @@ _LIST = [
        "bgp.write prints the parameters into bgpfun.m with 12 decimals, so the balanced growth check gets them rounded (a "
        "parameter below 5e-13 as 0)"),
     _b("dime-posterior-mean-divisor",
-       "DIME: oo_.posterior.metropolis.mean and .Variance, and the posterior mean used afterwards, are divided by the number of "
-       "parameters instead of the number of draws"),
+       "DIME: oo_.posterior.metropolis.mean and .Variance are divided by the number of parameters instead of the number of draws "
+       "(oo_.posterior_mean and what is computed at the posterior mean are right)"),
     _b("dime-initial-log-posterior",
        "DIME: the chains start with their log likelihood as the log posterior (the log prior is missing until a chain moves)"),
     _b("dime-logpost-index",

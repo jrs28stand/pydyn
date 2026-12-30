@@ -1938,8 +1938,9 @@ function) always used the parameters in full.
 ## DIME: posterior mean and variance divided by the number of parameters (`dime-posterior-mean-divisor`)
 
 `GetPosteriorMeanVariance.m` transposes the draws to parameters x draws and then divides by `size(chains,1)`, the number of parameters:
-`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`), and the smoother and forecast at the posterior mean run at those values. pydyn divides by the number of
-draws; `replicate_dynare_bugs=True` reproduces Dynare.
+`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`). Nothing in Dynare reads
+these two fields again: `oo_.posterior_mean`, the table, and the smoother and forecast at the posterior mean come from
+`GetPosteriorParametersStatistics.m` and are right. pydyn divides by the number of draws; `replicate_dynare_bugs=True` reproduces Dynare.
 
 <a id="dynare-bug-dime-initial-log-posterior"></a>
 ## DIME: the chains start with the log likelihood as log posterior (`dime-initial-log-posterior`)
