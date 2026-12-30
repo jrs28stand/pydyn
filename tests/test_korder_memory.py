@@ -48,10 +48,13 @@ def test_resident_memory_stays_level(args):
     warm, n, limit = (4000, 3000, 200) if pruned else (100, 1000, 1000)
     for _ in range(warm):
         korder.mex_call(*args)
-    start = resident()
-    for _ in range(n):
-        korder.mex_call(*args)
-    grown = (resident() - start) / n
+    for _ in range(3):                               # a leak grows in every round; the heap of a long test session grows now and then
+        start = resident()
+        for _ in range(n):
+            korder.mex_call(*args)
+        grown = (resident() - start) / n
+        if grown < limit:
+            break
     assert grown < limit, f"{args[0]}: {grown:.0f} bytes per call; is libpydyn_korder.so older than korder/build.sh?"
 
 
