@@ -69,3 +69,13 @@ def test_first_period_warns(tmp_path):
             pydyn.dynare(tmp_path / f"{f}.mod", nosave=True)
         said.append(sum("redux-occbin-updated-first-period" in str(x.message) for x in w))
     assert said == [1, 0]
+
+
+@pytest.mark.parametrize("name", ["missing", "variances", "unit_root"])
+def test_linear_smoother_beside_it(tmp_path, name):
+    """oo_.occbin.linear_smoother: DsgeSmoother.m without the constraints, with the defects of its reduced smoother (a period without data:
+    redux-updated-after-missing-period; changing variances: redux-heteroskedastic; no updated shocks in a diffuse phase)."""
+    want = json.loads((DATA / "octave_linear.json").read_text())[name]
+    lin = _run(tmp_path, name, replicate_dynare_bugs=True, octave_exact=True)["occbin"]["linear_smoother"]
+    for k, x in want.items():
+        np.testing.assert_allclose(np.asarray(lin[k], float), x, atol=3e-14, err_msg=k)

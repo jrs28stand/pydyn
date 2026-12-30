@@ -1598,12 +1598,20 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             fd = None if s0 is None else s0 + (first - 1)
         return heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first_option, fd))
 
+    occbin_result = None
     if occ is not None:
-        return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
+        occbin_result = _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
                               time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state,
                               first_date=_data_date(src, model, xls, first),
                               given=estimation is None and _loaded is None)
+        # occbin.DSGE_smoother runs DsgeSmoother.m without the constraints first (oo_.occbin.linear_smoother).  occbin_smoother has its values from
+        # a smoother over all variables; where the reduced one can differ, the smoother below replaces those of the rebuilt variables.
+        if not opts["smoother_redux"] or occbin_result.occbin_ivf or _occbin_initial_state is not None or not (
+                opts["heteroskedastic_filter"] or opts["diffuse_filter"] or int(opts["lik_init"]) == 3 or model.declared.initial_state is not None
+                or not seen.any(axis=0).all()):
+            return occbin_result
+        opts = dict(opts, use_univariate_smoother_if_singularity_is_detected=True)       # as occbin_smoother's own linear pass
 
     # ---- state space
     Z = np.zeros((pp, n))
@@ -1880,6 +1888,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
                      dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero),
                      Yd, di_list, dict(a0=a_init, a_zero=a_zero, a_pred=a_pred, P1=Pstar, P0=P0_init, known=P0_init is not None))
+    if occbin_result is not None:
+        ov, _iv, static = _redux_partition(model, mf)
+        sm = occbin_result.occbin
+        for key, field, new in (("lin_ahat", "linear_updated", res.updated), ("lin_alphahat", "linear_smoothed", res.smoothed)):
+            a, b = np.array(sm.dr[key], float), np.array(getattr(sm, field), float)
+            a[static], b[:, ov[static]] = new[:, ov[static]].T, new[:, ov[static]]
+            sm.dr[key] = a
+            setattr(sm, field, b)
+        return occbin_result
     return res
 
 
