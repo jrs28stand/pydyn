@@ -937,7 +937,7 @@ int pydyn_first_order(int n, int k, const double *fm, int64_t m0, int64_t m1, co
 
 /* perturbation._balanced_equations: rows whose largest elements differ by more than UNBALANCED times are divided by the power of two next to
  * their largest element (w: n numbers of workspace); 1: it was done */
-#define UNBALANCED 1e3
+#define UNBALANCED 1e6
 static int balance(double *J, bint n, bint nc, double *w)
 {
     double lo = INFINITY, hi = 0.0;

@@ -216,7 +216,7 @@ SOLVER = os.environ.get("PYDYN_FIRST_ORDER", "reduced")
 
 
 #: equations whose largest coefficients differ by more than this factor are brought to one size before the first-order solution
-UNBALANCED = 1e3
+UNBALANCED = 1e6
 
 
 def _balanced_equations(fm, f0, fp, fu, jac=None):

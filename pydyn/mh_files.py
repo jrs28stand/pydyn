@@ -1038,6 +1038,8 @@ def _dr_numel(v):
         return len(v)
     if isinstance(v, np.ndarray):
         return int(np.prod(v.shape)) if v.ndim >= 2 else int(v.size)
+    if isinstance(v, dict):                          # a struct is one element
+        return 1
     return int(np.prod(np.shape(farr_(v))))
 
 
