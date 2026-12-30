@@ -177,3 +177,46 @@ def test_detrend_leaves_the_missing_values_alone():
     nan = np.nan
     np.testing.assert_array_equal(b["b"].data, [[-4.75, -4.5], [nan, -3.5], [-1.75, nan], [1.25, 2.5], [5.25, 5.5]])
     assert np.isnan(b["c"].data).all()
+
+
+_OBJECTS = """a = dseries([1;2;4], '2000Q1', 'u'); c = dseries([5;6], '2000Q2', 'v'); c2 = dseries([50;60], '2000Q3', 'u');
+b = dseries([1;NaN;-Inf], '2000Q1', 'u'); e = dseries([8;9], '2000Q4', 'u'); d = dates('2000Q1'); dd = d:d+3;
+"""
+_nan = np.nan
+
+
+@pytest.mark.parametrize("expr, octave", [     # Octave 8.4 with Dynare 7.2: dates as strings, series as (first period, data)
+    ("[d, d+4]", "2000Q1 2001Q1"), ("[d; d+4]", "2000Q1 2001Q1"), ("remove(dd, d+1)", "2000Q1 2000Q3 2000Q4"),
+    ("dd.remove(d+1:d+2)", "2000Q1 2000Q4"), ("setdiff(dd, d+1)", "2000Q1 2000Q3 2000Q4"), ("+d", "2000Q2"),
+    ("-d", "1999Q4"),
+    ("merge(a, c)", ("2000Q1", [[1, _nan], [2, 5], [4, 6]])), ("merge(a, c2)", ("2000Q1", [[1], [2], [50], [60]])),
+    ("diff(a)", ("2000Q1", [[_nan], [1], [2]])), ("tex_rename(a, 'U')", ("2000Q1", [[1], [2], [4]])),
+    ("[a; e]", ("2000Q1", [[1], [2], [4], [8], [9]])), ("flip(a)", ("2000Q1", [[4], [2], [1]])),
+    ("subsample(a, d+1, d+2)", ("2000Q2", [[2], [4]])), ("a.subsample(d, d+1)", ("2000Q1", [[1], [2]])),
+    ("isequal(a, a)", [1]), ("isequal(a, c)", [0]), ("isnan(b)", [0, 1, 0]), ("isinf(b)", [0, 0, 1]),
+    ("a > 1", [0, 1, 1]), ("1 < a", [0, 1, 1]), ("a <= 2", [1, 1, 0]), ("a == a", [1, 1, 1]), ("a > [0;3;3]", [1, 0, 1]),
+    ("numel(a)", [1]), ("isreal(a)", [1]),
+])
+def test_functions_of_dates_and_series(expr, octave):
+    """TB-7: forms that Dynare runs and pydyn refused."""
+    from pydyn.matlab import run
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = run(_OBJECTS + f"r = {expr};")["r"]
+    if isinstance(octave, str):
+        assert " ".join(r.strings()) == octave
+    elif isinstance(octave, tuple):
+        assert str(r.init) == octave[0]
+        np.testing.assert_array_equal(r.data, octave[1])
+    else:
+        np.testing.assert_array_equal(np.ravel(r).astype(float), octave)
+
+
+@pytest.mark.parametrize("expr, message", [
+    ("a == 1", "Both input arguments must be dseries"), ("[a; c]", "Variables must be common"),
+    ("subsample(a, d+2, d)", "second date must be greater"), ("[d, 1]", "must be dates objects"),
+])
+def test_functions_of_dates_and_series_errors(expr, message):
+    from pydyn.matlab import run
+    with pytest.raises(Exception, match=message):
+        run(_OBJECTS + f"r = {expr};")

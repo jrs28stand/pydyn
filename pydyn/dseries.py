@@ -31,6 +31,8 @@ Dates are :class:`pydyn.dates.Date` values; a date given as a string (``'2000Q1'
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from .dates import Date, DateError
@@ -340,7 +342,30 @@ class DSeries:
             return self
         _unsupported(f"the operator {op}")
 
+    def _compare(self, op, other, left):
+        """dseries/eq.m, ne.m, lt.m, gt.m, le.m, ge.m: a logical matrix."""
+        name, f = _CMP[op]
+        a, b = (self, other) if left else (other, self)
+        if name in ("eq", "ne"):
+            if not (isinstance(a, DSeries) and isinstance(b, DSeries)):
+                _fail(f"dseries::{name}: Both input arguments must be dseries objects!")
+            if a.nobs != b.nobs or a.vobs != b.vobs or a.init.freq != b.init.freq or str(a.init) != str(b.init):
+                warnings.warn(f"dseries::{name}: the two series do not have the same periods or number of variables")
+                return np.bool_(name == "ne")
+            if name == "ne" and (a.names != b.names or a.tex != b.tex):
+                warnings.warn("dseries::ne: Both input arguments do not have the same variables or tex names!")
+        x, y = (v.data if isinstance(v, DSeries) else v for v in (a, b))
+        if isinstance(x, str) or isinstance(y, str) or getattr(x, "dtype", float) == object or getattr(y, "dtype", float) == object:
+            _fail(f"dseries::{name}: wrong types.")
+        try:
+            out = f(np.asarray(x, float), np.asarray(y, float))
+        except (ValueError, TypeError):
+            _fail(f"dseries::{name}: nonconformant arguments")
+        return np.bool_(out.ravel()[0]) if out.size == 1 else out
+
     def ml_binop(self, op, other, left):
+        if op in _CMP:
+            return self._compare(op, other, left)
         f = _OPS.get(op)
         if f is None:
             _unsupported(f"the operator {op}")
@@ -501,7 +526,10 @@ class DSeries:
 
 _METHODS = {"log", "exp", "diff", "lag", "lead", "cumsum", "cumprod", "abs", "mean", "std", "hpcycle", "hptrend", "plot",
             "save", "firstdate", "lastdate", "set_names", "rename", "tag", "subsample", "isnan", "ydiff", "qdiff", "mdiff",
-            "ygrowth", "qgrowth", "mgrowth", "round", "center", "detrend", "chain", "remove", "pop", "insert", "struct"}
+            "ygrowth", "qgrowth", "mgrowth", "round", "flip", "center", "detrend", "chain", "remove", "pop", "insert", "struct"}
+
+_CMP = {"==": ("eq", np.equal), "~=": ("ne", np.not_equal), "!=": ("ne", np.not_equal), "<": ("lt", np.less),
+        ">": ("gt", np.greater), "<=": ("le", np.less_equal), ">=": ("ge", np.greater_equal)}
 
 _OPS = {"+": np.add, "-": np.subtract, "*": np.multiply, ".*": np.multiply, "/": np.divide, "./": np.divide,
         "^": np.power, ".^": np.power}
@@ -593,6 +621,89 @@ def _hcat_tags(b, c):
     if any(not _same_tags(out[k], wrong[k]) for k in out) and dynare_bug("dseries-horzcat-tags", _replicate()):
         return wrong
     return out
+
+
+def vcat(items):
+    """``[a; b; ...]`` (dseries/vertcat.m): the same variables; each series starts where the one before it ends."""
+    if not all(isinstance(s, DSeries) for s in items):
+        _unsupported("concatenation of a series with a value that is not a series")
+    out = items[0].copy()
+    for s in items[1:]:
+        if out.init.freq != s.init.freq:
+            _fail("dseries::vertcat: Frequencies must be common!")
+        if out.vobs != s.vobs:
+            _fail("dseries::vertcat: Number of variables must be common!")
+        if not all(n in s.names for n in out.names):
+            _fail("dseries::vertcat: Variables must be common!")
+        if str(s.init) != str(out.init + out.nobs):
+            _unsupported("[a; b] where b does not start in the period after a ends (Dynare makes a series with a gap or "
+                         "repeated periods)")
+        out.data = np.vstack([out.data, s.data[:, [s.names.index(n) for n in out.names]]])
+    return out
+
+
+def merge(o, p, *legacy):
+    """``merge(a, b)`` (dseries/merge.m): the variables of both; for a variable in both, the value of ``b`` where it has
+    one and of ``a`` elsewhere."""
+    if not (isinstance(o, DSeries) and isinstance(p, DSeries)):
+        _fail("dseries::merge: Both inputs must be dseries objects!")
+    if legacy:
+        _unsupported("merge with a third argument")
+    if o.nobs == 0 or o.vobs == 0:
+        return p
+    if p.nobs == 0 or p.vobs == 0:
+        return o
+    if o.init.freq != p.init.freq:
+        _fail("dseries::merge: Cannot merge dseries objects (frequencies are different)!")
+    out = _merge(o, p)
+    first, A, B = _align(o, p)
+    for j, nm in enumerate(p.names):
+        if nm in o.names:
+            k = out.names.index(nm)
+            out.data[:, k] = np.where(np.isnan(B[:, j]), A[:, o.names.index(nm)], B[:, j])
+    return out
+
+
+def _isequal(o, *args):
+    if len(args) != 1:
+        _fail("dseries::isequal: I need exactly two input arguments!")
+    p = args[0]
+    if not isinstance(p, DSeries) or not isinstance(o, DSeries):
+        _fail("dseries::isequal: Both input arguments must be dseries objects!")
+    if o.nobs != p.nobs or o.vobs != p.vobs or o.init.freq != p.init.freq or str(o.init) != str(p.init):
+        return np.bool_(False)
+    for a, b, what in ((o.names, p.names, "variables"), (o.tex, p.tex, "tex names")):
+        if a != b:
+            warnings.warn(f"dseries::isequal: Both input arguments do not have the same {what}!")
+    return np.bool_(np.array_equal(o.data, p.data))
+
+
+def _subsample(o, *args):
+    """``subsample(a, first, last)`` (dseries/subsample.m)."""
+    if len(args) > 2:
+        _fail("function takes 1 to 3 arguments")
+    if not args:
+        return o.copy()
+    ends = []
+    for d in args:
+        if isinstance(d, str) and Date.is_date(d):
+            d = Date.parse(d)
+        else:
+            ds = dates_of(d)
+            if ds is None or len(ds) != 1:
+                _fail("the arguments to subsample must be dates")
+            d = ds[0]
+        if d.freq != o.init.freq:
+            _fail("dseries::subsample: frequencies differ")
+        ends.append(d)
+    first, last = ends[0], ends[-1]
+    if last < first:
+        _fail("the second date must be greater than or equal to the first date")
+    if first < o.init:
+        _fail(f"the first argument must be greater than or equal to {o.init}")
+    if last > o.init + (o.nobs - 1):
+        _fail(f"the second argument must be less than or equal to {o.init + (o.nobs - 1)}")
+    return o._with(o.data[first - o.init:last - o.init + 1].copy(), first)
 
 
 def hcat(items):
@@ -1065,10 +1176,12 @@ _NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff,
            "center": _center, "abs": lambda ds: ds._with(np.abs(ds.data)), "round": _round, "detrend": _detrend,
            "hptrend": _hptrend, "hpcycle": _hpcycle, "pop": _pop, "remove": _remove, "rename": _rename,
            **{k + ("growth" if g else "diff"): _change(k, g) for k in "yhqmd" for g in (False, True) if k != "d" or g},
-           "chain": _chain, "backcast": _backcast, "baxter_king_filter": _baxter_king,
+           "flip": lambda ds: ds._with(ds.data[::-1].copy()), "chain": _chain, "backcast": _backcast, "baxter_king_filter": _baxter_king,
            "onesidedhptrend": _onesidedhptrend, "onesidedhpcycle": _onesidedhpcycle, "insert": _insert}
-#: methods that give numbers
-_STATS = {"mean": _mean, "std": _std, "nanmean": _skip_nan(_mean), "nanstd": _skip_nan(_std),
+#: methods with no trailing-underscore form: they give numbers, or a new series
+_STATS = {"isnan": lambda ds: np.isnan(ds.data), "isinf": lambda ds: np.isinf(ds.data),
+          "isreal": lambda ds: np.bool_(True), "subsample": _subsample,
+          "mean": _mean, "std": _std, "nanmean": _skip_nan(_mean), "nanstd": _skip_nan(_std),
           "exist": lambda ds, n: np.bool_(n in ds.names), "isempty": lambda ds: np.bool_(ds.data.size == 0),
           "copy": lambda ds: ds.copy()}
 

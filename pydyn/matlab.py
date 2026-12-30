@@ -978,6 +978,13 @@ def _concat(vals, d):
         if type(a) is np.ndarray and type(b) is _F and a.dtype == np.float64 and a.ndim == 2 and a.size > 1 and a.shape[1 - d] == 1:
             return ret(np.concatenate([a, arr(b)], axis=d))
     what = "vertical" if d == 0 else "horizontal"
+    if any(type(v) is DatesV for v in vals):                 # dates/horzcat.m, vertcat.m
+        if not all(type(v) is DatesV for v in vals):
+            raise MatlabError(f"dates:{'vertcat' if d == 0 else 'horzcat'}:ArgCheck: All input arguments must be dates objects.")
+        return _make_dates(vals)
+    if d == 0 and any(getattr(v, "obj_kind", None) == "dseries" for v in vals):
+        from .dseries import vcat as ds_vcat
+        return ds_vcat(vals)
     if any(type(v) is IntV for v in vals) and not any(isinstance(v, Cell) for v in vals):
         cls = next(v.cls for v in vals if type(v) is IntV)        # the first integer class wins; every part saturates to it
         return IntV(cls, _concat([ret(_int_round(_mlchar.codes(v) if isinstance(v, str) else farrn(_plain(v)), cls))
@@ -1737,7 +1744,15 @@ class DatesV(_Obj):
         if name == "unique":      # Dynare: unique(time, 'legacy') (last occurrences), kept in the order of their positions
             keep = [i for i in range(self.ndat) if self.time[i] not in self.time[i + 1:]]
             return DatesV(self.freq, self.time[keep])
+        if name == "remove":
+            return _DatesMethod(self, name)
         raise Unsupported(f"dates: member or method '{name}' is not supported", "function")
+
+    def ml_unop(self, op):
+        """dates/uplus.m, uminus.m: ``+d`` is the next period, ``-d`` the one before."""
+        warnings.warn(f"MATLAB code in the .mod file: {op}d gives the dates {'after' if op == '+' else 'before'} d, as in "
+                      "Dynare; Dynare also changes d itself, pydyn leaves d as it is")
+        return DatesV(self.freq, self.time + (1 if op == "+" else -1))
 
     def index(self, args):
         if len(args) != 1:
@@ -1765,6 +1780,35 @@ class DatesV(_Obj):
 
     def snapshot(self):
         return self
+
+
+def _dates_set(name, args):
+    """``remove``, ``setdiff``, ``intersect`` and ``union`` of dates objects."""
+    if len(args) != 2 and not (name == "union" and args) or any(type(a) is not DatesV for a in args):
+        raise MatlabError(f"dates:{name}: All input arguments must be dates objects.")
+    o = args[0]
+    if name == "union":
+        return DatesV(o.freq, np.unique(_make_dates(args).time))
+    p = args[1]
+    if o.freq != p.freq:
+        if name == "intersect":
+            return DatesV(None, [])
+        raise MatlabError(f"dates:{name}: All input arguments must have common frequency.")
+    if name == "intersect":
+        return o if np.array_equal(o.time, p.time) else DatesV(o.freq, np.intersect1d(o.time, p.time))
+    if name == "setdiff" and p.ndat == 0:
+        return o
+    return DatesV(o.freq, np.setdiff1d(o.time, p.time))
+
+
+class _DatesMethod:
+    """``d.remove`` before its argument."""
+
+    def __init__(self, d, name):
+        self.d, self.name = d, name
+
+    def ml_index(self, args, brace=False):
+        return _dates_set(self.name, [self.d, *args])
 
 
 _OBJ = (DatesV,)
@@ -7826,19 +7870,22 @@ def _property(v):
     return v.ml_index([]) if getattr(v, "ml_property", False) else v
 
 
+def _obj_wrap(name, fn):
+    """``name(...)`` calls ``fn`` when an argument is a dates or dseries object, the built-in there was otherwise."""
+    old = BUILTINS.get(name)
+
+    def f(I, a, nout):
+        if a and any(type(x) in _OBJ or getattr(x, "obj_kind", None) == "dseries" for x in a):
+            return fn(I, a, nout)
+        if old is None:
+            raise Unsupported(f"unknown function or variable '{name}'", "function")
+        return old(I, a, nout)
+    BUILTINS[name] = f
+
+
 def _obj_builtins():
     """Built-ins that accept dates / dseries objects (the other built-ins refuse them: ``arrn`` raises Unsupported)."""
-    def wrap(name, fn):
-        old = BUILTINS.get(name)
-
-        def f(I, a, nout):
-            if a and any(type(x) in _OBJ or getattr(x, "obj_kind", None) == "dseries" for x in a):
-                return fn(I, a, nout)
-            if old is None:
-                raise Unsupported(f"unknown function or variable '{name}'", "function")
-            return old(I, a, nout)
-        BUILTINS[name] = f
-
+    wrap = _obj_wrap
     def need_dates(name, a, k=1):
         for x in a:
             if type(x) is not DatesV:
@@ -7863,7 +7910,8 @@ def _obj_builtins():
             return np.bool_(a[0].freq == a[1].freq and np.array_equal(a[0].time, a[1].time))
         if len(a) >= 2 and any(type(x) is DatesV for x in a):
             raise MatlabError("dates:isequal:ArgCheck: Both inputs must be dates objects!")
-        raise Unsupported("isequal on dseries objects", "function")
+        from .dseries import _isequal
+        return _isequal(*a)
 
     def char(I, a, nout):
         if len(a) == 1 and type(a[0]) is DatesV:
@@ -7899,26 +7947,6 @@ def _obj_builtins():
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
-
-    def _ds_method(nm):
-        def g(I, a, nout):
-            if getattr(a[0], "obj_kind", None) != "dseries":
-                raise Unsupported(f"{nm} of this object", "function")
-            from .dseries import _Method
-            with np.errstate(all="ignore"):
-                return _Method(a[0], nm).ml_index(a[1:])
-        wrap(nm, g)
-    _ds_method("tag")
-    for nm in ("vobs", "nobs"):
-        def shape(I, a, nout, nm=nm):
-            if len(a) != 1 or getattr(a[0], "obj_kind", None) != "dseries":
-                raise Unsupported(f"{nm} of this object", "function")
-            return _F(getattr(a[0], nm))
-        wrap(nm, shape)
-    from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
-    for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
-        if nm not in ("log", "exp", "abs", "isempty", "exist"):
-            _ds_method(nm)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
                    ("strings", strings), ("min", mn), ("max", mx)):
@@ -10939,3 +10967,36 @@ def _int_builtin(name, fn, keep):
 for _n, _keep in [(n, True) for n in _INT_KEEP] + [(n, False) for n in _INT_LOOK]:
     if _n in BUILTINS:
         BUILTINS[_n] = _int_builtin(_n, BUILTINS[_n], _keep)
+
+
+def _dseries_functions():
+    """The methods of dates and dseries objects written as functions (``diff(a)``, ``merge(a, b)``, ``remove(d, e)``).
+    Last in the module: they go over the built-ins of the same name."""
+    from .dseries import _NATIVE, _STATS, _Method, merge
+
+    def method(nm):
+        def g(I, a, nout):
+            if getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            with np.errstate(all="ignore"):
+                return _Method(a[0], nm).ml_index(a[1:])
+        _obj_wrap(nm, g)
+    for nm in [*_NATIVE, *(n + "_" for n in _NATIVE), *_STATS, "tag", "tex_rename", "tex_rename_"]:
+        if nm not in ("log", "exp", "abs", "isempty", "exist"):
+            method(nm)
+    for nm in ("vobs", "nobs"):
+        def shape(I, a, nout, nm=nm):
+            if len(a) != 1 or getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            return _F(getattr(a[0], nm))
+        _obj_wrap(nm, shape)
+    numel = BUILTINS["numel"]                            # @dseries/numel.m: 1
+    _obj_wrap("numel", lambda I, a, nout: _F(1) if len(a) == 1 and type(a[0]) is not DatesV else numel(I, a, nout))
+    _obj_wrap("merge", lambda I, a, nout: merge(*a))
+    for nm in ("setdiff", "union", "intersect"):
+        _obj_wrap(nm, lambda I, a, nout, nm=nm: _dates_set(nm, a))
+    series_remove = BUILTINS["remove"]
+    _obj_wrap("remove", lambda I, a, nout: _dates_set("remove", a) if type(a[0]) is DatesV else series_remove(I, a, nout))
+
+
+_dseries_functions()

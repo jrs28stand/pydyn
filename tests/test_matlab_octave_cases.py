@@ -62,6 +62,8 @@ def _same(got, want):
     """Octave's double(r) against pydyn's r (char results compared by character code)."""
     if isinstance(got, M.IntV):
         got = got.value
+    if type(got) is M.DatesV:                                    # Octave's double(dates): year + (period - 1) / frequency
+        got = got.time.astype(float).reshape(-1, 1) / got.freq - 1 / got.freq
     if getattr(got, "obj_kind", None) == "char matrix":          # pydyn.mlchar.CharMat: by character code, with its shape
         w = np.atleast_2d(np.asarray(want, float))
         return got.a.shape == w.shape and bool(np.all(got.a == w)), f"{got.a!r} vs Octave {want!r}"
