@@ -1912,6 +1912,16 @@ class Estimation:
                                       "for analytic_derivation")
             if opts["posterior_sampling_method"] != "slice":
                 raise EstimationError("Init state estimation with endogenous prior is only compatible with slice sampler")
+            replaced = []
+            written = [st.get("options") or {} for st in getattr(model, "statements", ()) or () if st.get("statementName") == "estimation"]
+            if int(opts["lik_init"]) not in (1, 2, 3) or any(str(w.get("lik_init")) == "1" for w in written):
+                replaced.append(f"lik_init = {int(opts['lik_init'])}")
+            if opts["Harvey_scale_factor"] not in (0, _DEFAULTS["Harvey_scale_factor"]):
+                replaced.append(f"Harvey_scale_factor = {opts['Harvey_scale_factor']:g}")
+            if replaced:
+                from .dynare_bugs import warn_outer as warn_replaced
+                warn_replaced(" and ".join(replaced) + ": not used with estimate_initial_states_endogenous_prior, which sets lik_init = 2 "
+                              "and Harvey_scale_factor = 0, in Dynare 7.2 and in pydyn", UserWarning)
             opts["Harvey_scale_factor"] = 0.0
             opts["lik_init"] = 2
             # Combinations that Dynare 7.2 stops on (Octave probes of 16 Dec, tests/test_initial_states_eis.py): its message.  The

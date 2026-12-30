@@ -27,7 +27,7 @@ from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
 from .dynare_bugs import dynare_bug
-from .estimation import Estimation, EstimationError, _Rejected, note_unused_lik_init
+from .estimation import Estimation, EstimationError, _DEFAULTS, _Rejected, note_unused_lik_init
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
 from .steady import SteadyStateError
@@ -133,6 +133,8 @@ class OccbinEstimation(Estimation):
                  obc_formulation=None, obc_horizon_max=None, obc_filter=None, obc_order=None, **options):
         if not getattr(model, "occbin_constraints", None):
             raise ValueError("the model has no occbin_constraints block: use pydyn.Estimation")
+        #: options_.occbin.likelihood.status = false (a .mod file's setting): the likelihood is the linear filter's
+        self.linear_likelihood = bool(options.pop("linear_likelihood", False))
         native = _native_obc_options(model)          # options_.occbin.obc_* lines of the .mod file
         self._obc_method, self._obc_horizon, self._obc_selection = "occbin", 40, "occbin"
         method = native.get("obc_method", "occbin") if obc_method is None else obc_method
@@ -152,6 +154,7 @@ class OccbinEstimation(Estimation):
         filt = native.get("obc_filter", "default") if obc_filter is None else obc_filter
         self.obc_filter = _op.parse_string(filt, "obc_filter", _op.FILTER_CHOICES)
         _check_unused_native(native, self.obc_filter)
+        _say_simulation_only(model)
         given = {k: options.pop(k) for k in list(options) if k.startswith("obc_enkf_")}
         given_pf = {k: options.pop(k) for k in list(options) if k.startswith("obc_pf_")}
         if self.obc_filter not in SIMULATED and obc_order is not None or self.obc_filter != "enkf" and given:
@@ -205,6 +208,8 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] == 5:
             raise EstimationError("the pruned skewed Kalman filter (kalman_algo = 5) is not available with OccBin (Dynare 7.2 runs the piecewise "
                                   "Kalman filter for normal shocks)")
+        #: the settings of OccBin's own filters as the file and the caller have them, before obc_filter overrides the choice
+        asked = _of.occbin_options(model, dict(occbin or {}), "OccbinEstimation") if self.obc_filter != "default" else {}
         if self.obc_filter in ("inversion", "piecewise_kalman") + SIMULATED:
             occbin = {k: v for k, v in dict(occbin or {}).items()
                       if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}
@@ -247,6 +252,8 @@ class OccbinEstimation(Estimation):
             if self._obc_method == "occbin":
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
+        self._refuse_or_drop_bound()
+        self._say_unused(asked)
         self.last_result = None
         #: how many parameter vectors the piecewise Kalman filter has run at, and at how many the regime search cycled
         self._periodic_counts = _Counts()
@@ -256,6 +263,69 @@ class OccbinEstimation(Estimation):
         self.periodic_final = None
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
+
+    def _refuse_or_drop_bound(self):
+        """conditional_likelihood and dsge_var have no likelihood with an occasionally binding constraint.  Dynare 7.2 computes
+        theirs, for the model without the constraint, and says nothing; pydyn stops (the registered bugs reproduce Dynare)."""
+        from .dynare_bugs import dynare_bug
+        o = self.options
+        key = "dsge_var" if o["dsge_var"] not in (None, False) else "conditional_likelihood" if o["conditional_likelihood"] else None
+        if key is None:
+            return
+        if self.obc_filter in SIMULATED:                   # pydyn's own filters: there is no Dynare run to reproduce
+            raise NotImplementedError(f"{key} is not available with obc_filter='{self.obc_filter}' (Dynare 7.2 computes it for the "
+                                      f"linear model, without the constraint). Remove {key}")
+        if self.linear_likelihood:                         # the file asked for the linear likelihood: nothing is left out unasked
+            return
+        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        if key == "dsge_var":
+            reproduce = dynare_bug("occbin-dsge-var-drops-bound", rep, self.model)
+        else:
+            reproduce = dynare_bug("occbin-conditional-likelihood-drops-bound", rep, self.model)
+        if not reproduce:
+            why = ("Dynare 7.2 ignores it with the inversion filter" if key == "conditional_likelihood" and self.inversion_filter
+                   else "its likelihood is that of the model without the constraint")
+            raise EstimationError(f"{key} cannot be combined with occbin_constraints: {why}, so the two cannot both be honoured. "
+                                  f"Remove {key} to estimate with the constraint; for the likelihood without it, remove the "
+                                  "occbin_constraints block or set options_.occbin.likelihood.status = false")
+        # dynare_estimation_1.m: dsge_var_likelihood whatever else is set; the inversion filter comes before conditional_likelihood
+        if key == "dsge_var" or not self.inversion_filter:
+            self.linear_likelihood = True
+
+    def _say_unused(self, asked):
+        """The settings that the chosen likelihood filter does not act on: refused where the result would be another estimator's, else
+        said.  ``asked``: the OccBin options as given."""
+        from .dynare_bugs import warn_outer
+        o, filt = self.options, self.obc_filter
+        overridden = []
+        if asked.get("likelihood.inversion_filter") and filt in ("piecewise_kalman",) + SIMULATED:
+            overridden.append("likelihood.inversion_filter")
+        if filt in SIMULATED:
+            #: (periodic_solution has its own message; max_rule_size is read by the model's solution)
+            used = {"likelihood.periodic_solution", "likelihood.inversion_filter", "likelihood.max_rule_size"}
+            overridden += sorted(k for k, v in asked.items() if k.startswith(("likelihood.", "filter.")) and k in _of.DEFAULTS
+                                 and k not in used and not _same_setting(v, _of.DEFAULTS[k]))
+        if overridden:
+            warn_outer("options_.occbin." + ", ".join(overridden) + f": settings of OccBin's own filters, not used by obc_filter='{filt}'",
+                       UserWarning)
+        if filt not in SIMULATED:
+            return
+        # the options written in the file's estimation statements (model.options of a run of pydyn.dynare() also holds defaults)
+        given = {k for st in getattr(self.model, "statements", ()) or () if st.get("statementName") == "estimation"
+                 for k in (st.get("options") or {})}
+        from .options import written_matlab_options
+        given |= {k for k in written_matlab_options(self.model) if k.startswith("particle.")}          # options_.particle.x = ... lines
+        particle = sorted(k for k in given if k.startswith("particle.") or k in ("nonlinear_filter_initialization", "pruning"))
+        if particle:
+            warn_outer(", ".join(particle) + f": settings of Dynare's nonlinear particle filters, not used by obc_filter='{filt}' "
+                       f"(its settings are options_.occbin.obc_{'pf' if filt == 'particle' else 'enkf'}_*)", UserWarning)
+        kalman = [k for k in ("kalman_algo", "kalman_tol", "diffuse_kalman_tol", "use_univariate_filters_if_singularity_is_detected",
+                              "rescale_prediction_error_covariance") if not _same_setting(o[k], _DEFAULTS[k])]
+        if kalman:
+            warn_outer(", ".join(kalman) + f": settings of the Kalman filter, not used by obc_filter='{filt}'", UserWarning)
+        if self.obc_horizon_max is not None:
+            warn_outer(f"obc_horizon_max: not used by obc_filter='{filt}' (the inversion filter retries with a longer horizon; here the "
+                       "horizon is obc_horizon)", UserWarning)
 
     @staticmethod
     def _ivf_requested(occbin):
@@ -398,7 +468,8 @@ class OccbinEstimation(Estimation):
     def _block_state(self, ctx, lik_init):
         """The filter's start from a ``filter_initial_state`` block (states of the filter, deviations), or None without a block.  With
         first_period_occbin_update = 1 the filter wants the state of period 0: it predicts period 1 itself.  dsge_likelihood.m gives it the prediction
-        already with lik_init = 1 (line 258), so that the state is moved twice; with lik_init = 2 it gives the state of period 0 (line 284)."""
+        already with lik_init = 1 (line 258), 4 and 5, so that the state is moved twice; with lik_init = 2 it gives the state of period 0
+        (line 284)."""
         dev = self._filter_initial_state(ctx.ob.ys, ctx.ob.params)
         if dev is None:
             return None
@@ -406,27 +477,53 @@ class OccbinEstimation(Estimation):
         moved = _rl.mtimes(ctx.T0, a).ravel() if _rl.exact() else ctx.T0 @ a
         if int(self.occbin_options["likelihood.first_period_occbin_update"]) != 1:
             return moved                                  # the linear filter of the first periods starts from the prediction for period 1
-        if lik_init == 1 and not np.array_equal(moved, a) and dynare_bug(
+        if lik_init != 2 and not np.array_equal(moved, a) and dynare_bug(
                 "occbin-initial-state-moved-twice", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             return moved
         return a
 
     def _initial_state(self, ctx, lik_init=None, theta=None):
+        """``(a, P)`` that the filter starts from (dsge_likelihood.m, section 3): with first_period_occbin_update = 1 the state of period 0, else
+        the prediction for period 1."""
         o = self.options
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
-        if lik_init == 1:
-            if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
-                RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
-                P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        first = int(self.occbin_options["likelihood.first_period_occbin_update"])
+        exact = _rl.exact()
+        RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True) if exact else ctx.R0 @ ctx.Q @ ctx.R0.T
+        P = None
+        if lik_init == 4:
+            try:
+                P = kalman.kalman_steady_state(ctx.T0, RQR, np.asarray(self._mf, int), ctx.H)
+            except kalman.KalmanSteadyStateError as exc:
+                print(exc)
+                print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                lik_init = 1
             else:
-                P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+                if first == 1:
+                    P = _of.riccati_start(ctx, P)
+        if lik_init == 1:
+            symm = kalman.lyapunov_symm_octave if exact else kalman.lyapunov_symm          # lyapunov_symm.m with Octave's operators
+            P = symm(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
         elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
-            if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
-                if o["Harvey_scale_factor"] == 0:
-                    P = ctx.T0 @ P @ ctx.T0.T + ctx.R0 @ ctx.Q @ ctx.R0.T
-        else:
+            if first != 1 and o["Harvey_scale_factor"] == 0:
+                P = ctx.T0 @ P @ ctx.T0.T + RQR
+        elif lik_init == 5:
+            def unit_roots(smoother):
+                return kalman.unit_root_initial_covariance(ctx.T0, ctx.R0, ctx.Q, o["Harvey_scale_factor"],
+                                                           lambda T, R, Q: kalman.lyapunov_solver(self.model, T, R, Q, o), smoother=smoother)
+            try:
+                P = unit_roots(False)                       # as in Estimation: two sizes of the part of the unit roots
+                if (P.shape != (mm, mm) or not np.array_equal(P, unit_roots(True))) and not dynare_bug(
+                        "lik-init-5-pstar-nunit", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    P = unit_roots(True)
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
+            if P.shape != (mm, mm):
+                raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has {mm} elements "
+                                      "(Dynare stops with a nonconformant-arguments error)")
+        elif lik_init != 4:
             raise NotImplementedError(f"lik_init={o['lik_init']} is not available with OccBin")
         a = self._block_state(ctx, lik_init)
         return np.zeros(mm) if a is None else a, P
@@ -501,7 +598,7 @@ class OccbinEstimation(Estimation):
             filt = _ppf.particle_filter
         kw = dict(first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
         res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
-                                          riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
+                                          riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing) + 1)      # (counted from 1)
         res.occbin, res.context = ctx.ob, ctx
         if filt is _of.piecewise_kalman_filter:
             self._took(res, "piecewise Kalman filter")
@@ -554,7 +651,8 @@ class OccbinEstimation(Estimation):
                                                  formulation=self.obc_formulation)
         return self.last_news_solver
 
-    #: ``options_.occbin.likelihood.status = false``: the likelihood is the linear filter's, as in Dynare (the smoother stays OccBin's)
+    #: the likelihood is the linear filter's (``options_.occbin.likelihood.status = false``, or a replicated Dynare bug): the smoother
+    #: stays OccBin's, as in Dynare
     linear_likelihood = False
 
     def _minus_loglik(self, theta, return_lik=False):
@@ -698,6 +796,15 @@ def _check_unused_native(native, filt):
                    f"(obc_filter={filt!r})", UserWarning, stacklevel=4)
 
 
+def _say_simulation_only(model):
+    """The ``options_.occbin.obc_*`` lines of the simulated moments and IRFs: no likelihood filter reads them."""
+    lines = _op.native_options(model, _op.MOMENT_FIELDS + _op.IRF_FIELDS + ("obc_m_diagnostic",))
+    if lines:
+        from .dynare_bugs import warn_outer
+        warn_outer("options_.occbin." + ", ".join(sorted(lines)) + ": used by simulations only, not by the estimation's likelihood filter",
+                   UserWarning, stacklevel=4)
+
+
 def _check_obc_method(v):
     if not isinstance(v, str) or v not in ("occbin", "news", "minnorm"):
         raise ValueError(f"unknown obc_method {v!r}: use 'occbin', 'news' or 'minnorm'")
@@ -724,6 +831,14 @@ def _native_obc_options(model) -> dict:
     """``options_.occbin.obc_*`` lines of the .mod file that estimation reads: obc_method, obc_horizon, obc_selection, obc_formulation,
     obc_horizon_max (and obc_order / obc_cubature, which it refuses); see ``pydyn.obc_options``."""
     return _op.native_options(model, ESTIMATION_NATIVE)
+
+
+def _same_setting(a, b):
+    """Whether two option values are the same (None and empty are)."""
+    empty = [x is None or (not isinstance(x, str) and np.size(x) == 0) for x in (a, b)]
+    if any(empty):
+        return all(empty)
+    return np.array_equal(np.asarray(a), np.asarray(b))
 
 
 def _ispd(A):

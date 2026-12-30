@@ -719,7 +719,7 @@ point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h
 `dsge_likelihood.m` case 5 builds `Pstar = Harvey_scale_factor*eye(nunit)`, `nunit` being the number of unit roots, and then assigns
 `Pstar(stable,stable)` by a growing indexed assignment, so the size of `Pstar` and the Harvey diagonal depend on the unit-root count (and where the result
 is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
-smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
+smoother's `eye(np)` in the likelihood too, and in the asymptotic Hessian of `identification`; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
 
 <a id="dynare-bug-diffuse-corr-me-double-h"></a>
 ## Diffuse filter with correlated measurement errors (`diffuse-corr-me-double-h`)
@@ -1312,6 +1312,20 @@ the sample of the run; `replicate_dynare_bugs=True` reads `_prior.mat`.
 When the last weighting matrix is not the optimal one, `Jtest.m` evaluates the objective again with the optimal matrix and takes the value that was minimised,
 which with `penalized_estimator` includes the distance of the parameters from their priors. pydyn takes the distance of the moments only; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-mom-gmm-calibrated-measurement-error"></a>
+## GMM leaves out calibrated measurement errors (`mom-gmm-calibrated-measurement-error`)
+
+`shocks; var y; stderr 0.3; end;` with `y` observed says that the data hold `y` plus noise. `method_of_moments(mom_method=SMM)` adds
+that noise to its simulation; with `mom_method=GMM` Dynare 7.2 computes the model's moments without it, and without a message, while
+it refuses *estimated* measurement errors with GMM. The estimates then make the structural shocks carry the noise. In a model with
+`var y; stderr 0.3;`, Octave gives the same `E[y*y]` (0.0270157) with and without the line, the error variance being 0.09.
+
+pydyn adds the variances and covariances of the calibrated errors (`M_.H`) to the contemporaneous second moments of the observed
+variables, centred or not, at orders 1, 2 and 3. Means and products of different periods do not contain them, and they do not depend on
+the estimated parameters, so the analytic derivatives are unchanged; the weighting matrix, the J test and the standard errors follow
+from the corrected moments. Estimated measurement errors stay refused with GMM, as in Dynare. `replicate_dynare_bugs=True` reproduces
+Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-mom-smm-variance-factor"></a>
 ## SMM's correction for simulation noise (`mom-smm-variance-factor`)
 
@@ -1475,6 +1489,34 @@ Where one row of derivatives is non-zero and there is one parameter to different
 
 With one row and several parameters, `vnorm` runs along the row: `si_dDYNAMICnorm`, `si_dREDUCEDFORMnorm` (and `si_dMOMENTSnorm`) give each parameter the norm over
 all of them. pydyn takes the norm of each column, as `analysis.m` does at a single point; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-lik-init5-initial-covariance-derivative"></a>
+## Initial covariance under `lik_init=5` in identification (`ident-lik-init5-initial-covariance-derivative`)
+
+`compute_analytic_derivation_info` (`dsge_likelihood.m`) differentiates the initial covariance for `lik_init=1` only. With `lik_init=5` its stationary block is
+the Lyapunov solution of the stationary states, which moves with the parameters, so the asymptotic Hessian of the identification strength is wrong: a model
+without unit root, where the covariance is that of `lik_init=1`, gives other strengths (up to 0.3% in the case tested). pydyn differentiates the stationary
+block; the block of the unit roots (`Harvey_scale_factor`) is constant. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-leftover-filter-options"></a>
+## Options left over from an estimation (`ident-leftover-filter-options`) - noted
+
+`identification` reads `options_` as the estimation before it left it: with `diffuse_filter` it prints a warning and stops ("analytic derivation is incompatible
+with diffuse filter"), with `fast_kalman_filter` or `heteroskedastic_filter` it stops too. pydyn ignores such a setting, whether an estimation or an `options_`
+line made it, says so once, and goes on (both modes). Written in the `identification` statement, the option does what it does in Dynare.
+
+<a id="dynare-bug-ident-prior-mc-unnormalised"></a>
+## `prior_mc` with `normalize_jacobians=0` (`ident-prior-mc-unnormalised`) - noted
+
+`analysis.m` sets the non-zero rows of the spectrum and minimal-system Jacobians of a Monte Carlo draw only where it normalises them, and stops without.
+pydyn takes the rows of the draw, as at a single point (both modes).
+
+<a id="dynare-bug-ident-prior-range-unbounded-prior"></a>
+## `prior_range=1` with an unbounded prior (`ident-prior-range-unbounded-prior`) - noted
+
+`dprior` draws uniformly on (p3, p4) and draws again until inside the truncated prior: for gamma, inverse gamma, Weibull and normal priors p3 or p4 is infinite
+unless given, and the loop does not end. pydyn stops before drawing and names the parameters. Dropping `prior_range` cures it, and so do finite p3 and p4 in `estimated_params` (both Dynare and
+pydyn then run): for gamma and inverse gamma p3 is the lower shift and p4 does not enter the density; for a normal prior they truncate it.
 
 <a id="dynare-bug-bvar-irf-impact-not-transposed"></a>
 ## BVAR impulse responses with Cholesky identification (`bvar-irf-impact-not-transposed`)
@@ -1649,7 +1691,7 @@ from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, de
 
 The block gives the state of period 0. With `lik_init = 1`, `dsge_likelihood.m` (line 258) hands the filter the prediction for period 1, `T a`. That is right for the ordinary Kalman filter.
 The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1 itself, so the state moves
-one period too far. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
+one period too far. `lik_init` 4 and 5 are alike. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
 30 December 2026.
 
 Example: `x = 0.9 x(-1) + e`, `y = x + u`, `x(0) = 3`, ten observations, a constraint that is never reached. Exact log likelihood -12.6176; Dynare -12.8406, the exact value for a start
@@ -1661,6 +1703,44 @@ The other filters: Dynare's inversion filter starts at the steady state and igno
 pydyn starts it at the state of the block (in the example without measurement error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare. pydyn's own ensemble and particle filters take the block for the mean of the
 states of period 0, with the unconditional covariance around it; at order 2 too the mean is exactly the stated value: it belongs to the first-order part, and the second-order part of a named state starts around 0. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
 Before 30 December 2026 all of pydyn's OccBin filters and the OccBin smoother ignored the block: repeat such estimates.
+
+<a id="dynare-bug-occbin-lik-init-4-predicted-twice"></a>
+## `lik_init = 4` with an OccBin model (`occbin-lik-init-4-predicted-twice`)
+
+With `lik_init = 4` the covariance matrix at the start is the solution of the filter's Riccati equation: that of the prediction for a period given all data before it. The ordinary
+Kalman filter starts period 1 with it. The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1
+itself, so Dynare predicts twice (`dsge_likelihood.m`, case 4; `DsgeSmoother.m` likewise).
+
+pydyn starts from the matrix after the update with the data of period 0, `P - P Z' (Z P Z' + H)^-1 Z P`. The filter's prediction for period 1 is then `P` again, in the
+regime of period 1: a constraint that binds there has its own. Where no constraint binds, the likelihood is the ordinary filter's and the smoother the linear one.
+
+Example (`tests/data/occbin_lik_init`, 25 observations, a constraint that is never reached): ordinary filter -46.9868, pydyn -46.9868, Dynare -46.0483. Found by JDyn: linear filter -305.8875,
+Dynare's OccBin -305.9441. With a constraint that binds the start can also change the regime of the first period (-45.7774 and -39.5027 in the same model).
+
+With a later `first_period_occbin_update` the likelihood starts from `P` itself, and Dynare is right; its smoother always predicts. Where the Riccati equation has no solution, the
+likelihood goes on with `lik_init = 1` and its message, and the smoother stops, as in Dynare. `replicate_dynare_bugs=True` reproduces Dynare's numbers (Octave, 1e-14 for the smoother). Dynare's
+OccBin particle filter starts from the same state and is corrected with it. `lik_init = 5` works too: its matrix belongs to period 0, and there is nothing to correct. Before
+30 December 2026 pydyn refused both with OccBin; its own ensemble and particle filters still do. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-smoothed-initial-state-lik-init-4"></a>
+## The smoothed initial state with `lik_init = 4` (`smoothed-initial-state-lik-init-4`)
+
+With `lik_init = 4` the smoother starts from the solution of the Riccati equation, `P`: the covariance matrix of the prediction for period 1. To smooth the state of period 0
+(`alphahat0 = a0 + P0*r0` at the end of `missing_DiffuseKalmanSmootherH1_Z.m` and `H3_Z.m`) Dynare takes `P` for that state's own matrix too. Right is the matrix after the update with the data
+of period 0, `P - P Z' (Z P Z' + H)^-1 Z P`. Example (`tests/data/occbin_lik_init`, constraint never reached): `x(0)` is 0.271, the mean given all the data, and Dynare has 0.890. The smoothed
+states no longer follow from the initial state and the first shocks.
+
+It concerns `oo_.Smoother.Init_State`, `Init_State_Vector` and `Init_State_uncertainty` (also after Metropolis-Hastings), and the same fields of `oo_.occbin.linear_smoother`. With `smoother_redux` Dynare also rebuilds
+variables from the initial state: those that depend on lagged states only through it have wrong smoothed and updated values in period 1 (`tests/data/smoothed_initial_state`: off by 0.8), and with
+them the shock decomposition of that period. Everything else is right in Dynare.
+
+pydyn uses the right matrix in every smoother (multivariate, univariate, missing data, correlated measurement errors, changing variances, reduced): initial state and uncertainty agree with the joint normal
+distribution of states and data to 1e-14. `replicate_dynare_bugs=True` gives Dynare's numbers (Octave). The OccBin smoother itself is corrected with
+[`occbin-lik-init-4-predicted-twice`](#dynare-bug-occbin-lik-init-4-predicted-twice), the skewed one with [`skew-lik-init-double-prediction`](#dynare-bug-skew-lik-init-double-prediction). Ruled by Jacob on 30 December 2026.
+
+**`lik_init = 2`, and `lik_init = 5` with a unit root, are left as Dynare has them.** The large variance of these options is given for the first prediction there too, and the smoothed
+state of period 0, the shocks of period 1 and the state of period 1 do not fit together exactly. But that variance is arbitrary, and a covariance matrix of period 0
+whose prediction is this matrix need not exist, so there is no single right value. `lik_init = 1`, `3` and `4` have none of this.
 
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
@@ -2268,6 +2348,33 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
 
+<a id="dynare-bug-aoa-decomposition-first-year-dropped"></a>
+## The first year of the annual decompositions (`aoa-decomposition-first-year-dropped`)
+
+Without `plot_init_date`, `plot_shock_decomposition.m` (line 475) starts the figures of `type=aoa` in the year of `initial_date + t0`. `t0` is the position of the last
+quarter of the first full year, counted from 1, so the sum is the quarter after it: the figure starts a year late. For growth rates (`q2a.plot=1`, the default of `q2a`)
+that is right, because the growth of the first full year needs the year before it. Annual levels (`q2a.plot=2`) and variables that are annual in the model (no `q2a`) lose a
+year that has a value. In Octave, with a sample from 2000Q1 all these figures start in 2001; from 2000Q2, 2000Q3 or 2000Q4 in 2002.
+
+pydyn starts each figure and spreadsheet in the first year with a value:
+
+| Sample starts in | growth | levels (sums over the quarters) | annual in the model |
+|---|---|---|---|
+| 2000Q1 | 2001 | 2000 | 2000 |
+| 2000Q2 to 2000Q4 | 2002 | 2001 | 2000 |
+
+A variable that is annual in the model shows its value in the last quarter of each year (manual), and the first of these is in 2000 in both cases. With `q2a.plot` other than 1 and 2,
+which gives a figure of the level and one of the growth rate, each starts in its own first year. A `plot_init_date` counts as before; realtime decompositions start in their
+first year in Dynare too. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-decomposition-spreadsheet-names"></a>
+## File names of the decomposition spreadsheets (`decomposition-spreadsheet-names`)
+
+The manual names the file of `write_xls` `FILENAME_shock_decomposition_TYPE_FIG_NAME`. `WriteShockDecomp2Excel.m` takes the type from a field `fig_mode` that nothing sets, so
+it is missing. In Octave, `type=aoa`, `qoq`, `yoy` and no type write to the same file, where a variable's sheet is replaced: only the last remains. pydyn puts the type
+where the names of the figure files have it: `m_shock_decomposition_aoa.xlsx`, `m_shock_decomposition_yoy_myname.xlsx`. Without `type` the names are Dynare's.
+`replicate_dynare_bugs=True` keeps Dynare's names. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-detail-plot-short-range-stops"></a>
 ## `detail_plot` over a short range (`detail-plot-short-range-stops`)
 
@@ -2501,3 +2608,26 @@ to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode an
 `options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
 variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.
+
+<a id="dynare-bug-occbin-conditional-likelihood-drops-bound"></a>
+## `conditional_likelihood` with OccBin (`occbin-conditional-likelihood-drops-bound`)
+
+For a model with `occbin_constraints`, `estimation(..., conditional_likelihood)` makes `dynare_estimation_1.m` take
+`dsge_conditional_likelihood_1`, the likelihood of the model **without the constraint**, and nothing says so: the estimates are those
+of the file with the constraint deleted (Octave, a consumption function capped at a bound: mode (0.6000, 0.6135) with and without the
+block; (0.6508, 0.5846) with OccBin's piecewise Kalman filter). With OccBin's inversion filter it is the other way round: the inversion
+filter is taken and `conditional_likelihood` is ignored.
+
+The two settings cannot both be honoured, so pydyn stops and says what to remove, with every likelihood for the constraint, the
+inversion filter and pydyn's `obc_filter='enkf'` and `'particle'` included. `replicate_dynare_bugs=True` reproduces Dynare (the smoother
+stays OccBin's, as there); the two pydyn filters have no Dynare run to reproduce and stop in both modes. With
+`options_.occbin.likelihood.status = false` the file asks for the likelihood without the constraint itself, and it runs. Ruled by Jacob
+on 30 December 2026.
+
+<a id="dynare-bug-occbin-dsge-var-drops-bound"></a>
+## `dsge_var` with OccBin (`occbin-dsge-var-drops-bound`)
+
+`estimation(..., dsge_var=...)` of a model with `occbin_constraints` takes `dsge_var_likelihood`, whatever OccBin filter is set (the
+inversion filter too): the DSGE-VAR likelihood has no constraint, and nothing says so. pydyn stops and says what to remove;
+`replicate_dynare_bugs=True` reproduces Dynare. As above for `obc_filter='enkf'` and `'particle'` and for
+`options_.occbin.likelihood.status = false`. Ruled by Jacob on 30 December 2026.

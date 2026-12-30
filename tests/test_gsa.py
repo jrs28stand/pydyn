@@ -190,3 +190,42 @@ def test_nograph_draws_nothing(tmp_path):
         res = run("g_err", tmp_path / str(k), SHORT + lines, **kw)
         assert res.gfx.figures == [] and res.gfx.written == [], lines
         assert not list((tmp_path / str(k)).rglob("*.eps"))
+
+
+def test_first_obs_without_data(tmp_path):
+    """Without datafile and without an estimation, Dynare reads no data: first_obs runs (checked under Octave: the sample of
+    prior.mat is the same), and the options of the likelihood are said to have no effect."""
+    got = {}
+    for k, extra in (("a", ""), ("b", ",first_obs=4,presample=2,kalman_algo=2")):
+        (tmp_path / k).mkdir()
+        res = run("g_err", tmp_path / k, SHORT + f"sensitivity(nodisplay,Nsam=10{extra});", nograph=True)
+        got[k] = mat_files(tmp_path / k)["g_err/gsa/g_err_prior.mat|lpmat"][1]
+    np.testing.assert_array_equal(got["a"], got["b"])
+    assert any("presample, kalman_algo: no effect here" in w or "first_obs, presample, kalman_algo: no effect here" in w
+               for w in res.warnings), res.warnings
+
+
+def test_missing_mode_file_stops(tmp_path):
+    """check_mode_file.m stops in dynare_estimation_init (Octave: "load: unable to find file nofile") though no mode is used."""
+    with pytest.raises(pydyn.results.ResultsError, match="nofile"):
+        run("g_err", tmp_path, SHORT + "sensitivity(nodisplay,Nsam=10,mode_file=nofile);", nograph=True)
+
+
+@pytest.mark.parametrize("options, said", [
+    ("Nsam=10,pfilt_rmse=0.2,istart_rmse=3", "pfilt_rmse, istart_rmse: no effect here (read only with rmse=1)"),
+    ("Nsam=10,namendo=(y),morris_ntra=3,ar=2", "namendo: no effect here (read only with redform=1)"),
+    ("Nsam=10,namendo=(y),morris_ntra=3,ar=2", "morris_ntra: no effect here (read only with morris=1)"),
+    ("Nsam=10,namendo=(y),morris_ntra=3,ar=2", "ar: no effect here (read only with identification=1)"),
+    ("morris=1,morris_nliv=4,morris_ntra=3,Nsam=10,load_rmse=1", "load_rmse: no effect here (morris=1 resets it)"),
+    ("identification=1,morris_nliv=4,morris_ntra=3,pprior=0,pvalue_ks=0.5",
+     "pprior, pvalue_ks: no effect here (identification=1 runs the Morris screening (morris=1), which resets it)"),
+])
+def test_unused_options_are_said(options, said, tmp_path):
+    res = run("g_err", tmp_path, SHORT + f"sensitivity(nodisplay,{options});", nograph=True)
+    assert "sensitivity: " + said in res.warnings, res.warnings
+
+
+def test_used_options_are_not_said(tmp_path):
+    res = run("g_err", tmp_path, SHORT + "sensitivity(nodisplay,Nsam=20,prior_range=0,datafile=gnk_data,nobs=40,rmse=1,pfilt_rmse=0.2,"
+              "kalman_algo=2,presample=2,load_stab=0,lik_only=0);", nograph=True)
+    assert not any("no effect" in w for w in res.warnings), res.warnings

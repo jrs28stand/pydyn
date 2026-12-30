@@ -351,7 +351,7 @@ class PriorMixin:
                 v = np.asarray(self.opt(name, default), float).ravel()
                 v = v[np.isfinite(v)]
                 return int(v.max()) if v.size else default
-            rows = max(2, _num("first_obs", 1) - 1 + _num("nobs", 0))
+            rows = max(_num("first_obs", 1), 1) - 1 + max(2, _num("nobs", 0))       # makedataset.m reads no data: any first_obs runs
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 # the priors do not depend on the data (``prior`` runs without a datafile): a placeholder sample builds the object

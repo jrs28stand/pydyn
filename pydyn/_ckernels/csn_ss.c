@@ -72,6 +72,43 @@ static double dot(I n, const double *a, const double *b)
     return s;
 }
 
+/* The Cholesky factor L (n x n, lower triangle, the diagonal inverted) of A; 1 if A is not positive definite. */
+static int chol(I n, const double *A, double *L)
+{
+    for (I j = 0; j < n; j++) {
+        double d = A[j + j * n];
+        for (I k = 0; k < j; k++) d -= L[j + k * n] * L[j + k * n];
+        if (!(d > 0.0)) return 1;
+        d = 1.0 / sqrt(d);
+        L[j + j * n] = d;
+        for (I i = j + 1; i < n; i++) {
+            double x = A[i + j * n];
+            for (I k = 0; k < j; k++) x -= L[i + k * n] * L[j + k * n];
+            L[i + j * n] = x * d;
+        }
+    }
+    return 0;
+}
+
+/* X (n x m) = L^-1 * B, and X = L'^-1 * B (X may be B) */
+static void forward(I n, I m, const double *L, const double *B, double *X)
+{
+    for (I j = 0; j < m; j++) for (I i = 0; i < n; i++) {
+        double x = B[i + j * n];
+        for (I k = 0; k < i; k++) x -= L[i + k * n] * X[k + j * n];
+        X[i + j * n] = x * L[i + i * n];
+    }
+}
+
+static void backward(I n, I m, const double *L, const double *B, double *X)
+{
+    for (I j = 0; j < m; j++) for (I i = n - 1; i >= 0; i--) {
+        double x = B[i + j * n];
+        for (I k = i + 1; k < n; k++) x -= L[k + i * n] * X[k + j * n];
+        X[i + j * n] = x * L[i + i * n];
+    }
+}
+
 /* What the variables w of one period need: L (ns x ns) the state's transition given its observations; Mp (ns x ne) cov(state after the period, w);
  * q (ns x ne): minus the covariance of w with an earlier w is u'q, u the covariance of the earlier one with the state before the period; E (ne x ne)
  * and zz (ne) the covariance matrix and the mean of w - nu, all given the data so far; live (ne). */
@@ -247,7 +284,7 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
     const I PP = pp_, n = n_, ns = ns_, ne = ne_;
     I pp = PP;
     const size_t per = (size_t)(ns * ns + 2 * ns * ne + ne * ne + ne + ns * ne), small = (size_t)(
-        8 * ns * ns + 2 * n * ns + 6 * ns * pp + 6 * pp * pp + 4 * n + 6 * pp + 8 * ns + 8 * pp * ne + 5 * ns * ne + 4 * ne * ne + 12 * ne + 64);
+        8 * ns * ns + 2 * n * ns + 7 * ns * pp + 7 * pp * pp + 4 * n + 6 * pp + 8 * ns + 8 * pp * ne + 5 * ns * ne + 4 * ne * ne + 12 * ne + 64);
     double *mem = (double *)malloc((per * (size_t)smpl + small) * sizeof(double)), *p = mem;
     char *flags = (char *)malloc((size_t)(ne * smpl) + 1);
     int *best = (int *)malloc(sizeof(int) * ((size_t)(ne * smpl) + 1));
@@ -256,7 +293,7 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
     if (!mem || !flags || !g || !best || pp > 64) { free(mem); free(flags); free(g); free(best); return mem && flags && g && best ? 2 : 4; }
 #define TAKE(name, count) double *name = p; p += (count)
     TAKE(m, n); TAKE(mf, ns); TAKE(Pf, ns * ns); TAKE(BP, n * ns); TAKE(dP, n); TAKE(Pss, ns * ns); TAKE(PZ, ns * pp); TAKE(Om, pp * pp); TAKE(C, pp * pp); TAKE(iO, pp * pp);
-    TAKE(e, pp); TAKE(sd, pp); TAKE(ie, pp); TAKE(K, ns * pp); TAKE(Bz, pp * ns); TAKE(Hs, pp * ns); TAKE(Hn, pp * ns); TAKE(h, pp * ne); TAKE(ih, pp * ne);
+    TAKE(e, pp); TAKE(sd, pp); TAKE(we, pp); TAKE(Lo, pp * pp); TAKE(U, pp * ns); TAKE(K, ns * pp); TAKE(Bz, pp * ns); TAKE(Hs, pp * ns); TAKE(Hn, pp * ns); TAKE(h, pp * ne); TAKE(ih, pp * ne);
     TAKE(work, PASS_WORK(ns, ne)); TAKE(Cn, ne * ne); TAKE(xn, ne); TAKE(wn, 4 * ne + 1); TAKE(tmp, ns); TAKE(Bst, ns * ns); TAKE(f, n);
     TAKE(store, (I)per * smpl);
     double *mm = store + (I)(per - (size_t)(ns * ne)) * smpl;     /* cov(state, w) now: ns x (ne * smpl) */
@@ -387,8 +424,7 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
             if (rc < kalman_tol) plain = 0;
             else if (r != 1) { ret = 2; goto end; }
         }
-        if (plain) logdet = log(det);
-        else {
+        if (!plain) {
             int bad = 0;
             for (I i = 0; i < pp; i++) { bad |= Om[i + i * pp] < kalman_tol; sd[i] = sqrt(Om[i + i * pp]); }
             if (bad) { ret = 1; goto end; }
@@ -397,20 +433,19 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
             const int r = IDR(C, iO);
             if (rc < kalman_tol) { ret = 1; goto end; }
             if (r != 1) { ret = 2; goto end; }
-            double s2 = 0.0;
-            for (I i = 0; i < pp; i++) s2 += log(sd[i]);
-            logdet = log(det) + 2 * s2;
-            for (I j = 0; j < pp; j++) for (I i = 0; i < pp; i++) iO[i + j * pp] = iO[i + j * pp] / (sd[i] * sd[j]);
         }
-        mul(pp, pp, 1, iO, e, ie);
-        mul(ns, pp, pp, PZ, iO, K);
-        for (I i = 0; i < ns; i++) mf[i] = m[st[i]];
-        for (I k = 0; k < pp; k++) for (I i = 0; i < ns; i++) mf[i] += PZ[i + k * ns] * ie[k];
-        for (I j = 0; j < ns; j++) for (I i = j; i < ns; i++) {
-            double x = Pss[i + j * ns];
-            for (I k = 0; k < pp; k++) x -= K[i + k * ns] * PZ[j + k * ns];
-            Pf[i + j * ns] = Pf[j + i * ns] = x;
-        }
+        /* The update with the Cholesky factor of Omega: the differences below are those of  P - U'U,  U = L^-1 * Z * P.  With a large initial variance the
+         * explicit inverse (above, for Dynare's test of the condition only) loses digits. */
+        if (chol(pp, Om, Lo)) { ret = 1; goto end; }
+        logdet = 0.0;
+        for (I i = 0; i < pp; i++) logdet -= 2 * log(Lo[i + i * pp]);
+        forward(pp, 1, Lo, e, we);
+        for (I j = 0; j < ns; j++) for (I i = 0; i < pp; i++) U[i + j * pp] = PZ[j + i * ns];
+        forward(pp, ns, Lo, U, U);
+        backward(pp, ns, Lo, U, Hn);
+        for (I j = 0; j < pp; j++) for (I i = 0; i < ns; i++) K[i + j * ns] = Hn[j + i * pp];
+        for (I i = 0; i < ns; i++) mf[i] = m[st[i]] + dot(pp, U + i * pp, we);
+        for (I j = 0; j < ns; j++) for (I i = j; i < ns; i++) Pf[i + j * ns] = Pf[j + i * ns] = Pss[i + j * ns] - dot(pp, U + i * pp, U + j * pp);
         for (I l = 0; l < ns; l++) for (I k = 0; k < pp; k++) Bz[k + l * pp] = B[ord_z[k] + l * n];
         /* the state after the period given the one before it and the observations */
         mul(ns, pp, ns, K, Bz, g[t].L);
@@ -418,11 +453,12 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
         if (!start) {
             group *now = g + t;
             for (I k = 0; k < ne; k++) for (I i = 0; i < pp; i++) h[i + k * pp] = W[k + ord_z[i] * ne];
-            mul(pp, pp, ne, iO, h, ih);
+            forward(pp, ne, Lo, h, h);
+            backward(pp, ne, Lo, h, ih);
             for (I k = 0; k < ne; k++) {
-                now->zz[k] += dot(pp, h + k * pp, ie);
-                for (I j = 0; j < ne; j++) now->E[j + k * ne] -= dot(pp, h + j * pp, ih + k * pp);
-                for (I i = 0; i < pp; i++) for (I l = 0; l < ns; l++) now->Mp[l + k * ns] -= PZ[l + i * ns] * ih[i + k * pp];
+                now->zz[k] += dot(pp, h + k * pp, we);
+                for (I j = 0; j < ne; j++) now->E[j + k * ne] -= dot(pp, h + j * pp, h + k * pp);
+                for (I l = 0; l < ns; l++) now->Mp[l + k * ns] -= dot(pp, U + l * pp, h + k * pp);
                 for (I l = 0; l < ns; l++) now->q[l + k * ns] = dot(pp, Bz + l * pp, ih + k * pp);
             }
         }
@@ -433,18 +469,19 @@ int pydyn_skewed_filter_ss(int pp_, int smpl, int n_, int ns_, int ne_, const do
             mul(pp, ns, ns, Hs, o->L, Hn);
             if (o->nlive) {
                 mul(pp, ns, ne, Hs, o->Mp, h);
-                mul(pp, pp, ne, iO, h, ih);
+                forward(pp, ne, Lo, h, h);
+                backward(pp, ne, Lo, h, ih);
                 for (I k = 0; k < ne; k++) {
                     if (!o->live[k]) continue;
-                    o->zz[k] += dot(pp, h + k * pp, ie);
-                    for (I j = 0; j < ne; j++) o->E[j + k * ne] -= dot(pp, h + j * pp, ih + k * pp);
+                    o->zz[k] += dot(pp, h + k * pp, we);
+                    for (I j = 0; j < ne; j++) o->E[j + k * ne] -= dot(pp, h + j * pp, h + k * pp);
                     for (I l = 0; l < ns; l++) o->q[l + k * ns] += dot(pp, Hn + l * pp, ih + k * pp);
                 }
             }
             double *x = Hs; Hs = Hn; Hn = x;
         }
         if (pass(g, first, t, ns, ne, work, &top)) { ret = 1; goto end; }
-        lik[t] = top - bottom + (konst - 0.5 * logdet - 0.5 * dot(pp, e, ie));
+        lik[t] = top - bottom + (konst - 0.5 * logdet - 0.5 * dot(pp, we, we));
         last = top;
 covariances:
         for (int s = first; s < t; s++) for (I k = 0; k < ne; k++) {

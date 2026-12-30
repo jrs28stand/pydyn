@@ -463,7 +463,7 @@ class FiguresMixin:
             added = length - (ft == "conditional")
         if timed or squeeze:
             data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added,
-                             groups=groups)
+                             groups=groups, shown=draw or xls)
             if data is None:                # the plot dates leave nothing
                 return
             z, ss, endo_names = data["z"], data["ss"], data["names"]
@@ -531,12 +531,17 @@ class FiguresMixin:
         if init_cond and (xls or draw) and not dynare_bug("initval-decomposition-label", rep, self.model):
             last = "All shocks"
         labels = shock_names + [last]
+        skip = np.zeros(z.shape[0], int) if data is None else data["skip"]        # first periods that a variable leaves out
         if xls:
             kind = "_shock_decomposition"
+            if type_ and not dynare_bug("decomposition-spreadsheet-names", rep, self.model):
+                file_name = f"_{type_}{fig_name}"                # as in the names of the figure files
+            else:
+                file_name = fig_name
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
-            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, labels[:comp_nbr - 1], fig_name,
-                                  init_cond, labels[comp_nbr - 1], kind, start=None if ft else start, groups=groups)
+            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, labels[:comp_nbr - 1], file_name,
+                                  init_cond, labels[comp_nbr - 1], kind, start=None if ft else start, groups=groups, skip=skip)
         if not draw:
             return
         g = self.gfx
@@ -545,11 +550,15 @@ class FiguresMixin:
             if str(self.opt("plot_shock_decomp.fig_name", "") or "").endswith("initval") and labels[-1] == "Initial values":   # as Dynare
                 labels[-1] = "All shocks"
             nrow, nfigs = self._detail_layout(comp_nbr, screen)
-            ticks = _detail_ticks(d0, x)
         else:
             colours = self._decomposition_fills(labels[:comp_nbr], init_cond or groups, screen)
+        axis, forecast_line = x, line
         for j in np.asarray(i_var, int).ravel():
-            z1 = z[j - 1, :, :]
+            z1 = z[j - 1, :, skip[j - 1]:]
+            x, gend = axis[skip[j - 1]:], z1.shape[1]
+            if not gend:
+                continue
+            line = None if skip[j - 1] and forecast_line is not None and forecast_line < x[0] + 1 / freq else forecast_line
             names = labels[:comp_nbr]
             if screen:
                 with np.errstate(invalid="ignore"):
@@ -570,6 +579,7 @@ class FiguresMixin:
             shown = fig_name_long + (" " + type_ if type_ else "")
             if detail:
                 title = f"{preamble_txt}{shown} ({pset_string}): {endo_names[j - 1]} (detail)."
+                ticks = _detail_ticks(d0 + int(skip[j - 1]), x)
                 self._fig_decomp_detail(z1, names, x, freq, ticks, nrow, nfigs, title, stem, None if ft is None else line,
                                         None if ft else line)
                 continue
@@ -729,7 +739,7 @@ class FiguresMixin:
         return pins.get("Others", palettes.to_rgb(DECOMP_NEUTRAL["others"])), {}
 
     def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind, start=None,
-                         groups=None):
+                         groups=None, skip=None):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>.  With
         periods added by forecast_periods, from ``start`` on the axis, a last column "Forecast" holds 1 in their rows; with shock
         groups, the shocks of each are listed below the numbers."""
@@ -742,7 +752,8 @@ class FiguresMixin:
         stem = stem.replace(" ", "_").replace(".", "")
         path = self.dname_dir() / "Output" / f"{self.name}{kind}{stem}.xlsx"
         def table(j):
-            z1 = z[j - 1]
+            k = 0 if skip is None else int(skip[j - 1])
+            z1, at = z[j - 1][:, k:], x[k:]
             labels = shock_names + [last]
             if screen:
                 with np.errstate(invalid="ignore"):
@@ -753,9 +764,9 @@ class FiguresMixin:
             rows = [["Decomposition"] + [s.rstrip() for s in labels] + ["Smoot Var", "Steady State"]]
             for t in range(z1.shape[1]):
                 first = (float(ss[j - 1]) if steadystate else 0.0) if t == 0 else None
-                rows.append([float(x[t])] + [float(v) for v in z1[:, t]] + [first])
+                rows.append([float(at[t])] + [float(v) for v in z1[:, t]] + [first])
                 if start is not None:
-                    rows[-1].append(1.0 if x[t] > start else 0.0)
+                    rows[-1].append(1.0 if at[t] > start else 0.0)
             if start is not None:
                 rows[0].append("Forecast")
             if groups:

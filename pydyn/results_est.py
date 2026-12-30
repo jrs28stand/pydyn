@@ -707,6 +707,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             m.params[k] = params0[k]
             self.push()
 
+    def _say_slice_unused(self, st, prior_start):
+        """The options of the statement that the slice sampler does not read."""
+        given = st.get("options") or {}
+        unused = [k for k in ("mh_jscale", "mh_init_scale", "mh_init_scale_factor") if k in given]
+        if "mode_compute" in given and str(given.get("mode_compute")) == "6" and "mh_jscale" in unused:
+            unused.remove("mh_jscale")
+        from .dynare_bugs import warn_outer
+        if unused:
+            warn_outer(f"estimation({', '.join(unused)}): no effect with the slice sampler, in Dynare 7.2 or in pydyn", UserWarning)
+        if prior_start and str(given.get("mode_compute", 0)) != "0":
+            warn_outer(f"estimation(mode_compute={given['mode_compute']}): no effect with the slice sampler, in Dynare 7.2 or in pydyn: "
+                       "no mode search is made unless posterior_sampler_options=('slice_initialize_with_mode',1)", UserWarning)
+
     def _st_estimation_run(self, st):
         from .estimation import Estimation, EstimationError
         from .smoother import smooth, SmootherError
@@ -769,6 +782,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
             slice_prior = not kv.get("slice_initialize_with_mode",
                                      self._opt_scalar("posterior_sampler_options.slice.slice_initialize_with_mode") or 0)
+        if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
+            self._say_slice_unused(st, slice_prior)
         if slice_prior:
             mh_prior_start = True
         if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):
@@ -795,6 +810,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 print("estimation: DIME requires no prior truncation. Resetting options_.prior_trunc=0.")
                 self.set_options("prior_trunc", _F(0.0))
                 left.update({"prior_trunc": _F(0.0)})
+        if method_ == "slice" and not float(self.opt("prior_trunc", 1e-10) or 0):        # dynare_estimation_init.m
+            text = "dynare_estimation_init: slice requires bounded support. Setting options_.prior_trunc=1e-10."
+            from .options import written_matlab_options
+            if "prior_trunc" in (st.get("options") or {}) or "prior_trunc" in written_matlab_options(self.model):
+                from .dynare_bugs import warn_outer        # a 0 the file wrote: a warning, which quiet=True does not hide
+                warn_outer(text, UserWarning)
+            else:                                          # 0 is Dynare's default: its printed line, on every slice run
+                print(f"\n{text}\n")
         if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
             left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
         if smc:
@@ -814,8 +837,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     self._occbin_estimation_checks()
-                    est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
-                    est.linear_likelihood = self._occbin_linear_likelihood()
+                    est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"),
+                                           linear_likelihood=self._occbin_linear_likelihood())
                     est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
@@ -827,6 +850,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # check_mode_file.m: xparam1 is the file's; these samplers compute no mode, so oo_ gets none
                     est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
+                if h_fc > 0 and not particle:
+                    self._refuse_forecast_that_would_fail(est, searches=str(est.options["mode_compute"]) != "0"
+                                                          or bool(est.options["mode_file"]) or smc or dime or slice_prior,
+                                                          chains=mh_replic > 0 or smc or dime or bool(self.opt_flag("load_mh_file")))
                 self._attach_prior_restrictions(est)
                 if getattr(m, "occbin_constraints", None) and not particle and str(est.options["mode_compute"]) == "0" \
                         and not ((mh_replic > 0 or smc or dime or self.opt_flag("load_mh_file")) and est.prior.is_bayesian):
@@ -1031,9 +1058,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_occbin_ppf(est)
             self._install_dataset_objects()
             return
-        posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
-                                              or self.opt_flag("filtered_vars") or h_fc > 0)
-        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # pydyn's particle filter for a bound has no smoother: the run ends with what it has (the mode search and the chains are
+        # not thrown away for it) and says what is missing
+        no_smoother = getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter
+        posterior_stats = not no_smoother and mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
+                                                                 or self.opt_flag("filtered_vars") or h_fc > 0)
+        bayes_smoother = not no_smoother and mc is not None and self.opt_flag("smoother") and not dime
         # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
         # overwrites its results
         if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
@@ -1041,7 +1071,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
-        if bayes_smoother or (early and not self.opt_flag("smoother")):
+        if no_smoother:
+            if not (early and not self.opt_flag("smoother")):
+                self._warn_no_bound_smoother()
+            self._partial_dr(old_dr)
+        elif bayes_smoother or (early and not self.opt_flag("smoother")):
             # no classical smoother (dynare_estimation_1.m): nothing recomputes oo_.dr, which keeps what the commands
             # before estimation left, plus the state-space ordering of dynare_estimation_init
             self._partial_dr(old_dr)
@@ -1734,6 +1768,30 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                        "at order 2 use the ensemble smoother (pydyn.nonlinear_estimation.NonlinearEstimation with "
                        "filter_algorithm='enkf', then .smoother(theta)).", UserWarning)
 
+    def _warn_no_bound_smoother(self):
+        """obc_filter='particle' has no smoother: what a run of estimation therefore does not compute."""
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother")), ("filtered_vars", self.opt_flag("filtered_vars")),
+                                 ("filter_step_ahead", bool(self.opt("filter_step_ahead"))),
+                                 ("smoother_redux", self.opt_flag("smoother_redux"))) if on]
+        from .dynare_bugs import warn_outer
+        warn_outer("estimation: obc_filter='particle' has no smoother" + (f" ({', '.join(asked)} asked for)" if asked else "")
+                   + ": the run finishes without the smoothed and filtered variables and shocks (oo_.SmoothedVariables, "
+                   "SmoothedShocks, UpdatedVariables, FilteredVariables). The other results are not affected. For "
+                   "smoothed values use obc_filter='enkf'; OccbinEstimation(obc_filter='particle').run_filter(theta).filtered "
+                   "holds the filtered means.", UserWarning)
+
+    def _refuse_forecast_that_would_fail(self, est, searches, chains):
+        """A forecast that pydyn cannot make is refused here, not after the mode search and the chains.  ``searches``: the run
+        computes a mode or a sample (without that, dynare_estimation_1.m returns before the forecast unless smoother is set)."""
+        R = _R()
+        if not (searches or chains or self.opt_flag("smoother")):
+            return
+        if getattr(self.model, "occbin_constraints", None):
+            raise R.ResultsError("estimation: forecasts of an OccBin model are not supported by pydyn.dynare() (the linear "
+                                 "forecast would ignore occbin_constraints); leave the forecast option out")
+        if not chains and (not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information")):
+            raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
+
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
         after the chains.  With observation_trends, heteroskedastic_filter, endogenous_prior or filter_initial_state (pydyn's extensions) that is said
@@ -2185,7 +2243,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 if getattr(self.model, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
-                    est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"))
+                    est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"),
+                                           linear_likelihood=self._occbin_linear_likelihood())
                 else:
                     est = Estimation(self.model, order=1)
             if fields[ps] is None:

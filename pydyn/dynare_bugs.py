@@ -544,8 +544,17 @@ _LIST = [
        'sensitivity(rmse=1, lik_only=1) stops with "\'r2_MC\' undefined"'),
     _b("gsa-screening-prior-file",
        'Morris screening with neighborhood_width stops: it reads <fname>_prior.mat, the sample is in <fname>_mc.mat'),
+    _b("occbin-conditional-likelihood-drops-bound",
+       "estimation(conditional_likelihood) of a model with occbin_constraints computes the likelihood of the model without the "
+       "constraint and says nothing (with the inversion filter the option is ignored instead); pydyn stops"),
+    _b("occbin-dsge-var-drops-bound",
+       "estimation(dsge_var) of a model with occbin_constraints computes the DSGE-VAR likelihood, which has no constraint, and says "
+       "nothing; pydyn stops"),
     _b("mom-j-test-includes-penalty",
        'the J test of method_of_moments includes the prior penalty (penalized_estimator with a last weighting matrix that is not the optimal one)'),
+    _b("mom-gmm-calibrated-measurement-error",
+       "GMM's model moments of method_of_moments leave out the calibrated measurement errors of the shocks block (M_.H), "
+       "which the data moments contain and SMM simulates"),
     _b("mom-smm-variance-factor",
        "SMM's correction for simulation noise (1+1/tau) is missing from the standard errors, and the J test multiplies by it where the theory divides"),
     _b("mom-bounded-support-measurement-errors",
@@ -594,6 +603,18 @@ _LIST = [
        'identification(prior_mc) stops in vnorm where only one derivative is non-zero and there is one parameter'),
     _b("ident-prior-mc-one-row-norm",
        'identification(prior_mc): with one non-zero row of derivatives, the sensitivity of each parameter is the norm over all parameters'),
+    _b("ident-lik-init5-initial-covariance-derivative",
+       "identification with lik_init=5: the asymptotic Hessian takes the derivative of the initial covariance as zero, although its "
+       "stationary block is the Lyapunov solution, which depends on the parameters"),
+    _b("ident-leftover-filter-options",
+       "identification stops (or warns and stops) when an estimation before it left diffuse_filter, fast_kalman_filter or "
+       "heteroskedastic_filter in options_; noted only, pydyn ignores them and goes on", noted=True),
+    _b("ident-prior-mc-unnormalised",
+       "identification(prior_mc>1, normalize_jacobians=0) stops with 'ind_dSPECTRUM' or 'ind_dMINIMAL' undefined; noted only, "
+       "pydyn goes on", noted=True),
+    _b("ident-prior-range-unbounded-prior",
+       "identification(prior_range=1) with a prior without finite third and fourth parameters never finishes; noted only, pydyn "
+       "stops and names the parameters", noted=True),
     _b("bvar-irf-impact-not-transposed",
        "bvar_irf with 'Cholesky' carries the impact matrix forward without transposing it: all responses after the first period are wrong"),
     _b("bvar-irf-fields-swapped",
@@ -661,6 +682,11 @@ _LIST = [
     _b("occbin-mean-retry-without-steady-state",
        "prior_posterior_statistics_core.m (OccBin, smoothed_state_uncertainty): the retry of a failed draw from the smoothed mean of the "
        "initial state does not add the steady state to the states"),
+    _b("occbin-lik-init-4-predicted-twice",
+       "OccBin with lik_init=4: the piecewise Kalman filter and its smoother take the Riccati equation's solution, the covariance of a one-step "
+       "prediction, for that of the state of period 0 and predict once more"),
+    _b("smoothed-initial-state-lik-init-4",
+       "smoother with lik_init=4: the initial state is smoothed with the covariance of the prediction for period 1 instead of its own"),
     _b("occbin-smoother-binding-indicator",
        "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
     _b("extended-path-mc-initial-column",
@@ -806,6 +832,11 @@ _LIST = [
        'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
     _b("q2a-type-4-complex",
        'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("aoa-decomposition-first-year-dropped",
+       "plot_shock_decomposition and initial_condition_decomposition with type=aoa start a year late: the first year with a value is left out for "
+       "annual levels (q2a.plot=2) and for variables that are annual in the model"),
+    _b("decomposition-spreadsheet-names",
+       "write_xls leaves the type (qoq, yoy, aoa) out of the file name, against the manual: spreadsheets of different types overwrite each other's sheets"),
     _b("detail-plot-short-range-stops",
        "plot_shock_decomposition(detail_plot) stops with 'index out of bound' when the plotted periods hold fewer than two first quarters (or "
        "Januaries): pydyn draws, with one mark on the axis", noted=True),

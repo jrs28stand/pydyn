@@ -314,9 +314,68 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
         """What the figures are drawn on: under ``nograph`` (of the command or of the run) it takes the calls and does nothing."""
         return self.res.gfx if self.fig else self._no_gfx
 
+    def _say_unused(self, given):
+        """Options that are written and that this run does not read, or resets (as Dynare 7.2, which is silent): one message
+        per reason.  ``given``: the fields of options_gsa before the defaults."""
+        og = self.og
+        morris, ident, rmse = og["morris"] == 1, bool(og["identification"]), bool(og["rmse"])
+        redform = bool(og["redform"]) and bool(og["namendo"])
+        flags = {"load_redform", "load_rmse", "load_stab", "lik_only", "logtrans_redform", "useautocorr", "rmse", "glue", "ppost",
+                 "redform", "identification"}                  # 0 is what the run does anyway: nothing to say
+        said = {}
+
+        def unused(why, *names):
+            for k in names:
+                if k in given and not (k in flags and not np.any(given[k])) and not any(k in v for v in said.values()):
+                    said.setdefault(why, []).append(k)
+
+        if morris:
+            why = "identification=1 runs the Morris screening (morris=1), which resets it" if ident else "morris=1 resets it"
+            unused(why, *(k for k in ("rmse", "load_rmse", "ppost", "glue") if np.any(given.get(k, 0))),
+                   *(k for k in ("pprior", "alpha2_stab", "pvalue_ks", "pvalue_corr", "redform")
+                     if k in given and given[k] != og[k]))
+        elif ident and np.any(given.get("redform", 0)):
+            unused("identification=1 resets it", "redform")
+        if not rmse:
+            unused("read only with rmse=1", "lik_only", "load_rmse", "pfilt_rmse", "istart_rmse", "alpha_rmse", "alpha2_rmse",
+                   "var_rmse")
+        if not ident:
+            unused("read only with identification=1", "load_ident_files", "useautocorr", "ar")
+        if not morris:
+            unused("read only with morris=1", "morris_ntra")
+            if not ident:
+                unused("read only with morris=1 or identification=1", "morris_nliv")
+        else:
+            unused("morris=1 takes the points of the Morris design", "Nsam", "ilptau")
+        if og["ppost"]:
+            unused("ppost=1 takes the draws of the posterior", "Nsam", "ilptau", "pprior", "prior_range", "load_stab")
+        elif not og["stab"]:
+            unused("stab=0 draws no sample", "Nsam", "ilptau")
+        elif og["load_stab"]:
+            unused("load_stab=1 loads the sample", "Nsam", "ilptau")
+        if not og["redform"] or morris:
+            unused("read only by the reduced-form mapping (redform=1, without morris=1)", "threshold_redform", "ksstat_redform",
+                   "alpha2_redform", "load_redform", "logtrans_redform")
+        else:
+            unused("read only by the SS-ANOVA mapping, without threshold_redform", "logtrans_redform")
+        if not redform:
+            unused("read only with redform=1", "namendo", "namlagendo", "namexo")
+            if not og["pprior"]:
+                unused("this sample is not drawn from the prior ranges", "prior_range")
+        if og["pprior"] and not og["neighborhood_width"]:
+            unused("read only with pprior=0 or neighborhood_width", *(() if self._estimation_init else ("mode_file",)))
+        if not rmse and self._estimation_init and not (ident and og["morris"] == 2):
+            # dynare_estimation_init.m takes them (diffuse_filter, loglinear and prefilter also act there); no likelihood is computed
+            unused("they concern the likelihood and the smoother, which only rmse=1 computes",
+                   "datafile", "nobs", *(k for k in _INIT_OPTIONS if k not in ("loglinear", "prefilter", "diffuse_filter")
+                                         and not (k == "lik_init" and given.get(k) == 3)))
+        for why, names in said.items():
+            self.res.warnings.append(f"sensitivity: {', '.join(names)}: no effect here ({why})")
+
     # ================================================================== run.m
     def run(self):
         res, og, R = self.res, self.og, _R()
+        given = dict(og)
         if res.opt_flag("dsge_var"):
             raise MatlabError("Identification does not support DSGE-VARs at the current stage")
         if self.given("neighborhood_width"):
@@ -391,6 +450,7 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
             og["pprior"] = 0 if og["neighborhood_width"] else 1
             og.update(ppost=0, glue=0, rmse=0, load_rmse=0, alpha2_stab=1, pvalue_ks=0, pvalue_corr=0)
             self.out = self.out / "screen"
+        self._say_unused(given)
         if (og["load_stab"] or og["load_rmse"] or og["load_redform"]) and og["pprior"]:
             path = self.sample_file()
             if not path.is_file():
@@ -446,7 +506,8 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
         from .estimation import Estimation, EstimationError
         datafile = og["datafile"]
         first = getattr(res, "_est_ctx", None) is None and not getattr(res, "_bayestopt_ready", False)
-        if datafile or first or og["rmse"]:
+        self._estimation_init = bool(datafile or first or og["rmse"])          # gsa/run.m runs dynare_estimation_init
+        if self._estimation_init:
             if not datafile and og["rmse"]:
                 print("The data file and all relevant estimation options ")
                 print("[first_obs, nobs, presample, prefilter, loglinear, lik_init, kalman_algo, ...]")
@@ -475,6 +536,9 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
             else:
                 est = res._prior_estimation("sensitivity")
             self.set_opt("qz_criterium", float(est.options["qz_criterium"]))
+            mode_file = self.opt("mode_file")
+            if isinstance(mode_file, str) and mode_file:   # check_mode_file.m, whether or not the file is used later
+                est.load_mode(mode_file, partial=True)
         else:
             unused = [k for k in ("nobs",) + _INIT_OPTIONS if k in og]
             if unused:

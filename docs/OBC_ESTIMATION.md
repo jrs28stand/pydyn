@@ -33,6 +33,10 @@ so every comparison with the bounds was false and the Metropolis-Hastings sample
 (`np.fmax`/`np.fmin`: NaN means "no bound"; the prior's bounds then apply). The posterior-mode and Hessian code do not use these bounds
 with csminwel, so earlier mode results are unchanged.
 
+**`conditional_likelihood` and `dsge_var` stop** (ruled by Jacob on 30 December 2026): their likelihoods have no constraint, so
+they cannot be honoured together with `occbin_constraints`, with any filter. See
+[DYNARE_BUGS.md](DYNARE_BUGS.md#dynare-bug-occbin-conditional-likelihood-drops-bound).
+
 ## 1. The estimation option, several equations, failing trial points
 
 ### 1a. `obc_method`, `obc_horizon`, `obc_selection` on `OccbinEstimation`

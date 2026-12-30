@@ -63,6 +63,11 @@ prediction for period 1, but its skewed filter predicts once more (`skew-lik-ini
   shocks of period 1 count as normal.
 - `lik_init=5` without a unit root is `lik_init=1`.
 
+Accuracy with the large variances of `lik_init=2` (default mode): the update uses the Cholesky factor of the covariance matrix of the prediction errors, and the smoothed shocks of period 1
+come from the backward recursion. Ireland's model with normal shocks against a calculation in 60 digits: log likelihood within 2e-8 (before 30 December 2026 1.4e-4), smoothed shocks
+within 2e-8 (4e-6), like the ordinary filter and smoother; with `Harvey_scale_factor=10000` 1.4e-5 (0.46). `skewed_kalman_mvnlogcdf=mvncdf`, the rank deficiency transform and the
+Octave mode keep Dynare's formulas.
+
 ## Accuracy and speed
 
 Octave mode is bit-identical with Dynare under Octave 8.4 on Dynare's five test files, but for the posterior density, the chains'

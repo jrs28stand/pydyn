@@ -520,23 +520,21 @@ INITIAL = [{}, {"lik_init": 2}, {"lik_init": 2, "Harvey_scale_factor": 0.0}, {"l
 @pytest.mark.parametrize("which", ["complete", "gaps", "series"])
 def test_normal_shocks_as_the_ordinary_filter_and_smoother(which, init, gauss_models):
     """kalman_algo=5 without skewness against kalman_algo=1, for every initial covariance (bug skew-lik-init-double-prediction) and with
-    missing data, NaN where the ordinary smoother has NaN.  With lik_init=2 the variance of 10 costs both filters digits."""
+    missing data, NaN where the ordinary smoother has NaN.  With lik_init=2 the variance of 10 costs both filters digits (about 1e-8; with the
+    explicit inverse of the prediction errors' covariance matrix it was up to 1e-3)."""
     m1, m5, X = gauss_models
     X = _gaps(X, which)
     e1 = pydyn.estimation.Estimation(m1, data=X, nobs=30, kalman_algo=1, riccati_tol=1e-15, **init)
     e5 = pydyn.estimation.Estimation(m5, data=X, nobs=30, kalman_algo=5, **init)
     big = init.get("lik_init") == 2 and "Harvey_scale_factor" not in init
     assert e5.names[0].startswith("skew")
-    # lik_init=2 is rounding that depends on the BLAS kernel (OPENBLAS_CORETYPE): up to 1.3e-3 in the likelihood (Haswell) and 1.6e-4 in the
-    # smoothed shocks (Nehalem), on the complete data
-    assert e5.log_likelihood([0.0, 0.15356]) == pytest.approx(e1.log_likelihood([0.15356]), abs=1e-2 if big else 1e-10)
+    assert e5.log_likelihood([0.0, 0.15356]) == pytest.approx(e1.log_likelihood([0.15356]), abs=1e-6 if big else 1e-10)
     a, b = (pydyn.smoother.smooth(m1, X, nobs=30, kalman_algo=k, **init) for k in (1, 5))
     for name in ("SmoothedVariables", "SmoothedShocks", "SmoothedMeasurementErrors", "Init_State"):
         x, y = getattr(a, name), getattr(b, name)
         assert list(x) == list(y)
-        if name != "Init_State" or init.get("lik_init") != 4:            # (the ordinary smoother takes the covariance of period 1 for period 0's)
-            for k in x:
-                np.testing.assert_allclose(y[k], x[k], atol=1e-3 if big else 1e-10, err_msg=k)
+        for k in x:
+            np.testing.assert_allclose(y[k], x[k], atol=1e-6 if big else 1e-10, err_msg=k)
 
 
 def test_missing_data_with_measurement_errors(gauss_models, tmp_path):
@@ -813,6 +811,21 @@ def test_state_kernel_as_dense_moments(kw, default_mode, monkeypatch):
             b = sk.kalman_filter(*args, **kw)
         assert np.isfinite(a[0])
         np.testing.assert_allclose(a[1], b[1], rtol=1e-9, atol=1e-9)
+
+
+def test_large_initial_variance(default_mode, monkeypatch):
+    """lik_init=2 with a variance of 1e4, skewed shocks: a change in the last place of the data moves the results by little, compiled and in numpy, and the
+    smoothed first state is the prediction plus P times the smoothed quantity behind the first shocks."""
+    Y, a, _, T, R, z, csn, H = _many_variables(1)
+    P, Q = 1e4 * np.eye(len(a)), np.diag([sn.variance(*(x[k:k + 1] if x.ndim == 1 else x[k:k + 1, k:k + 1] for x in csn[1:]))[0, 0] for k in range(4)])
+    base = sk.kalman_filter(Y, a, P, T, R, z, csn, H * 1e-4, predicted=True)[1]
+    with monkeypatch.context() as mp:
+        mp.setattr(ck, "skewed_filter", lambda *_: None)
+        np.testing.assert_allclose(sk.kalman_filter(Y, a, P, T, R, z, csn, H * 1e-4, predicted=True)[1], base, atol=1e-6)
+    x, _, eta, x0 = sk.kalman_smoother(Y, a, P, T, R, z, csn, H * 1e-4, Q=Q)
+    rho = (x[:, 0] - T @ a) / 1e4
+    np.testing.assert_allclose(eta[:, 0], Q @ R.T @ rho, atol=1e-12)
+    np.testing.assert_allclose(x0, a + P @ T.T @ rho, atol=1e-8)
 
 
 def test_state_kernel_is_stable(default_mode):

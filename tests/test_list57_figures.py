@@ -131,6 +131,8 @@ def _dated(tmp_path, dates, body, rep=False, realtime=False, option=""):
     base = (DATA / ("r1.mod" if realtime else "r0.mod")).read_text()
     text = re.sub(r"datafile=q\b", "datafile='qd.csv'" + option, base[:base.index("options_.initial_date")])
     (tmp_path / "m.mod").write_text(text.replace("\nshock_decomposition(", "\nshock_decomposition(nograph, ") + body)
+    for old in (tmp_path / "m" / "Output").glob("*.xlsx"):               # the two modes name the file differently
+        old.unlink()
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, replicate_dynare_bugs=rep, nograph=True)
@@ -165,7 +167,7 @@ def test_annual_averages_of_a_sample_from_a_third_quarter(tmp_path):
     told = _dated(tmp_path, _q3, "options_.initial_date=dates('1990Q3');\n" + body)
     dynare = _dated(tmp_path, _q3, body, rep=True)
     assert n == 1 and axis == told[0] and np.array_equal(z, told[2], equal_nan=True) and told[1] == 0
-    assert axis[0] > 1990 and dynare[0][0] < 10 and not np.array_equal(z[1], dynare[2][1])
+    assert axis[0] == 1990 and dynare[0][0] < 10 and not np.array_equal(z[1], dynare[2][1])
 
 
 @pytest.mark.parametrize("dates, body, first", [
