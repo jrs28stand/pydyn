@@ -2631,3 +2631,14 @@ on 30 December 2026.
 inversion filter too): the DSGE-VAR likelihood has no constraint, and nothing says so. pydyn stops and says what to remove;
 `replicate_dynare_bugs=True` reproduces Dynare. As above for `obc_filter='enkf'` and `'particle'` and for
 `options_.occbin.likelihood.status = false`. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
+## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)
+
+For a file with `osr` anywhere the preprocessor adds the parameter `optimal_policy_discount_factor`, which stays NaN until `osr` runs.
+`k_order_perturbation` refuses any NaN parameter, so every `stoch_simul(order=3)` before it (and every command with
+`k_order_solver`) fails: "M_.params contains NaN or Inf", and nothing at all under `noprint`. The parameter is in no equation of the
+model. Octave 8.4 / Dynare 7.2 on a three-equation model with `stoch_simul(order=3,pruning,noprint,irf=5)` followed by `osr;`:
+no `oo_.irfs`. `options_.k_order_solver` then stays 1, so the next `stoch_simul(order=1,periods=200)` fails in the same way and
+leaves no `oo_.endo_simul`. pydyn solves; only this parameter is exempt, any other NaN parameter still stops.
+`replicate_dynare_bugs=True` reproduces Dynare, the later order-1 command included. Ruled by Jacob on 30 December 2026.

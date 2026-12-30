@@ -539,7 +539,7 @@ class CommandsMixin:
                         # stochastic_solvers.m without k_order_solver: dyn_first_order_solver.m + dyn_second_order_solver.m
                         dr = second_order(m, sol=sol, pruning=pruning, loglinear=loglinear)
                     else:
-                        dr = k_order(m, order=order, pruning=pruning)
+                        dr = k_order(m, order=order, pruning=pruning, k_order_solver=kos)
                     dr["order"] = order
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if getattr(exc, "dynare_error", False):

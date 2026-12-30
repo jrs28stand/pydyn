@@ -42,6 +42,10 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("osr-discount-factor-blocks-order-3",
+       "a file with osr has the preprocessor's parameter optimal_policy_discount_factor, NaN until osr runs, and "
+       "k_order_perturbation refuses any NaN parameter: every stoch_simul at order 3 or with k_order_solver before it fails "
+       "(silently under noprint), although no equation of the model has the parameter"),
     _b("planner-objective-order2-wyu-kron",
        "evaluate_planner_objective.m at order 2 builds the cross term Wyu from kron(gu,gy) and kron(Gu,Gy) (u slow) next to "
        "Uy*gyu and Wy*Gyu (ghxu, y slow) and evaluates it on kron(yhat,u): with several shocks and several predetermined "
