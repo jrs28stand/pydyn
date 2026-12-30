@@ -274,3 +274,20 @@ def test_pac_equation_without_a_lagged_change_says_so(tmp_path):
     text = _PAC_MCE.replace(" + z1*diff(z(-1)) + z2*diff(z(-2))", "").replace("pac.bgp.set('pacman', 'pac', 'x', FLAG);", "")
     with pytest.raises(Exception, match="no lagged change"):
         _run(tmp_path, text)
+
+
+def test_estimation_object_follows_the_shock_variances(tmp_path):
+    """N7: as with set_param, a change of the model's shock variances after the object was made counts."""
+    _write_data(tmp_path / "data.csv", 40)
+    (tmp_path / "m.mod").write_text(_AR + "varobs yo pio;\nestimated_params; rho, beta_pdf, 0.5, 0.1; end;\n")
+    model = pydyn.Model(pydyn.run_preprocessor(str(tmp_path / "m.mod")))
+    data = str(tmp_path / "data.csv")
+    est = pydyn.Estimation(model, data)
+    first = est.log_likelihood([0.7])
+    for change in (lambda: model.set_shock_stderr("ex", 1.0), lambda: model.Sigma_e.__setitem__((1, 1), 0.5)):
+        before = est.log_likelihood([0.7])
+        change()
+        after = est.log_likelihood([0.7])
+        assert after != before
+        assert after == pydyn.Estimation(model, data).log_likelihood([0.7])
+    assert first != after

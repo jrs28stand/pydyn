@@ -2148,6 +2148,25 @@ class Estimation:
         else:
             self.lb, self.ub = np.where(np.isnan(lb), -np.inf, lb), np.where(np.isnan(ub), np.inf, ub)
         self.n = len(self.names)
+        self._read_calibration()
+
+    def _calibration_key(self):
+        """What :meth:`_read_calibration` reads of the model, to see that it changed."""
+        m = self.model
+        return (np.asarray(m.Sigma_e, float).tobytes(),
+                *(None if getattr(m, a, None) is None else np.asarray(getattr(m, a), float).tobytes()
+                  for a in ("Correlation_matrix", "Skew_e")),
+                *(tuple(getattr(m, a, {}).items()) for a in ("measurement_errors", "me_cov", "me_corr")))
+
+    def _follow_model(self):
+        """``model.set_shock_stderr``, a change of ``model.Sigma_e`` and the like after this object was made."""
+        if self._calibration_key() != self._calibration_read:
+            self._read_calibration()
+
+    def _read_calibration(self):
+        """The covariance matrices of the model, as far as they are not estimated."""
+        m, groups = self.model, self._groups
+        self._calibration_read = self._calibration_key()
         # calibrated covariance structure, as Dynare's set_all_parameters uses it: Sigma_e is rebuilt
         # from the standard deviations and M_.Correlation_matrix (set by 'corr' statements only); when
         # correlations are estimated, the other non-zero calibrated covariances keep their value
@@ -2237,6 +2256,7 @@ class Estimation:
 
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
+        self._follow_model()
         g = self._groups
         QH = self._diagonal_QH(theta)
         if QH is not None:
@@ -2274,6 +2294,7 @@ class Estimation:
 
     def skewness(self, theta):
         """``M_.Skew_e`` implied by ``theta`` (``set_all_parameters.m``): the rows of the estimated coefficients go to the end."""
+        self._follow_model()
         table = self._Skew_e0
         o = self._i_offset - len(self._groups["sx"])
         for i, (_, k, _) in enumerate(self._groups["sx"]):
