@@ -288,7 +288,7 @@ def test_bars_of_matlab_lines(monkeypatch):
     from pydyn import matlab, mlgfx, mlgfx_render
     out = []
     for together in (True, False):
-        monkeypatch.setattr(matlab.Interpreter, "graphics_enabled", True)
+        monkeypatch.setattr(matlab.Interpreter, "graphics_enabled", True, raising=False)
         run = matlab.Interpreter(None)
         block, funcs = matlab.parse("figure; x=[1:12;12:-1:1]'; bar(1:12,x,'stacked'); legend('a','b'); title('t');")
         run.base.funcs = funcs
