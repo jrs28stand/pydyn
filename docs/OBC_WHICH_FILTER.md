@@ -34,6 +34,20 @@ without `obc_filter`, pydyn uses Dynare's piecewise Kalman filter.
 - **The ensemble filter needs no look-ahead** with its default density: it moves every member towards the data. On a linear model with 12 series, 8 of them starting in quarter 21, its log likelihood was exact to 0.1.
   With `obc_enkf_density='importance'` it was 14 points too low there with 400 members and 5 with 2,000, all in the quarter in which the series start. Do not use that setting with series that begin late or have long gaps.
 
+## Which sampler?
+
+Advice from a comparison of all eight of Dynare's samplers on the same three models with the filter held fixed (30 December 2026, pydyn branch `wip/obc-joint`, `soak/README_PILOTS_30DEC.md`).
+The default is Dynare's random walk; nothing here changes it.
+
+- **For a model with a bound, use DIME:** `posterior_sampling_method='dime_mcmc'`. It needs no mode search and no tuning, and its many chains can find several modes. For the parameter that mixes worst it gave
+  3 to 20 times as many effective draws per likelihood as a tuned random walk on the models with 16 and 24 parameters; on the one with 7, usually about as many or up to 3 times as many.
+- **DIME needs a proper prior on every parameter** (its starting points are drawn from the priors), and many likelihoods: number of chains times `niter`. Compare two seeds.
+- **The random walk and the rotated slice sampler** gave the same posteriors, more slowly.
+- **Avoid with the piecewise filter:** independent Metropolis-Hastings (it stayed at a local peak once) and tailored blocks. That filter's likelihood has jumps.
+- **Sequential Monte Carlo (`hssmc`):** keep Dynare's 20,000 particles or more. With 4,000 its means were up to 2 posterior standard deviations off on the model with 24 parameters.
+- **`online`** cannot treat a bound.
+- **A better sampler does not repair a filter.** The piecewise filter's intervals were as overconfident with DIME as with the random walk.
+
 ## How far this goes
 
 The data came from the second-order solution, which the ensemble and the particle filter also assume. That favours them on the two nonlinear models. On the model that is linear apart from the bound, the piecewise and the ensemble filter
