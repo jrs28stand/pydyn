@@ -549,8 +549,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("dr", self._discretionary_dr(self._discretionary_solution(self._qz())))
             self._set_restrict_fields()
             return
-        sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
-        self.set_oo("dr", self._make_dr(sol, sol.as_dr(), 1, self._qz()))
+        if self.opt_flag("k_order_solver"):             # resol.m: k_order_pert.m at order 1, with its g_0 and g_1
+            _, dr, sol, exc = self._resol(1)
+            if exc is not None:
+                raise self._info_error("resol", exc) from None
+        else:
+            sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
+            dr = sol.as_dr()
+        self.set_oo("dr", self._make_dr(sol, dr, 1, self._qz()))
         self._set_restrict_fields()
 
     # ------------------------------------------------------------------ estimation

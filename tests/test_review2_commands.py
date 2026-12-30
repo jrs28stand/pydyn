@@ -323,3 +323,27 @@ stoch_simul(order=1, loglinear, noprint, nograph, irf=3);
         r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
     assert any("not strictly positive" in str(w.message) for w in said)
     assert np.all(np.isneginf(r.oo_.steady_state))
+
+
+def test_smoother_after_order_3_holds_the_first_order_rule_of_the_k_order_solver(tmp_path):
+    """N22: oo_.dr after stoch_simul(order=3) and calib_smoother, with Octave's numbers."""
+    y = " ".join(f"{1.6 + 0.01 * np.sin(i):.6f}" for i in range(20))
+    (tmp_path / "data.m").write_text(f"y = [{y}];\n")
+    r = _run(tmp_path, """var y c k; varexo e;
+parameters a b d; a=0.33; b=0.96; d=0.1;
+model;
+1/c = b/c(+1)*(a*exp(e(+1))*k^(a-1)+1-d);
+y = exp(e)*k(-1)^a;
+k = y - c + (1-d)*k(-1);
+end;
+steady_state_model; k = (a/(1/b-1+d))^(1/(1-a)); y=k^a; c=y-d*k; end;
+shocks; var e; stderr 0.01; end;
+varobs y;
+stoch_simul(order=3, noprint, nograph, irf=0);
+calib_smoother(datafile=data);
+""")
+    dr = r.oo_.dr
+    assert set(dr.keys()) >= {"g_0", "g_1", "ghx", "ghu"} and not {"g_2", "ghxx"} & set(dr.keys())
+    np.testing.assert_array_equal(dr.g_0, np.zeros((4, 1)))
+    np.testing.assert_allclose(dr.g_1, [[0.141667, 1.516640], [0.182719, 0.266034], [0.858948, 1.250606],
+                                        [-0.157179, -0.079665]], atol=5e-7)
