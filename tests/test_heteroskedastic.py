@@ -103,3 +103,19 @@ def test_steady_state_gain_option(load, v):
             continue
         a, b = dyn.log_likelihood(r["X"][:, k]), fast.log_likelihood(r["X"][:, k])
         np.testing.assert_allclose(b, a, rtol=1e-6)
+
+
+def test_variances_by_regime(monkeypatch):
+    """The path of R*Q_t*R' made once for each set of settings is that made for every period, and in the default mode it differs in the last digits only."""
+    rng = np.random.default_rng(3)
+    for diagonal in (True, False):
+        B = rng.normal(size=(4, 4))
+        Q, R = np.diag([.5, 1., 0., 2.]) if diagonal else B @ B.T, rng.normal(size=(6, 4))
+        V, S = np.full((4, 31), np.nan), np.full((4, 31), np.nan)
+        V[1, 4:9], V[2, 7:12], S[0, 10:20], S[3, 8:10] = .3, .7, 2., 0.
+        V[1, 25] = .3
+        q = heteroskedastic.qvec(Q, V, S)
+        for t in range(31):
+            np.testing.assert_array_equal(q[:, :, t], heteroskedastic._qvec(Q, V[:, t:t + 1], S[:, t:t + 1])[:, :, 0])
+        path = heteroskedastic.rqr_path(R, Q, V, S)
+        np.testing.assert_allclose(path, np.stack([R @ q[:, :, t] @ R.T for t in range(31)], axis=2), rtol=1e-13, atol=1e-14)

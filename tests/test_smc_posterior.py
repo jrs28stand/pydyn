@@ -137,3 +137,19 @@ def test_smc_smoother_warns(tmp_path):
         pydyn.dynare(str(tmp_path / "w" / "d.mod"), quiet=True)
     assert sum("#dynare-bug-smc-smoother-overwritten" in str(x.message) for x in w) == 1
 
+
+
+def test_weights_of_a_long_sample_do_not_underflow(monkeypatch):
+    """hssmc: with few steps and a long sample every weight exp((phi_i - phi_(i-1))*ll) is below the smallest double; the marginal density is right."""
+    from types import SimpleNamespace
+    from pydyn import samplers as S
+    c = -3000.0                                       # the likelihood of one point: a normal density times exp(c)
+    npar = 2
+    prior = SimpleNamespace(bounds=lambda t: (np.full(npar, -50.0), np.full(npar, 50.0)), density=lambda x: float(-0.5 * x @ x - np.log(2 * np.pi)))
+    est = SimpleNamespace(n=npar, names=["a", "b"], prior=prior, options={"prior_trunc": 0, "posterior_sampler_options": None}, support=prior.bounds(0),
+                          lb=np.full(npar, -50.0), ub=np.full(npar, 50.0), model=SimpleNamespace(), parallel_workers=1,
+                          log_posterior=lambda x, bounds=None: c - 0.5 * float(x @ x) + prior.density(x))
+    X = np.random.default_rng(0).normal(size=(4000, npar))
+    r = S.hssmc(est, S.sampler_options("hssmc", {"particles": 4000, "steps": 3}), rng=None, initial=X)
+    # integral of exp(c) * exp(-x'x/2) over the prior N(0, I): exp(c) / 2 in two dimensions
+    assert r.log_marginal_density == pytest.approx(c - np.log(2), abs=0.05)

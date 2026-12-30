@@ -26,3 +26,19 @@ def test_bands_match_dynare(tmp_path):
         for part in key.split("."):
             value = value[part]
         np.testing.assert_allclose(np.squeeze(np.asarray(value)), ref[key], rtol=1e-12, atol=1e-15, err_msg=key)
+
+
+@pytest.mark.parametrize("limit", [0, 1 << 30])
+def test_covariance_draws_by_blocks(limit, monkeypatch):
+    """The covariance arrays of the draws, in memory or in a temporary file, give the bits of the one large array."""
+    from pydyn import results_est as re_
+    monkeypatch.setattr(re_.CovarianceDraws, "IN_MEMORY", limit)
+    A = np.random.default_rng(0).normal(size=(13, 5, 5, 7))
+    D = re_.CovarianceDraws((5, 5, 7), 20)                    # 7 of the 20 draws had no smoother
+    assert isinstance(D.x, np.memmap) == (limit == 0)
+    for a in A:
+        D.add(a)
+    parts = [re_.EstimationMixin._covariance_bands(x, 0.9) for x in D.blocks()]
+    whole = re_.EstimationMixin._covariance_bands(np.moveaxis(A, 0, -1), 0.9)
+    for k, v in whole.items():
+        np.testing.assert_array_equal(np.concatenate([p[k] for p in parts]), v)

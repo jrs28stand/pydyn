@@ -769,3 +769,122 @@ def test_large_initial_variance_and_small_shocks():
         small = sn.CSN(csn.mu * c, csn.Sigma * c ** 2, csn.Gamma / c, csn.nu, csn.Delta)
         out.append(sk.kalman_smoother(Y * c, a, 10 * np.eye(4), T, R, np.array([3, 1]), small, H * c ** 2, Q=Q * c ** 2)[0][:, 8:] / c)
     np.testing.assert_allclose(out[1], out[0], atol=2e-3)
+
+
+# --- default mode: the filter and the smoother from the joint moments (_ckernels/csn_ss.c, skewed_kalman._filter_moments, _smoother_moments)
+def _many_variables(seed, n=14, ne=4, smpl=60, skewed=4):
+    """More variables than states and shocks (a singular variance), persistent: skewness dimensions stay for a long time."""
+    rng = np.random.default_rng(seed)
+    A = np.diag([.97, .9, .6]) + 0.02 * rng.normal(size=(3, 3))
+    G, D = rng.normal(size=(n - 3, 3)), rng.normal(size=(n, ne))
+    T = np.zeros((n, n))
+    T[:, :3] = np.vstack([A, G @ A])
+    R = np.vstack([D[:3], G @ D[:3] + D[3:]])
+    sd = rng.uniform(.3, 1.5, ne)
+    csn = sn.update_specification(np.diag(sd ** 2), [[i + 1, i + 1, i + 1, s] for i, s in enumerate(rng.uniform(.4, .95, skewed) * rng.choice([-1, 1], skewed))])
+    P = np.zeros((n, n))
+    for _ in range(600):
+        P = T @ P @ T.T + R @ np.diag(sd ** 2) @ R.T
+    return rng.normal(size=(3, smpl)) * 2, np.zeros(n), (P + P.T) / 2, T, R, np.array([9, 4, 12]), csn, 0.05 * np.eye(3)
+
+
+@pytest.fixture()
+def default_mode():
+    prev = rl.set_exact(False)
+    yield
+    rl.set_exact(prev)
+
+
+@pytest.mark.skipif(ck.lib() is None, reason="needs the compiled kernels")
+@pytest.mark.parametrize("kw", [{}, {"prune_tol": 0.0}, {"prune_tol": 0.1, "rescale": True}, {"predicted": True}, {"skewed": 2}, {"missing": True}])
+def test_state_kernel_as_dense_moments(kw, default_mode, monkeypatch):
+    """The structured kernel against the dense numpy calculation, on models whose variance matrix is singular."""
+    kw = dict(kw)
+    skewed, missing = kw.pop("skewed", 4), kw.pop("missing", False)
+    for seed in range(3):
+        args = _many_variables(seed, skewed=skewed)
+        if missing:
+            gaps = np.random.default_rng(seed).random(args[0].shape) < 0.3
+            gaps[:, [0, 20]] = True
+            args[0][gaps] = np.nan
+        a = sk.kalman_filter(*args, **kw)
+        with monkeypatch.context() as mp:
+            mp.setattr(ck, "skewed_filter", lambda *_: None)
+            b = sk.kalman_filter(*args, **kw)
+        assert np.isfinite(a[0])
+        np.testing.assert_allclose(a[1], b[1], rtol=1e-9, atol=1e-9)
+
+
+def test_state_kernel_is_stable(default_mode):
+    """A change of the inputs by one unit in the last place does not grow over the sample (it did with the pseudo-inverse of Dynare's formulas)."""
+    Y, a, P, T, R, z, csn, H = _many_variables(1, smpl=150)
+    rng = np.random.default_rng(0)
+    base = sk.kalman_filter(Y, a, P, T, R, z, csn, H)[1]
+    for _ in range(3):
+        U = T * (1 + 1.1e-16 * rng.choice([-1, 0, 1], size=T.shape))
+        np.testing.assert_allclose(sk.kalman_filter(Y, a, P, U, R, z, csn, H)[1], base, atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("tol", [0.0, 0.01, 0.2])
+def test_smoother_from_moments(tol, missing, default_mode, monkeypatch):
+    """The same expectations as with the formulas of csn_mean and the closed skew normal's parameters, on well-conditioned models."""
+    for seed in range(3):
+        Y, a, P, T, R, z, csn, H = _system(seed, smpl=25)
+        if missing:
+            Y[np.random.default_rng(seed).random(Y.shape) < 0.3] = np.nan
+        for kw in ({}, {"Q": np.diag(np.diag(csn.Sigma))}):
+            A = sk.kalman_smoother(Y, a, P, T, R, z, csn, H, prune_tol=tol, **kw)
+            with monkeypatch.context() as mp:
+                mp.setenv("PYDYN_REGROUP", "0")
+                B = sk.kalman_smoother(Y, a, P, T, R, z, csn, H, prune_tol=tol, **kw)
+            for x, y in zip(A, B):
+                np.testing.assert_allclose(x, y, atol=1e-8)
+
+
+@pytest.mark.skipif(ck.lib() is None, reason="needs the compiled kernels")
+def test_gradient_through_the_states(default_mode, monkeypatch):
+    """The gradient of the distribution function for variables whose covariances go through the states, against the dense calculation."""
+    seen, orig = [], ck.csn_gradient_groups
+
+    def both(*args):
+        out, C, keep = orig(*args), args[5], np.flatnonzero(args[6])
+        v = np.zeros(len(args[6]))
+        v[keep] = sn.gradient_ratio(C[np.ix_(keep, keep)], -args[4].ravel()[keep])
+        np.testing.assert_allclose(out, v, atol=1e-11 * np.abs(v).max(), rtol=0)
+        seen.append(len(keep))
+        return out
+    monkeypatch.setattr(ck, "csn_gradient_groups", both)
+    for seed in range(3):
+        for args in (_system(seed, smpl=30), _many_variables(seed, smpl=30)):
+            sk.kalman_smoother(*args)
+    assert len(seen) > 10
+
+
+@pytest.mark.skipif(ck.lib() is None, reason="needs the compiled kernels")
+def test_smoother_with_many_dimensions(default_mode):
+    """1200 dimensions: the distribution function is below the smallest double, its logarithm is not."""
+    out = sk.kalman_smoother(*_many_variables(2, smpl=300), prune_tol=1e-6)
+    assert all(np.isfinite(x).all() for x in out)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_singular_inverse_is_a_registered_bug(exact):
+    """skew-filter-singular-inverse: corrected in both modes, Dynare's formulas on request; no word where the matrix is regular."""
+    prev = rl.set_exact(exact)
+    try:
+        for f in (sk.kalman_filter, sk.kalman_smoother):
+            args = _many_variables(1, smpl=40)
+            with pytest.warns(DB.DynareBugWarning, match="skew-filter-singular-inverse"):
+                new = f(*args)
+            with pytest.warns(DB.DynareBugWarning, match="skew-filter-singular-inverse") as w:
+                old = f(*args, replicate=True)
+            assert any("REPRODUCING" in str(i.message) for i in w)
+            assert not np.array_equal(new[0], old[0])
+            np.testing.assert_allclose(new[0], old[0], rtol=1e-2, atol=1e-2)
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                f(*_system(0, smpl=25))
+            assert not any("skew-filter-singular-inverse" in str(i.message) for i in w)
+    finally:
+        rl.set_exact(prev)

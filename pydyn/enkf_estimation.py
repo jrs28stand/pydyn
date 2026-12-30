@@ -213,7 +213,7 @@ def run_smooth(est, theta, store=False):
     path = _period_transitions(est, theta, trans, Q)
     try:
         res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
-                              presample=int(est.options["presample"]), store=store, path=path)
+                              presample=int(est.options["presample"]), store=store, path=path, means=False)
     except _en.EnKFError as exc:
         raise _Rejected(f"ensemble Kalman filter: {exc}", 320, 0.1) from None
     res.transition, res.ys, res.data, res.path = trans, ys, Y, path

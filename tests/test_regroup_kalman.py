@@ -267,3 +267,23 @@ def test_never_in_octave_mode(monkeypatch):
             assert not rl.regroup()
     monkeypatch.setenv("PYDYN_REGROUP", "0")
     assert not rl.regroup()
+
+
+def test_chandrasekhar(monkeypatch):
+    """kalman_filter_fast: the compiled recursions against the Python code, and against the ordinary filter."""
+    rng = np.random.default_rng(8)
+    for i in range(60):
+        n = int(rng.integers(1, 16))
+        ns, p = int(rng.integers(1, n + 1)), int(rng.integers(1, min(n, 5) + 1))
+        T, QQ, H, z, Y = system(rng, n, ns, p, p, 40, me=i % 2 == 0)
+        P = K.lyapunov_symm(T, QQ)
+        out = []
+        for g in "01":
+            monkeypatch.setenv("PYDYN_REGROUP", g)
+            out.append(K.kalman_filter_fast(Y, np.zeros(n), P, T, H, z, presample=i % 3))
+        (a, la), (b, lb) = out
+        assert np.isfinite(a) == np.isfinite(b)
+        if np.isfinite(a):
+            np.testing.assert_allclose(lb, la, rtol=1e-8, atol=1e-8)
+            assert b == pytest.approx(a, rel=1e-9, abs=1e-8)
+    assert K.kalman_filter_fast(Y, np.zeros(n), P * 0, T, H * 0, z)[0] == np.inf          # nothing varies

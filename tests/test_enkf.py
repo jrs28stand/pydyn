@@ -408,3 +408,29 @@ def test_smoother_option_with_smooth_enkf_warns(tmp_path):
     shutil.copy(REF / "nl_rbc_data.m", tmp_path)
     with pytest.warns(UserWarning, match="smoother option does nothing with filter_algorithm=enkf"):
         dynare(tmp_path / "s.mod")
+
+
+@pytest.mark.parametrize("update", ["sqrt", "perturbed"])
+def test_second_order_likelihood_only(tmp_path, update):
+    """The likelihood alone carries the states and the observed variables: the densities, and the means asked for later, are those of the full run."""
+    rng = np.random.default_rng(4)
+    n, ns, ne, p = 9, 4, 3, 2
+    gx = rng.normal(size=(n, ns)) * 0.3
+    A = [rng.normal(size=(n, k)) * 0.05 for k in (ns * ns, ns * ne, ne * ne)]
+    A[0] = (A[0].reshape(n, ns, ns) + A[0].reshape(n, ns, ns).transpose(0, 2, 1)).reshape(n, -1)
+    A[1][:, [1, 5]] = 0
+    ist = np.array([2, 3, 4, 5])
+    P0 = np.eye(ns)
+    for _ in range(200):
+        P0 = gx[ist] @ P0 @ gx[ist].T + 0.1 * np.eye(ns)
+    t = en.SecondOrderTransition(gx, rng.normal(size=(n, ne)), A[0], A[1], A[2], 0.01 * np.ones(n), ist, rng.permutation(n), np.eye(ne), [7, 1], P0, burnin=20)
+    Y = rng.normal(size=(p, 30))
+    Y[0, 4] = Y[1, 9] = np.nan
+    Y[:, 12] = np.nan
+    s = en.settings({"enkf_members": 60, "enkf_update": update, "enkf_rotation": update == "sqrt"}, "enkf_")
+    for path in (None, [(t, np.eye(ne) * (1 + k % 3)) for k in range(30)]):
+        a = en.enkf_filter(t, Y, 0.1 * np.eye(p), np.eye(ne), s, path=path)
+        b = en.enkf_filter(t, Y, 0.1 * np.eye(p), np.eye(ne), s, path=path, means=False)
+        assert (type(b) is en._Lean) == (update == "sqrt")          # (the perturbations are orthogonal to every carried row)
+        np.testing.assert_allclose(b.lik, a.lik, rtol=1e-9)
+        np.testing.assert_array_equal(b.filtered, a.filtered)

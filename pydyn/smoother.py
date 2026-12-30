@@ -549,15 +549,21 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
         new_rank = _rank(Z @ Pinf[t] @ Z.T, dk_tol)
     d = t
     P[d] = Pstar[d]
-    fast = not qvec and _ckernel.lib() is not None
+    fast = _ckernel.lib() is not None and (not qvec or _regroup())
+    path = np.stack([R @ Qv[:, :, k] @ R.T for k in range(smpl + 1)]) if fast and qvec else None
     alphahat, etahat, r = np.zeros((smpl, mm)), np.zeros((smpl, Q.shape[0])), np.zeros((smpl + 1, mm))
     L, done, whole = np.zeros((smpl, mm, mm)) if want_V else None, None, False
     if fast and t < smpl and _regroup():                  # default mode: the same sums in a faster order (_ckernels/regroup.c)
-        done = _ckernel.smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat)
+        done = _ckernel.smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat,
+                                           path)
         if done:
             return done
         if done == 0:
             t, whole = smpl, not want_V
+            if qvec:                                      # that of the last period, as the loop below leaves it (filter_decomposition reads it)
+                QQ = path[smpl]
+    if qvec and t < smpl:                                 # the other kernels take a constant covariance matrix
+        fast = False
     if L is None and not whole:
         L = np.zeros((smpl, mm, mm))
     if fast and t < smpl:
@@ -612,6 +618,8 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     V0 = None
     if fast and d < smpl and not whole:
         _ckernel.smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V)
+    if fast and qvec:
+        etahat[d:] = np.einsum("ikt,tk->ti", Qv[:, :, d:smpl], r[d:smpl] @ R)
     for t in (range(smpl - 1, d - 1, -1) if not fast else ()):
         di = di_list[t]
         if len(di) == 0:

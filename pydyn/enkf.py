@@ -353,6 +353,41 @@ class SecondOrderTransition:
         return X[self.ist]
 
 
+class _LeanSecondOrder:
+    """:class:`SecondOrderTransition` for the likelihood only: the states of both components and the observed variables are carried, nothing else."""
+
+    def __init__(self, full, rows):
+        inv = np.empty(full.n, int)
+        inv[full.ov] = np.arange(full.n)
+        self.full, self.ns, self.n_exo = full, len(full.ist), full.n_exo
+        i, o = full.ist, inv[rows - 2 * full.n]
+        both = np.concatenate([i, o])
+        self.gx, self.gu = full.ghx[both], full.ghu[both]
+        Q = 0.5 * np.hstack([full._ghxx[both], full.ghuu[both], 2 * full.ghxu[both]])
+        ns, ne = self.ns, self.n_exo                      # each column's product, as rows of [states; shocks]
+        a = np.concatenate([full._iu, ns + np.repeat(np.arange(ne), ne), np.repeat(np.arange(ns), ne)])
+        b = np.concatenate([full._ju, ns + np.tile(np.arange(ne), ne), ns + np.tile(np.arange(ne), ns)])
+        k = np.flatnonzero(Q.any(axis=0))                 # most products do not occur in a large model
+        self.Q, self.a, self.b = Q[:, k], a[k], b[k]
+        self.c = 0.5 * full.ghs2[both][:, None]
+        self.dim = 2 * self.ns + len(o)
+        self.obs_rows = 2 * self.ns + np.arange(len(o))
+
+    def initial(self, draws):
+        i, (y1, y2) = self.full.ist, self.full.initial_components(draws)
+        return np.vstack([y1[i], y2[i], np.zeros((self.dim - 2 * self.ns, y1.shape[1]))])         # (nothing is observed in the start period)
+
+    def state_of(self, X):
+        return X[:self.ns]
+
+    def step(self, X, U):
+        ns = self.ns
+        x1, x2, w = X[:ns], X[ns:2 * ns], np.vstack([X[:ns], U])
+        z = w[self.a] * w[self.b]
+        y1, y2 = self.gx @ x1 + self.gu @ U, self.gx @ x2 + self.Q @ z + self.c
+        return np.vstack([y1[:ns], y2[:ns], y1[ns:] + y2[ns:]]), None
+
+
 class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
@@ -691,6 +726,17 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             if type(res) is _Lean:
                 res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows)
             return res
+    lean = (not means and not store and not injected and s["density"] == "gaussian" and s["update"] == "sqrt" and not s["unbiased"]
+            and _rl.regroup() and type(trans) is SecondOrderTransition
+            and rows.size > 0 and rows.min() >= 2 * trans.n and all(type(x[0]) is SecondOrderTransition for x in path or ()))
+    if lean:
+        full, kept_path = trans, path
+        trans, every = _LeanSecondOrder(trans, rows), rows
+        if path is not None:
+            made = {id(x[0]): _LeanSecondOrder(x[0], rows) for x in path}
+            pairs = {id(x): (made[id(x[0])], x[1]) for x in path}
+            path = [pairs[id(x)] for x in path]
+        rows = trans.obs_rows
     X = np.array(injected["initial"], float) if "initial" in injected else trans.initial(draws)
     N = X.shape[1]
     max_failed = int(np.floor(s["max_failures"] * N + 1e-9))
@@ -698,7 +744,9 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         trans.max_failed = max_failed
     dim = X.shape[0]
     lik = np.zeros(T)
-    res = EnKFResult(0.0, lik, np.empty((T, dim)), np.empty((T, dim)))
+    res = (_Lean if lean else EnKFResult)(0.0, lik, np.empty((T, dim)), np.empty((T, dim)))
+    if lean:
+        res._again = lambda: enkf_filter(full, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=every, singular_tol=singular_tol, path=kept_path)
     share = np.zeros((T, getattr(trans, "n_c", 0)))
     st = dict(initial=X.copy(), prior=np.empty((T, dim, N)), post=np.empty((T, dim, N)),
               shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
@@ -750,7 +798,8 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         mean = X.mean(axis=1)
         if not np.all(np.isfinite(mean)):
             raise EnKFError(f"period {t + 1}: the ensemble is not finite (explosive simulation)", "not_finite", t + 1)
-        res.predicted[t] = mean
+        if not lean:
+            res.predicted[t] = mean
         if store:
             st["prior"][t] = X
             st["shocks_prior"][t] = U
@@ -808,6 +857,15 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
                 Ut = U + (Gu @ ZL.T) @ innov / (N - 1)
             else:
                 b = ZL.T @ a / (N - 1)                        # (N,) mean shift in member space
+                if lean:                                      # the same symmetric map from the product with q rows: Vt'*c*Vt = ZL'*M*ZL
+                    s2, E_ = np.linalg.eigh(ZL @ ZL.T / (N - 1))
+                    root = np.sqrt(np.where(1.0 - s2 < 1e-12, 0.0, 1.0 - s2))
+                    M = (E_ * (-1.0 / (1.0 + root))) @ E_.T / (N - 1)
+                    X = (mean + G @ b)[:, None] + G + ((G @ ZL.T) @ M) @ ZL
+                    Ut = (U.mean(axis=1) + Gu @ b)[:, None] + Gu + ((Gu @ ZL.T) @ M) @ ZL
+                    if s["rotation"]:
+                        X, Ut = _rotated(X, Ut, draws)
+                    continue
                 _u, sv, Vt = np.linalg.svd(ZL / np.sqrt(N - 1), full_matrices=False)
                 c = np.sqrt(np.maximum(1.0 - sv * sv, 0.0)) - 1.0
                 c[1.0 - sv * sv < 1e-12] = -1.0               # exactly observed direction: no spread left
@@ -815,12 +873,9 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
                 X = (mean + G @ b)[:, None] + G2
                 Ut = (U.mean(axis=1) + Gu @ b)[:, None] + Gu + ((Gu @ Vt.T) * c) @ Vt
         if s["rotation"]:
-            Om = draws.rotation()
-            m = X.mean(axis=1)
-            X = m[:, None] + (X - m[:, None]) @ Om
-            mu = Ut.mean(axis=1)
-            Ut = mu[:, None] + (Ut - mu[:, None]) @ Om
-        res.filtered[t] = X.mean(axis=1)
+            X, Ut = _rotated(X, Ut, draws)
+        if not lean:
+            res.filtered[t] = X.mean(axis=1)
         if store:
             st["post"][t] = X
             st["shocks"][t] = Ut
@@ -832,6 +887,12 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     res.binding_share = share if share.shape[1] else None
     res.store = st
     return res
+
+
+def _rotated(X, Ut, draws):
+    Om = draws.rotation()
+    m, mu = X.mean(axis=1), Ut.mean(axis=1)
+    return m[:, None] + (X - m[:, None]) @ Om, mu[:, None] + (Ut - mu[:, None]) @ Om
 
 
 def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):

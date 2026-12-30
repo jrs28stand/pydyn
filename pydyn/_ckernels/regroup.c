@@ -966,10 +966,10 @@ int pydyn_rg_solution(int n_, int k_, int nnz, const double *vals, const int64_t
 
 /* ---------------------------------------------------------------------------------------------------------------------
  * The stationary phase of smoother._smoother_multivariate (missing_DiffuseKalmanSmootherH1_Z.m) for a selection matrix Z = I(z, :) and
- * constant Q: arguments and arrays as pydyn_smoother_fwd (kalman.c), z in place of Z.  The recursion for P is the one of pydyn_rg_kalman_filter;
+ * constant Q or, with QQpath ((smpl + 1) x n x n), a path (period t predicts with QQpath[t + 1]): arguments and arrays as pydyn_smoother_fwd (kalman.c), z in place of Z.  The recursion for P is the one of pydyn_rg_kalman_filter;
  * the tests are those of the definition on the correlation matrix of the forecast errors.  L (T - T K Z) is filled when it is not NULL.
  * Returns 0, 422 (a variance below kalman_tol) or 3 (pydyn_smoother_fwd has to decide). */
-int pydyn_rg_smoother_fwd(int n_, int pp_, int smpl, int d, int nk, const double *T, const int64_t *z, const double *QQ, const double *H,
+int pydyn_rg_smoother_fwd(int n_, int pp_, int smpl, int d, int nk, const double *T, const int64_t *z, const double *QQ, const double *QQpath, const double *H,
                           const double *Y, const unsigned char *obs, double kalman_tol, double *a, double *P, double *atilde, double *v,
                           double *iF, double *L, double *aK, double *PK)
 {
@@ -1003,6 +1003,10 @@ int pydyn_rg_smoother_fwd(int n_, int pp_, int smpl, int d, int nk, const double
     }
     for (bint i = 1; i < n; i++) for (bint j = 0; j < i; j++) P[d * nn + j * n + i] = P[d * nn + i * n + j];
     for (int t = d; t < smpl; t++) {
+        if (QQpath) {
+            const double *Qp = QQpath + (bint)(t + 1) * nn;
+            for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) Q[i * ld + j] = 0.5 * (Qp[ord[i] * n + ord[j]] + Qp[ord[j] * n + ord[i]]);
+        }
         bint k = 0;
         for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) { di[k] = i; zt[k] = pos[z[i]]; k++; }
         memcpy(y, x, sizeof(double) * (size_t)n);                                             /* y: atilde */

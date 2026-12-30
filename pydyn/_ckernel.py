@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "ms_gibbs.c", "hank.c"]
+            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "csn_ss.c", "chandra.c", "ms_gibbs.c", "hank.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -114,6 +114,12 @@ def lib():
     L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
     L.pydyn_skewed_filter.restype = _i
     L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 6 + [_i] + [_vp] * 7 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
+    L.pydyn_skewed_filter_ss.restype = _i
+    L.pydyn_skewed_filter_ss.argtypes = [_i] * 5 + [_vp] * 7 + [_i] + [_vp] * 7 + [_d, _i, _d, _vp, _vp]
+    L.pydyn_chandrasekhar.restype = _i
+    L.pydyn_chandrasekhar.argtypes = [_i] * 4 + [_vp] * 7 + [_d, _vp, _vp]
+    L.pydyn_csn_gradient_ss.restype = _i
+    L.pydyn_csn_gradient_ss.argtypes = [_i] * 3 + [_vp] * 8
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -229,7 +235,7 @@ def lib():
     L.pydyn_rg_lyap_backsub.restype = _i
     L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
     L.pydyn_rg_smoother_fwd.restype = L.pydyn_rg_smoother_bwd.restype = _i
-    L.pydyn_rg_smoother_fwd.argtypes = [_i] * 5 + [_vp] * 6 + [_d] + [_vp] * 8
+    L.pydyn_rg_smoother_fwd.argtypes = [_i] * 5 + [_vp] * 7 + [_d] + [_vp] * 8
     L.pydyn_rg_smoother_bwd.argtypes = [_i] * 5 + [_vp] * 11
     L.pydyn_rb_gemm.restype = L.pydyn_rb_gemv.restype = L.pydyn_rl_lasr.restype = None
     L.pydyn_rb_gemm.argtypes = [_q] * 3 + [_vp, _q, _q] * 2 + [_vp]
@@ -403,6 +409,20 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
         k = int(kk[ts.value])
         F = F[:k * k].reshape(k, k)
     return status, det, q, kk, ts.value, F if status == 3 else None
+
+
+def chandrasekhar(Y, a, K, T, F, z, kalman_tol):
+    """The recursions of ``kalman.kalman_filter_fast`` from ``K = T*P*Z'`` and ``F`` (``_ckernels/chandra.c``): ``(periods filtered, det, q)``, or None
+    when the Python code has to run."""
+    L = _lib if _tried else lib()
+    pp, smpl = Y.shape
+    if L is None or not pp or not smpl:
+        return None
+    s = np.flatnonzero(T.any(axis=0)).astype(np.int64)
+    X = [np.ascontiguousarray(x, dtype=float) for x in (Y, a, K, F, T[:, s])]
+    z, det, q = np.ascontiguousarray(z, dtype=np.int64), np.empty(smpl), np.empty(smpl)
+    m = L.pydyn_chandrasekhar(pp, smpl, len(a), len(s), *map(_addr, X), _addr(s), _addr(z), float(kalman_tol), _addr(det), _addr(q))
+    return None if m < 0 else (m, det, q)
 
 
 def kalman_lik(pp, det, q, kk, ts, start, log2pi):
@@ -700,10 +720,11 @@ def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v
     return st, tf.value
 
 
-def smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat):
+def smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat,
+                       QQpath=None):
     """The stationary phase of ``smoother._smoother_multivariate`` in the faster order of ``_ckernels/regroup.c`` (equal up to rounding): 0,
     422, or None when the other kernels have to run.  With ``L`` None the backward pass runs too (it needs no ``L``, and the smoothed state
-    uncertainty is not wanted); otherwise only the forward pass, which fills ``L``."""
+    uncertainty is not wanted); otherwise only the forward pass, which fills ``L``.  ``QQpath`` (smpl + 1, n, n): heteroskedastic_filter."""
     _check(a, P, atilde, v, iF, L, aK, PK, r, alphahat, etahat)
     pp, smpl = Y.shape
     n = T.shape[0]
@@ -719,7 +740,10 @@ def smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde,
            v=(v, (smpl, pp)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, n, n)), aK=(aK, (nk, n, smpl + nk)), PK=(PK, (nk, n, n, smpl + nk)),
            QRt=(QRt, (ne, n)), r=(r, (smpl + 1, n)), alphahat=(alphahat, (smpl, n)), etahat=(etahat, (smpl, ne)))
     obs = _obs_mask(di_list, smpl, pp)
-    st = lb.pydyn_rg_smoother_fwd(n, pp, smpl, int(d), int(nk), _addr(T), _addr(z), _addr(QQ), _addr(H), _addr(Yt), _addr(obs),
+    if QQpath is not None:
+        QQpath = np.ascontiguousarray(QQpath, float)
+        _sizes("smoother_regrouped", QQpath=(QQpath, (smpl + 1, n, n)))
+    st = lb.pydyn_rg_smoother_fwd(n, pp, smpl, int(d), int(nk), _addr(T), _addr(z), _addr(QQ), _ptr(QQpath), _addr(H), _addr(Yt), _addr(obs),
                                   float(kalman_tol), *[_addr(x) for x in (a, P, atilde, v, iF)], _ptr(L), _addr(aK), _ptr(PK))
     if st == 3:
         return None
@@ -1912,6 +1936,22 @@ def csn_gradient(D1, nu, fast):
     return None if L.pydyn_csn_gradient(q, _addr(D), _addr(v), int(fast), _addr(der)) else der
 
 
+def csn_gradient_groups(L, Mp, q, E, zz, C, live):
+    """``skew_normal.gradient_ratio`` where the variables come in groups, one per period, whose covariances go through the states (``_ckernels/csn_ss.c``,
+    pydyn.skewed_kalman._smoother_moments).  First axis: the period; ``live``: which variables take part.  None when the dense code has to run."""
+    lib_ = _lib if _tried else lib()
+    if lib_ is None:
+        return None
+    T, ns, ne = L.shape[0], L.shape[1], zz.shape[1]
+    # each period's matrix column-major
+    F = [np.ascontiguousarray(x.transpose(0, 2, 1)) for x in (L, Mp, q, E)]
+    zz, C, live = np.ascontiguousarray(zz), np.ascontiguousarray(C), np.ascontiguousarray(live, dtype=np.uint8)
+    if not (np.isfinite(C).all() and np.isfinite(zz).all()):
+        return None
+    out = np.empty(ne * T)
+    return None if lib_.pydyn_csn_gradient_ss(T, ns, ne, *map(_addr, F), _addr(zz), _addr(C), _addr(live), _addr(out)) else out
+
+
 _gesvd = [None, {}, 0]            # the routine, {order: work space}, the largest number of skewness dimensions met
 
 
@@ -1949,11 +1989,13 @@ def _svd_work(fn, n):
     return k
 
 
-def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False):
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False,
+                  moments=False):
     """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
     leaves the filter (``"columns"`` where it does because of two skewness dimensions in Octave's mvncdf), or None when the Python code has to run.
     ``seen`` (as ``Y``): True where there is an observation, None for complete data;
-    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0."""
+    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0;
+    ``moments``: from the joint moments, without the inverse of the states' variance that Dynare's formulas take."""
     L = _lib if _tried else lib()
     if L is None:
         return None
@@ -1971,6 +2013,19 @@ def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, resc
         nseen = np.ascontiguousarray(seen.sum(axis=0), dtype=np.int32)
         rows = np.asfortranarray(np.argsort(~seen, axis=0, kind="stable"), dtype=np.int32)       # the observed ones first
     seen_at = [None if x is None else _addr(x) for x in (nseen, rows)]
+    if moments and cdf == 0:                           # the same filter in the space of the states (_ckernels/csn_ss.c)
+        W, Ce, nu = F2[3], F2[4], F2[5]
+        off = Ce - np.diag(np.diag(Ce))
+        # a normal shock: its skewness dimensions multiply both distribution functions by the same number
+        k = np.flatnonzero(W.any(axis=1) | off.any(axis=0) | off.any(axis=1))
+        s = np.flatnonzero(F[3].any(axis=0)).astype(np.int32)
+        if len(s):
+            G2 = [np.asfortranarray(x) for x in (F[3][:, s], W[k], Ce[np.ix_(k, k)], nu[k])]
+            st = L.pydyn_skewed_filter_ss(pp, smpl, n, len(s), len(k), _addr(F[0]), _addr(F[1]), _addr(F[2]), _addr(G2[0]), _addr(s), _addr(z), _addr(F2[0]),
+                                          int(predicted), *seen_at, _addr(F2[1]), _addr(F2[2]), *map(_addr, G2[1:]), kalman_tol,
+                                          int(bool(rescale)), prune_tol, _addr(lik), ctypes.addressof(top))
+            if st < 2:
+                return lik if st == 0 else False
     q = max(_gesvd[2], n + 8 * ne)
     lwork = _svd_work(fn, n)
     while True:
