@@ -176,12 +176,12 @@ def _complete_search(trans, d, i, beyond, error):
 
 def _message(trans, last):
     """The text of the last member's error; ``last``: the error, or the member's state."""
-    from .obc import OBCError
+    from .obc import OBCError, text_only
     if isinstance(last, tuple):
         try:
             _complete_search(trans, last[0], 0, last[1], True)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            last = exc
+            last = text_only(exc)
     if isinstance(last, OBCError):
         trans.h.annotate_horizon(last)
     return str(last)
@@ -205,7 +205,7 @@ def _rules(trans, obs):
 def _settle(trans, c, d, limit, last):
     """The complete search for the members that a period left open: those without a solution (it stops after more than ``limit``), and ``last`` or how to get
     the last error (see ``_message``)."""
-    from .obc import OBCError
+    from .obc import OBCError, text_only
     bad = []
     for j in range(c.nopen):
         i = int(d["open"][j])
@@ -214,7 +214,7 @@ def _settle(trans, c, d, limit, last):
         try:
             got = _complete_search(trans, d, i, beyond, False)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            err = exc
+            err = text_only(exc)
         if got is not None:
             d["wopen"][j], d["fopen"][j] = got
         else:
@@ -261,7 +261,7 @@ def step(trans, X, U):
     failed = d["failed"] != 0
     if failed.any():
         X[:, failed] = 0.0
-        return X, failed, d["flags"] != 0, lambda: _message(trans, last)
+        return X, failed, d["flags"] != 0, lambda trans: _message(trans, last)          # (kept by the transition: not to hold it)
     return X, None, d["flags"] != 0, ""
 
 

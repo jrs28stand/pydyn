@@ -2266,6 +2266,8 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
                                           or o in ("nostrict", "stochastic") or o.startswith(("exclude_eqs=", "include_eqs="))):
             raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>], -I<path>, "
                              "nostrict, stochastic, exclude_eqs= and include_eqs=; other options are keyword arguments of pydyn.dynare)")
+    from ._memory import collect_finished_runs
+    collect_finished_runs()
     p = Path(mod_file)
     if p.is_dir():
         if options:
