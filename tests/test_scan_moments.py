@@ -72,3 +72,11 @@ def test_messages_leave_the_numbers_and_a_plain_run_is_quiet(tmp_path):
 def test_sampler_options_without_sampling(tmp_path):
     _, said = mom(tmp_path, "irf_matching", opt=", mh_nblocks=2, mh_drop=0.3", priors=True)
     assert said == ["method_of_moments(mh_drop, mh_nblocks): no effect in Dynare 7.2 or in pydyn: there is no posterior sampling (mh_replic=0)"]
+
+
+def test_partial_information_names_drop_and_replic(tmp_path):
+    (tmp_path / "p.mod").write_text("var y z; varexo e; parameters b; b=0.9; model(linear); y=b*y(+1)+z; z=0.5*z(-1)+e; end;\n"
+                                    "shocks; var e; stderr 1; end; varobs y;\n"
+                                    "stoch_simul(partial_information, irf=4, drop=10, replic=10, nograph);\n")
+    with pytest.warns(UserWarning, match="does not use the options drop, replic with partial_information"):
+        pydyn.dynare(str(tmp_path / "p.mod"), quiet=True, nosave=True)
