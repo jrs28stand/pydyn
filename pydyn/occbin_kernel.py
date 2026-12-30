@@ -179,7 +179,7 @@ class _Opt(ctypes.Structure):
 
 
 class GiveUp(Exception):
-    """The Python code has to run."""
+    """The Python code has to run; the text: why, where the user can know or change something."""
 
 
 class Core:
@@ -408,7 +408,7 @@ def _options(sim):
     mx = sim["max_check_ahead_periods"]
     has_max = bool(np.isfinite(mx))
     if sim["maxit"] < 2 or has_max and mx < 1 or sim["reset_regime_in_new_period"]:
-        raise GiveUp                                     # (options under which the regime one period later is not the shifted one)
+        raise GiveUp("simul.reset_regime_in_new_period is on" if sim["reset_regime_in_new_period"] else "maxit or max_check_ahead_periods is very small")   # (options under which the regime one period later is not the shifted one)
     return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), int(has_max), int(mx) if has_max else 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
                 int(sim["periodic_solution_threshold"]), int(sim["periodic_solution_strict"]), 0, 0, 1, 0)
 
@@ -416,7 +416,8 @@ def _options(sim):
 class _Pkf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "one_state")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip", "cyc")] + [("log2pi", _d), ("tol", _d)])
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip", "cyc")] + [("log2pi", _d), ("tol", _d)]
+                + [(k, _i) for k in ("guess", "relax", "relax_tol", "predicted")])
 
 
 def _observed(data_index, last, pp):
@@ -436,8 +437,16 @@ class Pkf:
         o = ctx.o
         self.ob = ctx.ob                                 # (the core does not keep it)
         self.core = core(ctx.ob)
-        if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]):
-            raise GiveUp
+        predicted = not univariate and not o["likelihood.use_updated_regime"]
+        if self.core is None:
+            raise GiveUp(why_not(ctx.ob))
+        for k in ("IF_likelihood", "loss_function_regime_guess"):
+            if o["likelihood." + k] and not (univariate and k == "IF_likelihood"):
+                raise GiveUp(f"likelihood.{k} is on")
+        if predicted and self.core.exact:
+            raise GiveUp("likelihood.use_updated_regime is off, in Octave mode")
+        if predicted and o["filter.guess_regime"]:
+            raise GiveUp("likelihood.use_updated_regime is off and filter.guess_regime is on")
         pp, last = Y.shape
         too_large = pp > 32 if univariate else not self.core.exact and (pp > 32 or ctx.nexo > 64)
         if too_large:                        # occbin.c: OBS and the shocks of the fast update
@@ -445,7 +454,7 @@ class Pkf:
             warn_outer(f"the compiled OccBin filter does not take a model of this size ({pp} observed series, {ctx.nexo} "
                        f"shocks; its limits are {'32 series' if univariate else '32 series and 64 shocks'}), "
                        "so the filter runs in Python: the same results, much more slowly.", UserWarning)
-            raise GiveUp
+            raise GiveUp(f"the model is too large for it ({pp} observed series, {ctx.nexo} shocks)")
         nd, di = _observed(data_index, last, pp)
         z = np.argmax(ctx.Z != 0, axis=1).astype(np.int32)
         sel = np.zeros_like(ctx.Z)
@@ -472,7 +481,8 @@ class Pkf:
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
                       int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
-                      None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
+                      None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol),
+                      int(bool(o["filter.guess_regime"])), int(bool(o["filter.use_relaxation"])), int(o["filter.use_relaxation_tol_period"]), int(predicted))
         self.next = 1
 
     def run(self, t):
@@ -600,8 +610,10 @@ class Ivf:
         self.ob = ob                                     # (the core does not keep it)
         self.core = core(ob)
         T, nobs = data.shape
-        if self.core is None or not 1 <= nobs <= 32 or len(err_index) != nobs or len(obs_idx) != nobs:
-            raise GiveUp
+        if self.core is None:
+            raise GiveUp(why_not(ob))
+        if not 1 <= nobs <= 32 or len(err_index) != nobs or len(obs_idx) != nobs:
+            raise GiveUp(f"{nobs} observed series; the limit is 32")
         ints = [np.ascontiguousarray(x, np.int32) for x in (obs_idx, err_index)]
         data = _ck._contiguous(data)
         self.reg = np.zeros(T, np.int32)
@@ -619,7 +631,7 @@ class Ivf:
         c = self.core
         nb = solver.news if type(solver) is _nf.LCPFilterSolver else solver.rb if type(solver) is _nf.RegimeFilterSolver else None
         if nb is None or c.exact or solver.selection != "occbin" or solver.formulation == "hybrid":
-            raise GiveUp
+            raise GiveUp("Octave mode" if c.exact else "obc_selection other than 'occbin', or obc_formulation = 'hybrid'")
         if solver.formulation != "regime" and hasattr(nb, "Mo"):
             cache = nb.__dict__.setdefault("_ck_cache", {})
             s, Qm, q0 = _nk.lcp(nb.Mo, nb.n_c * nb.T, nb._mscale, cache), nb.Qm, nb.q0

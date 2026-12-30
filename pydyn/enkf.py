@@ -646,6 +646,7 @@ class EnKFResult:
     binding_share: np.ndarray = None        # (T, n_c) share of members at the bound (forecast)
     last_error: str = ""
     store: dict = None                      # ensembles for the smoother
+    route: str = ""                         # which code ran: "compiled" or "Python: <why>"
 
     @property
     def log_likelihood(self):
@@ -725,9 +726,11 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             and s["density"] == "gaussian" and not s["clip"] > 0 and not s["unbiased"] and not s["rotation"]):
         res = _compiled_filter(trans, Y, H, rootQ if path is None else _roots(path), s, draws, rows, presample, store, means)
         if res is not None:
+            res.route = "compiled"
             if type(res) is _Lean:
                 res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows, path=path)
             return res
+    why = _why_python(trans, s, same, injected)
     lean = (not means and not store and not injected and s["density"] == "gaussian" and s["update"] == "sqrt" and not s["unbiased"]
             and _rl.regroup() and type(trans) is SecondOrderTransition
             and rows.size > 0 and rows.min() >= 2 * trans.n and all(type(x[0]) is SecondOrderTransition for x in path or ()))
@@ -747,6 +750,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     dim = X.shape[0]
     lik = np.zeros(T)
     res = (_Lean if lean else EnKFResult)(0.0, lik, np.empty((T, dim)), np.empty((T, dim)))
+    res.route = "Python: " + why
     if lean:
         res._again = lambda: enkf_filter(full, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=every, singular_tol=singular_tol, path=kept_path)
     share = np.zeros((T, getattr(trans, "n_c", 0)))
@@ -904,6 +908,23 @@ def _roots(path):
         if id(x) not in made:
             made[id(x)] = sym_root(x[1])
     return np.array([made[id(x)] for x in path])
+
+
+def _why_python(trans, s, same, injected) -> str:
+    """Why ``enkf_filter`` does not run ``enkf_kernel``."""
+    if type(trans) is OccbinTransition:
+        return "obc_method = 'occbin' solves every member separately"
+    if not isinstance(trans, EngineTransition):
+        return "there is no compiled filter for a model without constraints"
+    from .obc_kernel import off
+    if not _rl.regroup():
+        return off()
+    left = [text for text, on in (("enkf_update = 'perturbed'", s["update"] != "sqrt"), (f"enkf_density = '{s['density']}'", s["density"] != "gaussian"),
+                                  (f"enkf_clip = {s['clip']:g}", s["clip"] > 0), ("enkf_unbiased is on", s["unbiased"]), ("enkf_rotation is on", s["rotation"]),
+                                  ("the decision rules change between periods", not same), ("random numbers from outside", bool(injected))) if on]
+    if left:
+        return "obc_" * left[0].startswith("enkf_") + left[0]
+    return getattr(trans, "declined", "") or "the observed series are not among the variables that it follows"
 
 
 def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):

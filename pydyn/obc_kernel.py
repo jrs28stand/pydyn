@@ -185,6 +185,16 @@ def regime(rb):
     return rb._ck_solver
 
 
+def off() -> str:
+    """Why :func:`library` gives None."""
+    if _rl.exact():
+        return "Octave mode"
+    for k in ("PYDYN_REGROUP", "PYDYN_OBC_KERNEL", "PYDYN_CKERNEL"):
+        if os.environ.get(k) == "0":
+            return f"{k}=0"
+    return "the compiled kernels are not available"
+
+
 def why_not(h) -> str:
     """In words, why there is no compiled solver for the transition ``h`` (after ``lcp`` or ``regime`` gave None)."""
     if library() is None:
@@ -331,10 +341,12 @@ def search(loc):
     """The :class:`Search` of an ``obc_pf._Local``, or None."""
     L = library()
     if L is None or loc.k > MAX_DIM or loc.V0o.shape[0] > MAX_DIM or loc.k < 1 or loc.tr.n_c != 1:
+        loc.tr.declined = off() if L is None else f"{loc.V0o.shape[0]} observed series and {loc.k} shocks; the limit is {MAX_DIM} for each"
         return None
     try:
         return Search(loc, L)
     except NotImplementedError:
+        loc.tr.declined = "the compiled solver of the constraints is not available for this model" + why_not(loc.h)
         return None
 
 

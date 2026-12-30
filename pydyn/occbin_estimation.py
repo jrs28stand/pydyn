@@ -41,6 +41,10 @@ _LOGLINEAR_REFUSAL = (
                     "lb jumps to 85.3 against 0.70 in levels, 0.0082 steady state in levels but -4.81 logged)")
 
 
+class SlowRouteWarning(UserWarning):
+    """A filter runs in Python where compiled code exists: the same result, more slowly."""
+
+
 class OccbinEstimation(Estimation):
     """Bayesian or maximum-likelihood estimation of an OccBin model.
 
@@ -420,16 +424,17 @@ class OccbinEstimation(Estimation):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)", 43)
         if self.obc_filter == "enkf" and not self.inversion_filter:
             from . import enkf_estimation
-            return enkf_estimation.run(self, theta, means=periods)
+            return self._took(enkf_estimation.run(self, theta, means=periods), "ensemble filter")
         if self.obc_filter == "particle" and not self.inversion_filter:
             from . import obc_pf
-            return obc_pf.run(self, theta, periods)
+            return self._took(obc_pf.run(self, theta, periods), "particle filter")
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
                                        solver=solver, check=False, **self._rng_kw())
             ivf.occbin = ob
+            self._took(ivf, "inversion filter")
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
                 extra = f"; news solver: {ivf.failure_info['primary']} ({ivf.failure_info['advice']})" if ivf.failure_info else ""
@@ -478,6 +483,8 @@ class OccbinEstimation(Estimation):
         res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
+        if filt is _of.piecewise_kalman_filter:
+            self._took(res, "piecewise Kalman filter")
         self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
@@ -486,6 +493,21 @@ class OccbinEstimation(Estimation):
             raise _Rejected("the likelihood is NaN or Inf (info 320)", 320, 0.1)
         if filt is _of.piecewise_kalman_filter and not res.rejected_at:
             self._periodic_counts.add(bool(len(res.periodic_periods)))
+        return res
+
+    #: which code the last run of the likelihood filter used: "compiled", "compiled (1 of 120 periods in Python)" or "Python: <why>"
+    last_route = ""
+
+    def _took(self, res, name):
+        """Keep the result's ``route``; say once per model and reason that a filter runs in Python, much more slowly than it could."""
+        self.last_route = route = res.route
+        if route.startswith("Python: ") and not route.startswith(("Python: PYDYN_", "Python: Octave mode", "Python: the compiled kernels", "Python: obc_method")):
+            said = self.model.__dict__.setdefault("_routes_said", set())
+            if (name, route) not in said and len(said) < 5:
+                said.add((name, route))
+                from .dynare_bugs import warn_outer
+                warn_outer(f"The {name} runs in Python and not in the compiled code, which is several times faster. The reason: {route[8:]}. This changes the time only, not "
+                           "the result. (est.last_route says which code ran.)", SlowRouteWarning)
         return res
 
     def _explosion(self, ob):

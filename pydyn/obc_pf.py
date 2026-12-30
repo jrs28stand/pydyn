@@ -88,6 +88,7 @@ class ParticleResult:
     unguided: np.ndarray = None             # (T,) weight of the particles for which the search found nothing on either side
     shock_size: np.ndarray = None           # (T,) filtered mean of z'z / k (standardised shocks): 1 on average if all is well
     filters: np.ndarray = None              # log likelihood of each filter (``average_filters``), else None
+    route: str = ""                         # which code ran: "compiled" or "Python: <why>" (the search and the solutions, not the loop over the periods)
     lumped: list = field(default_factory=list)              # windows (a, b) whose likelihood is known in total only (``periods=False``)
 
     def hide(self):
@@ -1014,6 +1015,8 @@ def run(est, theta, periods=True):
         raise _Rejected(f"particle filter: period {worst[0]}: {worst[1]} of {s['particles']} draws have no solution "
                         f"(obc_pf_max_failures = {s['max_failures']:g})" if many else
                         "particle filter: the likelihood is zero", 320, 0.1)
+    declined = trans.__dict__.get("declined", "")
+    route = "Python: " + declined if declined else "compiled"
     if M == 1:
         res = results[0]
     else:
@@ -1022,5 +1025,5 @@ def run(est, theta, periods=True):
     _warn(res)
     res.hide()
     res.LIK, res.lik = -res.log_likelihood, -res.lik
-    res.transition, res.occbin, res.data = trans, ob, Y
+    res.transition, res.occbin, res.data, res.route = trans, ob, Y, route
     return res

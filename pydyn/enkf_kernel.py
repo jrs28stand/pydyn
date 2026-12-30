@@ -268,6 +268,7 @@ def step(trans, X, U):
         return None
     rules = _rules(trans, ())
     if not rules.ok:
+        trans.declined = rules.why
         return None
     n, dim, nws, nc, ns = trans.n, trans.dim, h.nws, h.n_c, len(h.ist)
     X = np.array(X, float, order="C")
@@ -304,12 +305,16 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     N, (p, T) = draws.N, Y.shape
     ns, nx = len(h.ist), trans.n_exo
     if L is None or not _plain(trans) or N <= ns + nx + 2 or not T or not p:
+        trans.declined = _ok.off() if L is None else "cubature or a replaced method" if not _plain(trans) else \
+            f"obc_enkf_members = {N} is too few for {ns} states and {nx} shocks (it takes {ns + nx + 3} or more)" if N <= ns + nx + 2 else "no data"
         return None
     rules = _rules(trans, obs)
     if not rules.ok:
+        trans.declined = rules.why
         return None
     X = np.ascontiguousarray(trans.initial(draws), float)
     if not np.isfinite(X).all():
+        trans.declined = "the ensemble before the first period is not finite"
         return None
     n, dim, nws, nc = trans.n, trans.dim, h.nws, h.n_c
     c = _Filter(N=N, T=T, p=p, orth=int(s["orthogonal"]), dim=dim if everything else 0, manyq=int(np.ndim(rootQ) == 3), **rules.dims)

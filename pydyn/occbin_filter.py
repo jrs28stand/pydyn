@@ -656,14 +656,16 @@ class InversionFilterResult:
     error_code: int = 0
     error_period: int = 0
     failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
+    route: str = ""                      # which code ran, as PKFResult.route
 
 
-def _compiled_ivf(solver, *args):
-    """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None."""
+def _compiled_ivf(why, solver, *args):
+    """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None and the reason in the list ``why``."""
     from . import occbin_kernel as _ok
     try:
         return _ok.Ivf(*args, news=None if type(solver) is _Solver else solver)
-    except _ok.GiveUp:
+    except _ok.GiveUp as exc:
+        why.append(str(exc) or "the model or the news solver")
         return None
 
 
@@ -734,13 +736,19 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
             return out
         return match
 
-    compiled = _compiled_ivf(solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
+    why, by_hand = [], [0]
+
+    def done(*a):
+        route = "Python: " + why[0] if why else "compiled" + (f" ({by_hand[0]} of {T} periods in Python)" if by_hand[0] else "")
+        return InversionFilterResult(*a, **dict(route=route))
+
+    compiled = _compiled_ivf(why, solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
     todo = skip = 0
     for t in range(T):
         if compiled is not None and t >= todo:
             nxt, code, at = compiled.run(t, init, regimes)
             if code:
-                return InversionFilterResult(errs, resids, Emat, stateval, regimes, code, at + 1)
+                return done(errs, resids, Emat, stateval, regimes, code, at + 1)
             if nxt >= T:
                 break
             if nxt > t:
@@ -748,9 +756,11 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
             todo = nxt + 1                                     # the kernel goes on after the period done here
             if compiled.stopped:
                 compiled = None
+                why.append(f"from period {nxt + 1} on, numbers that the compiled code does not take")
             skip = nxt
         if t < skip:
             continue
+        by_hand[0] += 1
         inan = ~np.isnan(data[t])
         cur = data[t, inan]
         oi, ep = obs_idx[inan], err_index[inan]
@@ -764,21 +774,21 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
         else:
             x, rc = csolve(lambda e: match(e)[0], x0, lambda e: match(e)[:2], tolf, maxit_solve, _Draws())
         if rc != 0:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
+            return done(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         errs[t, inan] = x
         r_, _, state, E, res = match(x)
         if res is None:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
+            return done(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         resids[t, inan] = r_
         stateval[t] = state
         Emat[t][:, inan] = E
         init = state
         regimes.append(res.regimes[0])
         if np.max(np.abs(x), initial=0.0) > 1e8:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 306, t + 1)
+            return done(errs, resids, Emat, stateval, regimes, 306, t + 1)
         if np.max(np.abs(resids[t]), initial=0.0) > 1e-3:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 303, t + 1)
-    return InversionFilterResult(errs, resids, Emat, stateval, regimes)
+            return done(errs, resids, Emat, stateval, regimes, 303, t + 1)
+    return done(errs, resids, Emat, stateval, regimes)
 
 
 def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, err_index, presample=0, Qvec=None):
@@ -1386,6 +1396,9 @@ class PKFResult:
     #: the periods (from 1) whose accepted regime search cycled (filter.periodic_solution); not in Dynare's oo_
     periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
+    #: which code ran: "compiled", "compiled (3 of 120 periods in Python)" or "Python: <why>"
+    route: str = ""
+
     def quarters_at_bound(self) -> np.ndarray:
         """``(periods, constraints)``: in how many periods, from each period on, the constraint is expected to bind (the
         regime the filter settled on for that period; 0: not expected to bind)."""
@@ -1560,8 +1573,13 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
 
     def fail(code, t):
         out = PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
-        out.ainit, out.Pinit = ainit, Pinit
+        out.ainit, out.Pinit, out.route = ainit, Pinit, route()
         return out
+
+    def route():
+        if why:
+            return "Python: " + why
+        return "compiled" + (f" ({by_hand} of {last} periods in Python)" if by_hand else "")
 
     ainit = Pinit = None
     d = 0
@@ -1588,16 +1606,23 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     def rejected(upto):
         lik_ub = likUB
         out = PKFResult(_seqsum_half(lik_ub, presample), 0.5 * lik_ub, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
-        out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
+        out.ainit, out.Pinit, out.aK, out.rejected_at, out.route = ainit, Pinit, aK, upto, route()
         return out
     compiled = None
-    if fpou == 1 and use_updated and likUB is None and ctx.Qv is None and nk == 1 and not want_PK and not o["filter.guess_regime"]:
+    #: why the Python code runs, and the number of periods it did where the compiled code runs
+    why = ("the forecast steps beyond one period (filter_step_ahead)" if nk != 1 or want_PK else "" if ctx.Qv is None else "heteroskedastic_filter")
+    if fpou != 1:
+        why = f"first_period_occbin_update = {fpou}"
+    elif likUB is not None:
+        why = "the check that rejects a point early (fast_likelihood_evaluation_for_rejection)"
+    by_hand = 0
+    if not why:
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
                                                                        Fi=Fi, Ki=Ki, cyc=cyc), univariate, check_inf, trace)
-        except _ok.GiveUp:
-            pass
+        except _ok.GiveUp as exc:
+            why = str(exc) or "the model"
     for t in range(d + 1, last + 1):          # 1-based as in Dynare
         i = t - 1
         if compiled is not None and t >= compiled.next:
@@ -1605,8 +1630,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 ainit, Pinit = a.copy(), P.copy()
             try:
                 nxt = compiled.run(t)
-            except _ok.GiveUp:
+            except _ok.GiveUp as exc:
                 nxt, compiled = compiled.stop(), None
+                why = str(exc) or f"from period {nxt} on, numbers that the compiled code does not take"
             else:
                 compiled.next = nxt + 1
             if nxt > last:
@@ -1621,6 +1647,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             todo = nxt
         if t < todo:
             continue
+        by_hand += 1
         if likUB is not None and t > 1:
             likUB[t - 2] = lik[t - 2]
             if -_seqsum_half(likUB, presample) < base_value:
@@ -1744,7 +1771,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 try:
                     compiled.done(t)
                 except _ok.GiveUp:            # a regime that is not a node of the trie
-                    compiled = None
+                    compiled, why = None, f"from period {t + 1} on, a regime whose last spell binds"
                     todo = t + 1
     if likUB is not None:
         likUB[last - 1] = lik[last - 1]
@@ -1754,7 +1781,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     lik = 0.5 * lik
     LIK = float(np.sum(lik[presample:]))
     out = PKFResult(LIK, lik, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
-    out.ainit, out.Pinit, out.aK = ainit, Pinit, aK
+    out.ainit, out.Pinit, out.aK, out.route = ainit, Pinit, aK, route()
     if aKk is not None and nk == 1:          # the one-step forecasts (also the compiled periods)
         aKk = aK[None].copy()
     out.aKk, out.PKk, out.Pnext = aKk, PKk, P

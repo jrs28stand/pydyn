@@ -958,6 +958,7 @@ typedef struct {
     int *reg, *trip;                                     /* trip (or NULL): last x 4, the regimes of t, t+1, t+2 after the update and the rule of t+1 */
     int *cyc;                                            /* 1 in the periods whose accepted regime search cycled */
     double log2pi, tol;
+    int guess, relax, relax_tol, predicted;              /* filter.guess_regime, use_relaxation, its tolerance; 1: likelihood.use_updated_regime = 0 */
 } pkf_t;
 
 /* what one update needs (occbin_filter._Step) */
@@ -972,7 +973,8 @@ typedef struct {
 /* the result of one update */
 typedef struct { double *a1, *P1, *P, *v, *eta, *alpha, *F, *K, lik; } upd_t;
 
-typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; int cycled; } algo_t;
+typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; int cycled;
+    double lik0; int reached; } algo_t;                  /* of the first update; the last regime found, also when the search fails */
 
 typedef struct { double *w; int *rs; } fast_t;
 
@@ -1549,14 +1551,14 @@ static int upd_rule(const alg_t *z, int node, upd_t *u)
 static int next_node(const occ_t *o, int node) { return o->nd[node].parent < 0 ? 0 : o->nd[node].parent; }
 
 /* kalman_update_algo_1.m (occbin_filter._algo): ng = 0: from the linear model (T2 = NULL).  Otherwise regimes0 = g: from the matrices T2, R2,
- * C2, or (T2 = NULL, guess_regime) from the rule of g[0].  0: q filled; Dynare's error code; PYTHON or a negative status */
-static int algo(const alg_t *z, int ng, const int *g, const double *T2, const double *R2, const double *C2, algo_t *q)
+ * C2, or (T2 = NULL, guess_regime) from the rule of g[0].  given: the regimes0 (ng = 0: the linear model's) are the solver's first guess.  0: q filled; Dynare's error code; PYTHON or a negative status */
+static int algo(const alg_t *z, int ng, const int *g, const double *T2, const double *R2, const double *C2, int given, algo_t *q)
 {
     occ_t *o = z->o; const pkf_t *c = z->c; run_t *r = z->r;
     const int M = c->sim.maxit;
     int st, periods = c->periods, niter = 1, was, gg[3] = {0, 0, 0};
     double *y0 = z->y0;
-    q->lik = INFINITY;
+    q->lik = INFINITY; q->reached = 0;
     if (ng && !T2) {
         gg[0] = g[0]; gg[1] = next_node(o, gg[0]); gg[2] = next_node(o, gg[1]);
         if ((st = ensure(o, gg[0])) < 0) return st;
@@ -1566,10 +1568,12 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
     } else {
         if (ng) { gg[0] = g[0]; gg[1] = g[1]; }
         if (upd(z, T2, R2, C2, &q->up)) return PYTHON;
-        st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
-        if (st > PYTHON) st = solve_from(o, c, r, q->up.alpha, q->up.eta, ng ? 2 : 3, gg, periods, M, y0, q);
+        q->lik0 = q->up.lik;
+        st = given ? solve_from(o, c, r, q->up.alpha, q->up.eta, 3, gg, periods, M, y0, q) : solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
+        if (st > PYTHON) st = given ? solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q) : solve_from(o, c, r, q->up.alpha, q->up.eta, ng ? 2 : 3, gg, periods, M, y0, q);
     }
     if (st) return st;
+    q->reached = q->regs[0];
     was = gg[0];
     z->hist[0] = was; z->lh[0] = q->up.lik;
     int again = 0;
@@ -1583,6 +1587,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
         st = solve_from(o, c, r, q->up.alpha, q->up.eta, 1, before, periods, M, y0, q);
         if (st > PYTHON && !c->uni) st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
         if (st) return st;
+        q->reached = q->regs[0];
         was = before[0];
         int hit = -1;
         for (int h = 0; h < niter - 1 && hit < 0; h++) if (z->hist[h] == q->regs[0]) hit = h;
@@ -1620,38 +1625,84 @@ static void mark(uint8_t *b, int kind, int k, int j)
     for (int i = kind == 1 ? 4 : 0; i < (kind == 1 ? 4 : 0) + 4 * k; i++) b[i] |= (uint8_t)(1 << j);
 }
 
-typedef struct { int n; double lik[4]; int reg[4]; } found_t;
-static void add(found_t *f, double lik, int reg) { if (f->n < 4) { f->lik[f->n] = lik; f->reg[f->n++] = reg; } }
+enum { FOUND = 256 };
+typedef struct { int n; double lik[FOUND]; int reg[FOUND]; } found_t;
+static void add(found_t *f, double lik, int reg) { if (f->n < FOUND) { f->lik[f->n] = lik; f->reg[f->n++] = reg; } }
+static int among(const found_t *f, int reg) { for (int j = 0; j < f->n; j++) if (f->reg[j] == reg) return 1; return 0; }
+/* the start of the last regime of constraint j (map_regime.m): 1 plus the last period in which it binds */
+static int last_start(const occ_t *o, int node, int j)
+{
+    int s = 1;
+    for (int t = 1; o->nd[node].parent >= 0; node = o->nd[node].parent, t++) if (o->nd[node].code >> j & 1) s = t + 1;
+    return s;
+}
 static int same_regs(const algo_t *a, const algo_t *b) { return !memcmp(a->regs, b->regs, sizeof a->regs); }
 
-/* kalman_update_engine.m (occbin_filter._engine) without relaxation and loss function; b: 4 records.  0: *best_ and *lik; Dynare's error
+/* kalman_update_engine.m (occbin_filter._engine) without the loss function; b: 4 records.  0: *best_ and *lik; Dynare's error
  * code, PYTHON or a negative status */
 static int engine(const alg_t *z, int t, const double *T0, const double *R0, const double *C0, const double *T2, const double *R2,
-                  const double *C2, algo_t **b, algo_t **best_, double *lik)
+                  const double *C2, algo_t **b, algo_t **best_, double *lik, double *predicted)
 {
     occ_t *o = z->o; const pkf_t *c = z->c;
     const int g[2] = {c->reg[z->i], c->reg[z->i + 1]}, base = !g[0] && !g[1];
     algo_t *best = b[0], *alt = b[1], *use = NULL, *w;
-    found_t f = {0, {0.0}, {0}};
+    found_t f;
+    f.n = 0;
     int info0, info1, info2 = 1;
+#define PAIR(q_) (c->guess ? algo(z, 1, g, NULL, NULL, NULL, 1, q_) : algo(z, 2, g, T2, R2, C2, 0, q_))       /* from the predicted regimes */
 #define TRY(call_) do { st = (call_); if (st < 0 || st == PYTHON) return st; } while (0)
     int st;
-    TRY(algo(z, 0, NULL, T0, R0, C0, best));
+    TRY(algo(z, 0, NULL, T0, R0, C0, c->guess, best));
+    *predicted = best->lik0;
     int flag = info0 = info1 = st;
     if (!st) add(&f, best->lik, best->regs[0]);
     if (info0) {
-        if (!base) { TRY(algo(z, 2, g, T2, R2, C2, best)); flag = info1 = st; if (!st) add(&f, best->lik, best->regs[0]); }
+        if (!base) { TRY(PAIR(best)); if (!c->guess) *predicted = best->lik0; flag = info1 = st; if (!st) add(&f, best->lik, best->regs[0]); }
     } else if (!base) {
-        TRY(algo(z, 2, g, T2, R2, C2, alt));
+        TRY(PAIR(alt));
+        if (!c->guess) *predicted = alt->lik0;
         info1 = st;
         if (!st && !same_regs(alt, best)) add(&f, alt->lik, alt->regs[0]);
         if (!st && alt->lik < best->lik) { w = best; best = alt; alt = w; }
     } else if (t <= c->n_extra) return PYTHON;
     if (t >= c->first_binding) {
-        if ((c->brute && info0 && info1) || (c->brute_extra && (info0 || info1))) {
+        int relaxed = 0, which = 0, diff = 0;
+        if (c->relax && !flag && f.n == 1) for (int j = 0; j < o->k; j++) {
+            const int d = last_start(o, best->regs[0], j) - last_start(o, g[0], j);
+            if (!j || d > diff) { diff = d; which = j; }
+        }
+        if (c->relax && diff > c->relax_tol) {           /* filter.use_relaxation: shorter and shorter spells as long as the guess is confirmed */
+            algo_t *q = b[2];
+            int now = best->regs[0], same = 1;
+            relaxed = 1;
+            while (same) {
+                const int s = last_start(o, now, which), L = o->nd[now].len + 1, bit = 1 << which;
+                if (s <= 1) break;
+                uint8_t *buf = (uint8_t *)xmalloc((size_t)L);
+                memset(buf, 0, (size_t)L);
+                rows_of(o, now, buf);
+                buf[s - 2] &= (uint8_t)~bit;             /* the last period of the spell; one of a single period moves forward */
+                int merged = 0;
+                if (s > 2 && !(buf[s - 3] & bit)) { buf[s - 3] |= (uint8_t)bit; merged = s == 3 || buf[s - 4] & bit; }
+                int nd = find(o, buf, L);
+                free(buf);
+                double l = INFINITY;
+                st = TOO_LARGE; q->reached = 0;
+                if (nd >= 0) TRY(algo(z, 1, &nd, NULL, NULL, NULL, 1, q));
+                else if (nd != EXPLODED) return nd;
+                if (!st) l = q->lik;
+                if (f.n == FOUND) return PYTHON;
+                now = q->reached;
+                if (!among(&f, now)) add(&f, l, now);
+                same = nd == now && !merged;
+                if (!st && l < best->lik) { w = best; best = q; q = w; }
+            }
+        }
+        if ((c->brute && !relaxed && info0 && info1) || (c->brute_extra && (info0 || info1))) {
             uint8_t buf[32];
-            algo_t *q = b[2], *q2 = b[3];
-#define GUESS(q_) do { int nd_ = find(o, buf, 32); if (nd_ == EXPLODED) { info2 = TOO_LARGE; break; } if (nd_ < 0) return nd_; TRY(algo(z, 1, &nd_, NULL, NULL, NULL, q_)); info2 = st; } while (0)
+            algo_t *q = NULL, *q2 = NULL;                /* two records that are free */
+            for (int j = 3; j >= 0; j--) if (b[j] != best) { if (!q2) q2 = b[j]; else if (!q) q = b[j]; }
+#define GUESS(q_) do { int nd_ = find(o, buf, 32); if (nd_ == EXPLODED) { info2 = TOO_LARGE; break; } if (nd_ < 0) return nd_; TRY(algo(z, 1, &nd_, NULL, NULL, NULL, 1, q_)); info2 = st; } while (0)
             if (o->k == 1) {
                 for (int kk = 1; kk < 6; kk++) {
                     memset(buf, 0, 32); mark(buf, 1, kk, 0);
@@ -1677,9 +1728,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
                 }
             }
             if (!info2 && use) {
-                int known = 0;
-                for (int j = 0; j < f.n; j++) known |= f.reg[j] == use->regs[0];
-                if (!known) add(&f, use->lik, use->regs[0]);
+                if (!among(&f, use->regs[0])) add(&f, use->lik, use->regs[0]);
                 if (use->lik < (flag ? INFINITY : best->lik)) { best = use; flag = 0; }
             }
         }
@@ -1699,6 +1748,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
     }
     return 0;
 #undef TRY
+#undef PAIR
 #undef GUESS
 }
 
@@ -1766,14 +1816,15 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         if (c->uni) { s.F1 = c->Fi + (i ? i - 1 : 0); s.K1 = c->Ki + (size_t)(i ? i - 1 : 0) * (size_t)(mm * pp); }
         else if (o->exact ? step_exact(o, c, &s, w, o->piv) : step_fast(c, &s)) { ret = t; break; }
         const double *T2 = c->TT + (size_t)i * A, *R2 = c->RR + i * mm * nx, *C2 = c->CC + i * mm;
-        double lik = 0.0;
+        double lik = 0.0, predicted = 0.0;
+        if (c->predicted && (!fast || i == 0)) { ret = t; break; }       /* (the first period: the given covariance is that of the period before) */
         if (fast && (c->reg[i] || c->reg[i + 1])) {
             for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) Tg[l * mm + j] = T2[j * mm + rs[l]];
             for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) Rg[l * mm + j] = R2[j * nx + l];
             T2 = Tg; R2 = Rg;
         }
         z.i = i; z.s = s;
-        ret = engine(&z, t, T0, R0, Cb, T2, R2, C2, xs, &best, &lik);
+        ret = engine(&z, t, T0, R0, Cb, T2, R2, C2, xs, &best, &lik, &predicted);
         if (ret < 0) break;
         if (ret == PYTHON) { ret = t; break; }
         if (ret) { *code = ret; ret = t; break; }
@@ -1790,7 +1841,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
             c->a0[j * last + i] = a; c->aK[j * (last + 1) + up] = b; c->a1[j * (last + 1) + i] = best->up.a1[j]; c->a1[j * (last + 1) + up] = b;
         }
         if (bad) { ret = t; break; }
-        c->lik[i] = lik;
+        c->lik[i] = c->predicted ? predicted : lik;
         c->cyc[i] = best->cycled;
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
         if (c->trip) { for (int j = 0; j < 3; j++) c->trip[4 * i + j] = best->regs[j]; c->trip[4 * i + 3] = next_node(o, best->node); }
@@ -1883,9 +1934,10 @@ static int particle(work_t *q, const part_t *a, const double *yhat, algo_t **bes
 {
     alg_t *z = &q->z;
     z->s.ap = z->s.a11 = yhat;
-    int st = algo(z, 1, &a->guess, NULL, NULL, NULL, q->xs[0]);
+    double unused;
+    int st = algo(z, 1, &a->guess, NULL, NULL, NULL, 1, q->xs[0]);
     if (!st) { *best = q->xs[0]; *lik = q->xs[0]->lik; }
-    else if (st > PYTHON) st = engine(z, a->i + 1, q->T0, q->R0, q->Cb, q->T2, q->R2, a->C2, q->xs, best, lik);
+    else if (st > PYTHON) st = engine(z, a->i + 1, q->T0, q->R0, q->Cb, q->T2, q->R2, a->C2, q->xs, best, lik, &unused);
     if (!st && isnan(*lik)) return PYTHON;
     if (!st && (*best)->cycled) q->c.cyc[a->i]++;        /* (work_open: q->c is a copy, cyc the shared array) */
     return st;
