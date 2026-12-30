@@ -18,6 +18,12 @@ pydyn used the library for every order >= 2. It now offers both, chosen by `pydy
   (`order2_rules`, `pydyn.moments.solve`, forecasts, optimal policy, the order-2 nonlinear estimation); OccBin/OBC call the library directly and
   are untouched.
 
+**Matrix products for larger models (30 December 2026).** In the default mode `second_order` (so `stoch_simul(order=2)`, method of moments and identification) solves the same equations from the
+same first-order solution by the matrix products of `pydyn/third_order.py` when the model has 12 states or more (`FROM_STATES`). Octave mode, smaller models and models with `varexo_det` keep
+Dynare's steps. So does `pydyn.dynare(..., order2_solver='dynare')` when it is given; `second_order(model, route='dynare' | 'products')` chooses for one call, and the
+result's `route` says which it was. `fuu` is stored either way. Relative differences 1e-14 and less on 22 models. Milliseconds, Dynare's steps against products: 7 states 0.8 / 0.9,
+12 states 1.6 / 0.75, 16 states 7.1 / 1.6, 56 states 264 / 32, 191 states 13,100 / 1,430.
+
 ## What was ported, what is Dynare's own code
 
 `dyn_second_order_solver.m` is ported line by line (`pydyn/second_order.py: dyn_second_order_solver`); the order-2 part of `stochastic_solvers.m`

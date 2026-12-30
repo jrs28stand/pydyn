@@ -170,6 +170,8 @@ class OccbinEstimation(Estimation):
             self.obc_order = _op.parse_order(native.get("obc_order", 1) if obc_order is None else obc_order)
             if self.obc_order == 3:
                 raise NotImplementedError("obc_order=3 is not available with obc_filter='enkf'")
+            if self.obc_order == 1 and ("obc_enkf_start_periods" in native or "obc_enkf_start_periods" in given):
+                raise ValueError("obc_enkf_start_periods needs obc_order=2: at order 1 the ensemble starts from the exact distribution, without a simulation")
             #: further arguments of pydyn.obc_ho.HigherOrderNews used by the ensemble filter
             self.enkf_news_options = {}
             if native.get("obc_cubature", False):

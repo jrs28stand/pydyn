@@ -173,3 +173,35 @@ def test_another_solution_is_declined(small_units, monkeypatch):
         warnings.simplefilter("ignore")
         e.log_likelihood(x)
     assert "two solutions of the model" in e.last_route
+
+
+# ------------------------------------------------------------------------------------------------ the size of the coefficients
+def test_scale_of_a_solution(small_units):
+    a, b = (pydyn.first_order(small_units[k]).scale for k in "ab")
+    assert a.large == {} and list(b.large) == ["f1"] and b.variable == "f1"
+    assert b.largest == pytest.approx(b.by_variable["f1"]) and b.by_variable["f1"] == pytest.approx(SCALE * a.by_variable["f1"], rel=1e-6)
+    assert b.median == pytest.approx(a.median, rel=1e-6) and set(a.by_variable) == set(small_units["a"].endo_names)
+    assert pydyn.Occbin(small_units["b"]).scale.variable == "f1"
+
+
+def test_order_two_ensemble_filter_names_large_variables(small_units):
+    for k, m in small_units.items():
+        e, x = _estimation(m, "occest_nkm", False, obc_filter="enkf", obc_method="news", obc_order=2)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            e.log_likelihood(x)
+            e.log_likelihood(x * 1.0001)
+        said = [str(i.message) for i in w if "order 2" in str(i.message)]
+        assert len(said) == (k == "b") and (k == "a" or "f1 (" in said[0])
+
+
+def test_start_periods(models):                                                   # noqa: F811
+    """obc_enkf_start_periods: the simulation of the start at order 2."""
+    m, v = models["occest_nkm"], []
+    for kw in ({}, {"obc_enkf_start_periods": 200}, {"obc_enkf_start_periods": 20}):
+        e, x = _estimation(m, "occest_nkm", False, obc_filter="enkf", obc_method="news", obc_order=2, **kw)
+        v.append(e.log_likelihood(x))
+    assert v[0] == v[1] != v[2] and abs(v[2] - v[0]) < 2
+    for bad in (dict(obc_enkf_start_periods=20), dict(obc_order=2, obc_enkf_start_periods=0)):
+        with pytest.raises(ValueError, match="start_periods"):
+            _estimation(m, "occest_nkm", False, obc_filter="enkf", obc_method="news", **bad)

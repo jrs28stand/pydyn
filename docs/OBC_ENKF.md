@@ -57,7 +57,8 @@ likelihood. The defaults of existing runs are unchanged.
 | `clip` | 0 (off) | Pulls in members far outside the 2.5–97.5% range. Try it if results get worse with more members. |
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
-| `burnin` | 0 | Extra constrained periods before the sample. |
+| `burnin` | 0 | Extra constrained periods before the sample. It adds periods; it does not shorten the simulation of the start at order 2 (`start_periods`). |
+| `start_periods` | 200 | Order 2 only: periods without the bound that are simulated to draw the first ensemble. The first-order states start from their exact distribution, the second-order ones at their mean; these periods spread them out. Fewer cost less: with 52 states and 23 shocks the 200 periods took 0.64 of 1.65 seconds of a likelihood. On NKM 20 periods in place of 200 moved the log likelihood by at most 0.10 (its sd over seeds: 0.19), 1 period by 0.28. With strong second-order terms and slow states it matters much more: on a Smets-Wouters model with products in five equations 100 periods moved it by 14 on average, 20 by 142 (sd over seeds 7). Try your model before changing it. |
 | `initial_scale` | 1 | OBC models only: standard deviations of the starting distribution, relative to the unconditional one (0 to 1). With states near a unit root many starting members may have no solution at the bound, and the point is rejected; a smaller value avoids that. It changes the model's assumption about the start, and so the likelihood. |
 | `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. The NKM and bf figures with four steps are in docs/OBC_RECOVERY.md (study 1); the `importance` column of the first-order table below is older, measured with two. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
@@ -226,6 +227,15 @@ Seconds per likelihood, one core, order 1 unless stated:
 
 For comparison: NKM piecewise Kalman 0.21, inversion 0.16; bf 0.09 and 0.14. The smoother at N=400 takes about 1.5 to 2.5
 times a likelihood. bf was slow partly because a batch with a failing member was split and solved again to find it (no longer in the default mode).
+
+**Variables in very small units (30 December 2026).** The compiled code used to decline a model whose coefficients are large, without saying so, and the filter ran 3 to 6 times
+slower. It compares two solutions of the model, which come from different factorisations and differ in proportion to the largest coefficient. The comparison is now made in standard
+deviations of the variables, and at order 1 there is only one solution (the one OccBin uses), so that nothing differs. `last_route` says which code ran and why.
+
+A variable in units 100,000 times smaller than the others still costs digits: the starting ensemble needs the square root of the states' covariance matrix, whose entries then span 10 to 12
+orders of magnitude. On the stand-in the log likelihood moved by 1e-2 at order 1 and 5e-4 at order 2 when a parameter moved by 1e-10, against 3e-6 in ordinary units. At order 2 pydyn
+names such variables once (coefficients above 10,000 times those of the median variable). Divide them by a constant, for instance their steady state. `pydyn.first_order(model).scale` (also
+`Occbin.scale`) holds the largest coefficient, its variable, and all variables' sizes.
 
 ## Shock variances that change (`heteroskedastic_shocks`, 30 December 2026)
 

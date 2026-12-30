@@ -2584,6 +2584,16 @@ class Estimation:
         J[rows, cols] = re
         return J
 
+    def _note_fast_filter(self, unused):
+        """fast_kalman_filter, once per model: ``unused``, why it has no effect here (as in Dynare), or that it brings no speed."""
+        if self.model.__dict__.get("_fast_filter_said"):
+            return
+        self.model._fast_filter_said = True
+        from .dynare_bugs import warn_outer
+        warn_outer(f"fast_kalman_filter has no effect: {unused}, so the ordinary Kalman filter runs, as in Dynare." if unused else
+                   "fast_kalman_filter: pydyn's ordinary Kalman filter is as fast or faster for models up to about 120 variables and 10 series "
+                   "(docs/PERFORMANCE.md). The result is the same; the option can be left out.", UserWarning)
+
     def _parallel_workers(self, nchains, replic):
         """Processes for independent chains: ``parallel_workers`` (pydyn extension; None = automatic: as many as chains
         and cores when the run is long enough to repay starting them, 1 = everything in this process)."""
@@ -2997,6 +3007,9 @@ class Estimation:
             if double_h is not None:
                 double_h = (double_h[0], double_h[1][:, :, dp:], double_h[2])
         fast = bool(o["fast_kalman_filter"]) and algo in (1, 3) and di is None and QQf.ndim == 2
+        if o["fast_kalman_filter"]:
+            self._note_fast_filter("" if fast else "the data have gaps" if di is not None else "the variances of the shocks change (heteroskedastic_filter)"
+                                   if QQf.ndim == 3 else "the univariate filter runs")
         if fast:
             # dsge_likelihood.m: Chandrasekhar recursions (kalman_filter_fast.m); not with missing data, and diffuse periods
             # are penalised (info 55)

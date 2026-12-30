@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from scipy import linalg
@@ -96,6 +97,31 @@ def loglinearize(ys, G, H, mask):
     return log_ys, (inv[:, None] * G) * d[None, :], inv[:, None] * H
 
 
+#: a variable whose largest coefficient is this many times that of the median variable is named in ``RuleScale.large``
+LARGE = 1e4
+
+
+class RuleScale(NamedTuple):
+    """The size of the coefficients of a first-order decision rule."""
+    largest: float              #: the largest coefficient (absolute value)
+    variable: str               #: the variable that it belongs to
+    median: float               #: the largest coefficient of the median variable
+    large: dict                 #: the variables above ``LARGE`` times the median, the largest first: name -> largest coefficient
+    by_variable: dict           #: all variables: name -> largest coefficient
+
+
+def rule_scale(G, H, names=None) -> RuleScale:
+    """:class:`RuleScale` of the rule ``y = G y(-1) + H u`` (rows: ``names``)."""
+    size = np.maximum(np.abs(G).max(axis=1, initial=0.0), np.abs(H).max(axis=1, initial=0.0))
+    names = [f"variable {i + 1}" for i in range(len(size))] if names is None else list(names)
+    some = size[size > 0]
+    median = float(np.median(some)) if some.size else 0.0
+    order = np.argsort(-size, kind="stable")
+    large = {names[i]: float(size[i]) for i in order if size[i] > LARGE * median > 0}
+    top = int(order[0]) if len(order) else None
+    return RuleScale(0.0 if top is None else float(size[top]), "" if top is None else names[top], median, large, {n: float(x) for n, x in zip(names, size)})
+
+
 @dataclass
 class FirstOrderSolution:
     """y_t - ys = G (y_{t-1} - ys) + H u_t, variables in declaration order.
@@ -116,6 +142,7 @@ class FirstOrderSolution:
     gx: np.ndarray = None                   # Dynare's dr.gx (levels) when the solver reports it (solve_linear_re's extras)
     exo_names: list = None                  # with Sigma_e: what pydyn.irf needs to take a shock by name
     Sigma_e: np.ndarray = None
+    names: list = None                      # the endogenous variables, in declaration order
 
     def as_dr(self) -> dict:
         """Decision rule in the dict form used by ``pydyn.simulate`` / ``pydyn.irf``."""
@@ -129,6 +156,11 @@ class FirstOrderSolution:
     @property
     def ghu(self):
         return self.H[self.order_var]
+
+    @property
+    def scale(self) -> "RuleScale":
+        """The size of the coefficients of the rule: the largest one, its variable, and the variables far above the others (:class:`RuleScale`)."""
+        return rule_scale(self.G, self.H, self.names)
 
     def irf(self, shock: np.ndarray, periods: int = 40) -> np.ndarray:
         """Deviations from steady state after a one-off shock vector at t=1; shape (periods, n)."""
@@ -753,7 +785,7 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         Gd = dp.H.copy()
         Gd[:, mask_] = 0.0
         levels = np.asarray(dp.dr["ys"], float)
-        return FirstOrderSolution(ys=levels, G=Gd, H=dp.G.copy(), order_var=np.asarray(dp.dr["order_var"], int),
+        return FirstOrderSolution(names=list(model.endo_names), ys=levels, G=Gd, H=dp.G.copy(), order_var=np.asarray(dp.dr["order_var"], int),
                                   state_var=np.asarray(dp.dr["state_var"], int), eigenvalues=np.zeros(0), jacobian=None,
                                   params=np.array(dp.dr["params"], float), loglinear=False, steady_state=levels,
                                   exo_names=list(model.exo_names), Sigma_e=np.array(model.Sigma_e, float))
@@ -819,7 +851,7 @@ def _solution(model, ys, params, J, G, H, eig, gx, loglinear, order_var, state_v
     levels = np.array(ys, float)
     if loglinear:
         ys, G, H = loglinearize(levels, G, H, log_mask(model))
-    return FirstOrderSolution(ys=ys, G=G, H=H, order_var=order_var, state_var=state_var,
+    return FirstOrderSolution(names=list(model.endo_names), ys=ys, G=G, H=H, order_var=order_var, state_var=state_var,
                               eigenvalues=eig, jacobian=J, params=np.array(params, float),
                               loglinear=bool(loglinear), steady_state=levels, gx=gx,
                               exo_names=list(model.exo_names), Sigma_e=np.array(model.Sigma_e, float))

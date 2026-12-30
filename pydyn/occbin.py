@@ -207,6 +207,11 @@ class Occbin:
             self.max_rule_size = check_rule_size(mo, "options_.occbin.simul.max_rule_size")
         self._compile_constraints()
 
+    @property
+    def scale(self):
+        """:attr:`pydyn.perturbation.FirstOrderSolution.scale` of the ordinary rule."""
+        return self.ref.scale
+
     # ---------------------------------------------------------------- regime matrices
     def regime_matrices(self, regime: tuple):
         """(C, B, A, J, D): coefficients on y(-1), y, y(+1), u and the constant, for a regime."""

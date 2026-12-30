@@ -51,7 +51,7 @@ DENSITIES = ("gaussian", "importance")
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
                 rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0,
-                guided_start=True)
+                guided_start=True, start_periods=200)
 
 
 class EnKFError(Exception):
@@ -72,6 +72,8 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in known))
         if name == "members":
             out[name] = _op.parse_int(v, key, 2)
+        elif name == "start_periods":
+            out[name] = _op.parse_int(v, key, 1)
         elif name == "update":
             out[name] = _op.parse_string(v, key, UPDATES)
         elif name == "draws":
