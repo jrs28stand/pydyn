@@ -261,7 +261,7 @@ def step(trans, X, U):
     failed = d["failed"] != 0
     if failed.any():
         X[:, failed] = 0.0
-        return X, failed, d["flags"] != 0, lambda: _message(trans, last)
+        return X, failed, d["flags"] != 0, lambda trans: _message(trans, last)          # (kept by the transition: not to hold it)
     return X, None, d["flags"] != 0, ""
 
 

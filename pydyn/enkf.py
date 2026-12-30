@@ -32,6 +32,7 @@ particle filter on the same transition (the reference used in the checks and as 
 from __future__ import annotations
 
 import warnings
+import weakref
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -397,7 +398,7 @@ class _Batched:
     def last_error(self):
         """Why the last member without a solution has none (worked out when it is read, see ``obc_irf._Postponed``)."""
         if callable(self._last_error):
-            self._last_error = self._last_error()
+            self._last_error = self._last_error(self)
         return self._last_error
 
     @last_error.setter
@@ -1093,6 +1094,7 @@ def _compiled_observables(trans, X, rows, B):
     loc = kept.get(key)
     if loc is None:
         loc = kept[key] = _Local(trans, rows, B)
+        loc.tr = weakref.proxy(trans)                                    # (trans keeps it)
     loc.prepare(X)
     return loc.search
 
