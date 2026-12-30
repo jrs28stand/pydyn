@@ -1482,6 +1482,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         for k in _FROM_ESTIMATION:
             if k in eo and k not in user and eo[k] is not None:
                 user[k] = eo[k]
+        # the sample is the one the estimation used (its options hold nobs=None under the data command, and the nobs an earlier
+        # estimation left in options_ is not that of this data set)
+        if data is None and not {"first_obs", "nobs", "datafile"} & set(options):
+            user["nobs"] = estimation.nobs
     opts = _resolve_options(model, user)
     varobs = list(opts["varobs"] or model.varobs)
     if not varobs:

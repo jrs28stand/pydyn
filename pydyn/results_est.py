@@ -683,6 +683,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fo = self.opt("first_obs", None)
         first_obs_nan = fo is None or (np.ndim(fo) == 0 and fo != fo)
         params0 = np.array(self.model.params, float)
+        self._say_sample_options_unused(st)
         try:
             out = self._st_estimation_run(st)
             self._keep_declared_parameters(params0)
@@ -696,6 +697,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 # dynare_estimation_1.m resets an unset first_obs at its end only, not at the return after the smoother
                 self.set_options("first_obs", _F(1.0) if first_obs_nan and left.get("early") else
                                  _F(np.nan) if first_obs_nan else self.opt_raw("first_obs"))
+
+    def _say_sample_options_unused(self, st):
+        """With the ``data`` command makedataset.m takes the sample from that command alone."""
+        given = [k for k in ("first_obs", "nobs") if k in (st.get("options") or {})]
+        if given and self.model.declared.dataset and not self.opt("datafile", None):
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation({', '.join(given)}): no effect with the data command, in Dynare 7.2 or in pydyn: give "
+                       "first_obs, last_obs or nobs in data(...)", UserWarning)
 
     def _keep_declared_parameters(self, params0):
         """dynare_estimation_1.m leaves M_ = set_all_parameters(xparam1, estim_params_, M_): only the estimated parameters change.  Those
