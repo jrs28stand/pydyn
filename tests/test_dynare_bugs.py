@@ -61,6 +61,8 @@ PLUMBING = {
     ("results_fd.py", 'trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)'),
     # not a bug with a corrected version: Dynare does not see that the particles of the online sampler have collapsed
     ("online.py", "if not rep:"),
+    # a refusal of the corrected likelihood (heteroskedastic-filter-ignored); Dynare goes on
+    ("occbin_estimation.py", "if outside and not replicate:"),
     # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
     ("nonlinear_options.py", "if replicate and stop:"),
     ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),

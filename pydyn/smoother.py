@@ -1894,8 +1894,6 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"] and bool(occ.get("smoother.inversion_filter")):
         why = "filter_covariance with the inversion filter"
-    elif opts["heteroskedastic_filter"] and bool(occ.get("smoother.inversion_filter")):
-        why = "heteroskedastic_filter with the inversion filter"
     elif int(opts["lik_init"]) not in (1, 2, 3):
         why = f"lik_init={int(opts['lik_init'])}"
     elif int(opts["kalman_algo"]) in (3, 4) and not (opts["diffuse_filter"] or int(opts["lik_init"]) == 3):

@@ -62,7 +62,7 @@ HEAD = "a = dseries([1 2;3 4;5 6;7 8], dates('2000Q1'), {'a';'b'}); b = dseries(
     ("r = chain(a, dseries([1 NaN; 2 3], dates('2000Q4'), {'c';'d'}));", "NaN to logical"),
     ("r = backcast(a, a);", "does not preceed"),
     ("r = insert(a, a, 1);", "already exist"),
-    ("r = insert(a, b, 7);", "out of bound"),
+    ("r = insert(a, dseries([1;2;3], dates('2000Q1'), 'c'), 7);", "out of bound"),
     ("r = baxter_king_filter(a, 1);", "greater than 2"),
     ("r = baxter_king_filter(a, 6, 32, 5);", "too short"),
     ("r = onesidedhpcycle(a, -1);", "Lambda"),
@@ -131,10 +131,10 @@ def test_merge_tags(mode):
 def test_series_without_a_common_date(mode):
     """2000Q1-2000Q4 and 2005Q1-2005Q3: Dynare 7.2 stops in align_.m, except in [a, b] and merge (run under Octave)."""
     for stmt in ("insert(a, b, 1)", "insert(a, b, 3)", "a + b", "a - b", "a*b", "b/a"):
-        with pytest.raises(M.MatlabError, match="at least one common date"):
-            mode(f"r = {stmt};", True)
-        out, ids = mode(f"r = {stmt}; d = r.data;", False)
-        assert out["d"].shape[0] == 23 and ids == []
+        for replicate in (False, True):
+            with pytest.raises(M.MatlabError, match="at least one common date! The first covers 200.Q1 to 200.Q[34], the second 200.Q1 to 200.Q[34]") as e:
+                mode(f"r = {stmt};", replicate)
+            assert ("Use [a, b]" in str(e.value)) == ("insert" in stmt)
     for replicate in (False, True):
         for script in ("r = [a, b]; d = r.data;", "a.c = b; d = a.data;"):
             assert mode(script, replicate)[0]["d"].shape == (23, 3)

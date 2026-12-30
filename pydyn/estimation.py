@@ -3214,7 +3214,16 @@ class Estimation:
             raise EstimationError("With conditional_likelihood the number of innovations must be equal to the number of "
                                   "observed varilables!")
         A = R[z, :]
-        if _rl.exact():
+        Qv = None
+        if self.options["heteroskedastic_filter"]:
+            self._heteroskedastic_QQ(R, Q)                                  # (reads the blocks)
+            try:
+                Qv = heteroskedastic.densities_by_period(Q, heteroskedastic.qvec(Q, *self._het_arrays),
+                                                         bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model,
+                                                         self.model.exo_names, pre, np.ones((Y.shape[1], rr), bool))
+            except ValueError as exc:
+                raise EstimationError(str(exc)) from None
+        if _rl.exact() and Qv is None:
             return self._conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik)
         sign, logabs = np.linalg.slogdet(A)
         if sign == 0 or not np.isfinite(logabs):
@@ -3227,12 +3236,25 @@ class Estimation:
         S = np.zeros(T.shape[0])
         llik = np.zeros(Y.shape[1])
         from . import _ckernel
-        if _ckernel.lib() is not None:               # compiled loop, bit for bit with the one below
+        if Qv is not None:                           # each period's shocks with their own covariance matrix
+            const, made = const - np.sum(np.log(np.diag(iQc))), {}
+            for t in range(Y.shape[1]):
+                key = Qv[:, :, t].tobytes()
+                if key not in made and t >= pre:
+                    try:
+                        made[key] = np.linalg.cholesky(np.linalg.inv(Qv[:, :, t])).T
+                    except np.linalg.LinAlgError:
+                        raise _Rejected("a period's covariance matrix of the shocks is not positive definite (info 43)", 43) from None
+        elif _ckernel.lib() is not None:             # compiled loop, bit for bit with the one below
             llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, Lq, const, pre)
-        for t in (range(Y.shape[1]) if _ckernel.lib() is None else ()):
+        for t in (range(Y.shape[1]) if _ckernel.lib() is None or Qv is not None else ()):
             eps = Ytild[:, t] - Ttild @ S
             S = T @ S + R @ eps
-            if t >= pre:
+            if t >= pre and Qv is not None:
+                C = made[Qv[:, :, t].tobytes()]
+                u = C @ eps
+                llik[t] = const + np.sum(np.log(np.diag(C))) - 0.5 * (u @ u)
+            elif t >= pre:
                 u = iQc @ eps
                 llik[t] = const - 0.5 * (u @ u)
         LIK = -float(np.sum(llik))

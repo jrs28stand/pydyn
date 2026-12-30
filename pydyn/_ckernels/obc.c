@@ -1263,9 +1263,9 @@ static int eigh(int n, double *A, double *w)
 }
 
 typedef struct {
-    int N, T, p, ns, nx, nt, order, nq, ngt, nxx, nws, nc, nb, len, orth, n, dim, npc;
+    int N, T, p, ns, nx, nt, order, nq, ngt, nxx, nws, nc, nb, len, orth, n, dim, npc, manyq;
     const double *Z;                                     /* T x nx x N: the standard normals */
-    const double *rootQ, *H, *Y;                         /* nx x nx, p x p, T x p (NaN: missing) */
+    const double *rootQ, *H, *Y;                         /* nx x nx (manyq: T of them, one for each period), p x p, T x p (NaN: missing) */
     const double *B, *Qd, *c2;                           /* total before the wedges, rows nt (first the ns states, then the p series): B [s; u] + Qd z2 + c2 */
     const double *Fs;                                    /* order 2: x1 = Fs [x1; u] */
     const int *qa, *qb;                                  /* z2: products of two rows of [x1; u] */
@@ -1439,20 +1439,21 @@ static int shocks_of(enkf_t *h, wk_t *k, int t)
 {
     const int N = h->N, nx = h->nx, ns = h->ns, m = ns + nx;
     const double *Z = h->Z + (size_t)t * (size_t)nx * (size_t)N, *st = h->order == 2 ? h->x1 : h->s;
+    const double *rootQ = h->rootQ + (h->manyq ? (size_t)t * (size_t)nx * (size_t)nx : 0);
     double *z = k->z;
     const size_t nn = (size_t)N;
-    if (!h->orth || !nx || N <= nx + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
+    if (!h->orth || !nx || N <= nx + 1) { mul(0, 0, nx, N, nx, 1.0, rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
     for (int i = 0; i < m; i++) { const double *a = i < ns ? st + (size_t)i * nn : h->U + (size_t)(i - ns) * nn; scaled(N, 1.0, a, rowsum(N, a) / N, k->A + (size_t)i * nn); }
     for (int i = 0; i < nx; i++) { const double *a = Z + (size_t)i * nn; scaled(N, 1.0, a, rowsum(N, a) / N, z + (size_t)i * nn); }
     const int r = pydyn_enkf_project(m, nx, N, k->A, z);
     if (r < 0) return -1;
-    if (N <= nx + r + 1) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
+    if (N <= nx + r + 1) { mul(0, 0, nx, N, nx, 1.0, rootQ, nx, Z, N, 0.0, h->U, N); return 0; }
     double *S = k->K, *w = S + nx * nx, *R = w + nx, *R2 = R + nx * nx;
     mul(0, 1, nx, nx, N, 1.0 / (N - 1), z, N, z, N, 0.0, S, nx);
     if (eigh(nx, S, w)) return -1;
-    if (w[0] <= 1e-10 * w[nx - 1]) { mul(0, 0, nx, N, nx, 1.0, h->rootQ, nx, z, N, 0.0, h->U, N); return 0; }
+    if (w[0] <= 1e-10 * w[nx - 1]) { mul(0, 0, nx, N, nx, 1.0, rootQ, nx, z, N, 0.0, h->U, N); return 0; }
     for (int i = 0; i < nx; i++) for (int j = 0; j < nx; j++) { double a = 0.0; for (int l = 0; l < nx; l++) a += S[l * nx + i] * S[l * nx + j] / sqrt(w[l]); R[i * nx + j] = a; }
-    mul(0, 0, nx, nx, nx, 1.0, h->rootQ, nx, R, nx, 0.0, R2, nx);
+    mul(0, 0, nx, nx, nx, 1.0, rootQ, nx, R, nx, 0.0, R2, nx);
     mul(0, 0, nx, N, nx, 1.0, R2, nx, z, N, 0.0, h->U, N);
     return 0;
 }

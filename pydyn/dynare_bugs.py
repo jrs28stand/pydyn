@@ -264,6 +264,9 @@ _LIST = [
     _b("heteroskedastic-first-period",
        "heteroskedastic_shocks for the first period: the covariance of the first prediction has the ordinary shock variances (dsge_likelihood.m, "
        "DsgeSmoother.m), while the smoothed shocks of that period take the changed ones"),
+    _b("heteroskedastic-filter-ignored",
+       "heteroskedastic_filter with conditional_likelihood or OccBin's inversion filter: the density of the shocks takes the ordinary variances in "
+       "every period (dsge_conditional_likelihood_1.m, IVF_posterior.m), without a message"),
     _b("redux-filter-initial-state",
        "smoother_redux with filter_initial_state (or a known initial state): variables that are neither states nor observed and depend on lagged "
        "states lose the initial value in the first period, in the updated and in the smoothed values"),

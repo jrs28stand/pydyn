@@ -177,6 +177,25 @@ def first_prediction(P, change, replicate, run=None, Pinf=None):
     return P + change
 
 
+def densities_by_period(Q, Qv, replicate, run, names, presample, observed):
+    """For the likelihoods that solve for the shocks (conditional_likelihood, OccBin's inversion filter): ``Qv`` (periods last) if it changes
+    a period's density, else None.  Dynare takes ``Q`` in every period (bug heteroskedastic-filter-ignored).  ``observed``: (T, n) flags of
+    the shocks that the period's data determine; each needs a variance."""
+    T = observed.shape[0]
+    if Qv is None or all(np.array_equal(Qv[:, :, t], Q) for t in range(presample, T)):
+        return None
+    if dynare_bug("heteroskedastic-filter-ignored", replicate, run):
+        return None
+    zero = np.einsum("iit->ti", Qv)[:T] <= 0
+    bad = np.argwhere(zero[presample:] & observed[presample:])
+    if bad.size:
+        t, i = int(bad[0, 0]) + presample, int(bad[0, 1])
+        raise ValueError(f"heteroskedastic_shocks switches the shock {names[i]} off in period {t + 1} of the sample, but this likelihood solves for "
+                         "the shocks and needs one with a variance for each observed series. Leave the series out in those periods (NaN; not possible "
+                         "with conditional_likelihood), give the shock a small variance, or use the Kalman filter")
+    return Qv
+
+
 class HeteroskedasticForecastNote(UserWarning):
     """Forecasts beyond the sample use other shock variances than the last period of the sample."""
 

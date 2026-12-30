@@ -2358,10 +2358,23 @@ The correction is in the likelihood and in the smoother, for the multivariate an
   `likelihood_first_period_occbin_update` above 1, and the bound of the likelihood that stops an evaluation early are corrected.
 * The nonlinear filters, the ensemble filter and the online sampler (pydyn's extension of `heteroskedastic_filter`) draw the state before the
   sample and then the shocks of period 1 with their own variances: nothing to correct. The skewed filter refuses the option.
-* `conditional_likelihood`, OccBin's inversion filter, and pydyn's ensemble and particle filters for OccBin do not use the option in any period.
+* pydyn's ensemble and particle filters for the bound draw and weight the shocks of every period with its own variances, period 1 included.
+  `conditional_likelihood` and OccBin's inversion filter: [`heteroskedastic-filter-ignored`](#dynare-bug-heteroskedastic-filter-ignored).
 
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the variances of period 1 change the first prediction. Ruled by Jacob on
 30 December 2026.
+
+<a id="dynare-bug-heteroskedastic-filter-ignored"></a>
+## Likelihoods that ignore `heteroskedastic_filter` (`heteroskedastic-filter-ignored`)
+
+With `conditional_likelihood` (`dsge_conditional_likelihood_1.m`) and with OccBin's inversion filter (`+occbin/IVF_posterior.m`) Dynare solves
+for the shocks of each period and evaluates their density with `M_.Sigma_e`, whatever `heteroskedastic_shocks` says, and gives no message.
+pydyn takes each period's variances. The shocks themselves, and so the inversion filter's smoothed values, do not depend on them.
+
+Both likelihoods need one shock with a variance for each observed series. pydyn stops with a message where `heteroskedastic_shocks` switches
+such a shock off in a period whose data need it (from the end of the `presample` on). It also stops if a shock without a variance in the
+`shocks` block gets one in some periods, because the inversion filter would not use it. `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when a period after the `presample` has other variances. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-redux-filter-initial-state"></a>
 ## `smoother_redux` forgets the initial state (`redux-filter-initial-state`)

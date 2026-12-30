@@ -720,12 +720,13 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rootQ, rootH = sym_root(Sigma_e), sym_root(H)
     n_exo = rootQ.shape[0]
-    if (isinstance(trans, EngineTransition) and path is None and not injected and singular_tol == 1e-13 and s["update"] == "sqrt"
+    same = path is None or all(x[0] is trans for x in path)                   # one model, at most the shocks' variances change
+    if (isinstance(trans, EngineTransition) and same and not injected and singular_tol == 1e-13 and s["update"] == "sqrt"
             and s["density"] == "gaussian" and not s["clip"] > 0 and not s["unbiased"] and not s["rotation"]):
-        res = _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means)
+        res = _compiled_filter(trans, Y, H, rootQ if path is None else _roots(path), s, draws, rows, presample, store, means)
         if res is not None:
             if type(res) is _Lean:
-                res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows)
+                res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows, path=path)
             return res
     lean = (not means and not store and not injected and s["density"] == "gaussian" and s["update"] == "sqrt" and not s["unbiased"]
             and _rl.regroup() and type(trans) is SecondOrderTransition
@@ -753,7 +754,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
               shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
     guide = own = None                               # density='importance': the members whose mean is the first period's density
     if s["density"] == "importance" and s.get("guided_start", True) and "initial" not in injected:
-        guide, own = _density_start(trans, draws, Y, H, rows)
+        guide, own = _density_start(trans, draws, Y, H, rows, None if path is None else [x[1] for x in path])
     Ut = np.zeros((n_exo, N))                          # last period's shocks (updated), for the orthogonal draws
     current = None
     for t in range(T):
@@ -896,6 +897,15 @@ def _rotated(X, Ut, draws):
     return m[:, None] + (X - m[:, None]) @ Om, mu[:, None] + (Ut - mu[:, None]) @ Om
 
 
+def _roots(path):
+    """The symmetric roots (T, n_exo, n_exo) of the periods' shock covariance matrices."""
+    made = {}
+    for x in path:
+        if id(x) not in made:
+            made[id(x)] = sym_root(x[1])
+    return np.array([made[id(x)] for x in path])
+
+
 def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):
     """``enkf_filter`` through ``enkf_kernel``, or None."""
     from . import enkf_kernel as _ek
@@ -953,7 +963,7 @@ def enkf_smoother(res: EnKFResult, rcond=1e-9):
 # ------------------------------------------------------------------------------------------------ particle filter
 def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
                     initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False,
-                    guided_start=True):
+                    guided_start=True, Qs=None):
     """Particle filter (systematic resampling) on the same transition: the reference of the checks and a
     diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
     filtered means (T, dim), smallest effective sample size).
@@ -964,7 +974,8 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     respect to the shocks) find the shocks that explain the period's data, and shocks are drawn around them, mixed with
     a share ``defensive`` of draws from the shock distribution; the weights correct for the proposal exactly, so the
     likelihood estimate stays unbiased.  Two steps are too few where the bound starts to bind (errors up to 60 log points at
-    3,000 particles on nk_occ.mod); four are enough there (docs/OBC_PARTICLE.md).  Costs about ``newton * (n_exo + 1) + 2`` transitions per particle."""
+    3,000 particles on nk_occ.mod); four are enough there (docs/OBC_PARTICLE.md).  Costs about ``newton * (n_exo + 1) + 2`` transitions per particle.
+    ``Qs``: the shocks' covariance matrix of every period (heteroskedastic_filter); ``Sigma_e`` is then that of the time before the sample."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -976,7 +987,7 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     start = None
     if proposal == "guided" and guided_start:
         from .obc_pf import _guided_start
-        start = _guided_start(trans, draws, Y, H, rows, defensive)
+        start = _guided_start(trans, draws, Y, H, rows, defensive, Qs=Qs)
     X = trans.initial(draws) if start is None else start[0]
     draws._cache.clear()
     N = particles
@@ -988,6 +999,8 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     w = None
     for t in range(T):
         o = np.flatnonzero(np.isfinite(Y[:, t]))
+        if Qs is not None:
+            rootQ = sym_root(Qs[t])
         ne = rootQ.shape[0]
         lq = 0.0
         if proposal == "guided" and o.size:
@@ -1105,7 +1118,7 @@ def _shock_basis(rootQ):
     return V[:, -k:] * np.sqrt(w[-k:])
 
 
-def _density_start(trans, draws, Y, H, rows):
+def _density_start(trans, draws, Y, H, rows, Qs=None):
     """((members, log weights, log of their sum), their draws) for the first period's density, or (None, None).
     They are drawn with these data in view (``obc_pf._guided_start``), independently of the ensemble, which stays a sample from the
     unconditional distribution: the Gaussian update needs that, a mean over its few members near the data does not work."""
@@ -1113,7 +1126,7 @@ def _density_start(trans, draws, Y, H, rows):
     own = draws.__dict__.get("_density_draws")
     if own is None:
         own = draws._density_draws = Draws(dict(draws.s, draws="random", moment_matching=False, seed=draws.s["seed"] + 7919))
-    got = _guided_start(trans, own, Y, H, rows, 0.1)
+    got = _guided_start(trans, own, Y, H, rows, 0.1, Qs=Qs)
     return (None, None) if got is None else (got, own)
 
 
