@@ -16,6 +16,7 @@ from __future__ import annotations
 import functools
 import operator
 import warnings
+import weakref
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -315,6 +316,11 @@ class Occbin:
     # need a few MB; extreme parameter vectors make tens of thousands of rules in one likelihood.  None: 128 MB, in Octave
     # mode 256 MB (there every period of a path needs the full matrices).  0 switches the memo off (and the compiled solver with it).
     rule_memo_bytes = None
+
+    @property
+    def itself(self):
+        """The object, also from a weak proxy."""
+        return self
 
     @property
     def memo_limit(self) -> int:
@@ -660,7 +666,10 @@ class Occbin:
                 if obc_formulation in ("lcp", "hybrid") and not lcp:
                     raise ValueError(f"obc_formulation={obc_formulation!r} needs every constraint to be one complementary pair; use 'auto' or 'regime'")
                 cls = {"auto": NewsOBC if exact else RegimeOBC, "lcp": NewsOBC, "regime": RegimeOBC, "hybrid": HybridOBC}[obc_formulation]
-                cache[key] = cls(self, horizon=key[0], check_ahead=key[1])
+                cache[key] = solver = cls(self, horizon=key[0], check_ahead=key[1])
+                for s in (solver, getattr(solver, "lcp_obc", None)):          # kept by this object: no cycle, the memory goes with it
+                    if s is not None:
+                        s.ob = weakref.proxy(self)
             self._set_milp_limit(cache[key], milp_limit)
             return cache[key].simulate(shocks, periods=periods, init=init, exo_pos=exo_pos, selection=obc_selection)
         k, n, n_exo, m = self.k, self.n, self.n_exo, self.model

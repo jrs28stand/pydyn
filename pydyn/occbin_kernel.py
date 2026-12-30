@@ -362,6 +362,7 @@ def core(ob):
     exact = not _rl.regroup()
     if not hasattr(ob, "memo_limit") or ob.memo_limit <= 0:  # another class than occbin.Occbin; no memo
         return None
+    ob = ob.itself                                           # (the solvers that an Occbin keeps have a weak proxy of it)
     kept = ob.__dict__.setdefault("_occ_cores", {})
     if exact in kept:
         return kept[exact]

@@ -174,6 +174,12 @@ def _complete_search(trans, d, i, beyond, error):
     return w, w.reshape(h.n_c, -1)[:, 0] > 1e-9 * max(1.0, float(np.abs(w).max()))
 
 
+def _text_only(exc):
+    """An error that is kept in a variable: without the frames, which would hold the variable, and with it the whole model, in a cycle."""
+    exc.__traceback__ = exc.__context__ = exc.__cause__ = None
+    return exc
+
+
 def _message(trans, last):
     """The text of the last member's error; ``last``: the error, or the member's state."""
     from .obc import OBCError
@@ -181,7 +187,7 @@ def _message(trans, last):
         try:
             _complete_search(trans, last[0], 0, last[1], True)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            last = exc
+            last = _text_only(exc)
     if isinstance(last, OBCError):
         trans.h.annotate_horizon(last)
     return str(last)
@@ -214,7 +220,7 @@ def _settle(trans, c, d, limit, last):
         try:
             got = _complete_search(trans, d, i, beyond, False)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            err = exc
+            err = _text_only(exc)
         if got is not None:
             d["wopen"][j], d["fopen"][j] = got
         else:
