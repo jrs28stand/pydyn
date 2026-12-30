@@ -200,7 +200,8 @@ def _report_collapse(name, k):
         from .dynare_bugs import warn_outer
         warn_outer(f"{name}: in some periods one sigma point has more than 95% of the importance weight, so the filtered covariance "
                    "collapses and the likelihood is unreliable (it can be wrong by many log points when the model is not close to "
-                   "linear). Use distribution_approximation=montecarlo, or filter_algorithm=nlkf, sis or apf. See "
+                   "linear). Use " + ("" if name == "gaussian_mixture_filter" else "distribution_approximation=montecarlo, or ")
+                   + "filter_algorithm=nlkf, sis or apf. See "
                    "docs/NONLINEAR_FILTERS.md.", SigmaPointCollapseWarning, stacklevel=3)
 
 

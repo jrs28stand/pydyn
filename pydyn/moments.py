@@ -388,6 +388,10 @@ def _filter_name(o):
     return ""
 
 
+def _one_filter(o):
+    return sum([bool(o["hp_filter"]), bool(o["one_sided_hp_filter"]), bool(o["bandpass"])]) <= 1
+
+
 def _default_var_list(m):
     # The variable list belongs to one stoch_simul statement (it does not accumulate like the options):
     # Dynare's final results come from the last statement, and a statement without a list covers every
@@ -509,6 +513,7 @@ class Moments:
     conditional_variance_decomposition: np.ndarray | None = None      # fractions (nvar, nsteps, nexo)
     conditional_variance_decomposition_me: np.ndarray | None = None   # (nobs, nsteps, nexo + 1)
     me_var_names: list = field(default_factory=list)
+    subtitle: bool = True                   # False when more than one filter option is set (add_filter_subtitle.m)
 
     def format(self) -> str:
         return format_moments(self)
@@ -1304,8 +1309,8 @@ def theoretical_moments(m, dr=None, var_list=None, *, Sigma_e=None, H=None, **op
                                   "Use simulated moments instead")
     names = [m.endo_names[i] for i in ivar]
     res = Moments(kind="pruned" if pruned else "theoretical", order=order, pruning=pruned, filter=_filter_name(o),
-                  filter_param=(o["hp_filter"] if o["hp_filter"] else o["passband"] if o["bandpass"] else None),
-                  var_names=names, var_index=ivar, exo_names=list(m.exo_names), stationary=np.ones(nvar, bool),
+                  filter_param=(o["passband"] if o["bandpass"] else o["hp_filter"] if o["hp_filter"] else None),
+                  subtitle=_one_filter(o), var_names=names, var_index=ivar, exo_names=list(m.exo_names), stationary=np.ones(nvar, bool),
                   ar=nar, mean=None, std=None, variance=None, var=None)
     if pruned:
         E_y, Var_y, Corr_y, Corr_yi = (_pruned_order3 if order == 3 else _pruned_order2)(R, Sigma, ivar, o)
@@ -1652,6 +1657,8 @@ def _g(x):
 
 
 def _filter_subtitle(title, mom):
+    if not mom.subtitle:
+        return title
     if mom.filter == "hp":
         return f"{title} (HP filter, lambda = {_g(mom.filter_param)})"
     if mom.filter == "one-sided hp":

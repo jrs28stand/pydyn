@@ -1057,6 +1057,8 @@ class Model:
                     S[ix[d["name"]], ix[d["name"]]] = val
                 else:                               # measurement error on an observed variable
                     self.measurement_errors[d["name"]] = val
+                    #: the driver starts M_.H as zeros(n, n) where a shocks block states a measurement error, even of 0
+                    self._me_declared = True
         for key in ("covariance", "correlation"):
             for d in st.get(key, []):
                 if d["name"] not in ix and d["name2"] not in ix:         # measurement errors: M_.H(i,j), Correlation_matrix_ME
@@ -1067,6 +1069,7 @@ class Model:
                         self.me_corr[pair] = val
                         val *= np.sqrt(self.measurement_errors.get(a, 0.0) * self.measurement_errors.get(b, 0.0))
                     self.me_cov[pair] = val
+                    self._me_declared = True
                     continue
                 if d["name"] not in ix or d["name2"] not in ix:
                     self.unhandled_statements.append("shocks: covariance between a shock and a measurement error")

@@ -95,6 +95,8 @@ class ParticleOptions:
     initial_state_prior_std: float = 0.1
     mixture_state_variables: int = 5        # options_.particle.mixture_state_variables (gmf)
     mixture_structural_shocks: int = 1      # options_.particle.mixture_structural_shocks (gmf)
+    mixture_measurement_shocks: int = 1     # options_.particle.mixture_measurement_shocks: Dynare 7.2 reads it nowhere
+    move_without_resampling: bool = False   # options_.particle.resampling.status.none beside generic (sis: no particle stays behind)
     replicate_bugs: bool = False            # replicate_dynare_bugs: the particle-filter defects of Dynare 7.2 (see the registry)
 
     def must_resample(self, weights, sample_size):
@@ -394,15 +396,24 @@ def _mldivide(S, B):
     return np.linalg.solve(S, B)
 
 
-def probability2(mu, S, X):
-    """Gaussian densities N(mu, S S') of the columns of X (Dynare's probability2, with its 1e-99)."""
+def probability2(mu, S, X, dynare=False):
+    """Gaussian densities N(mu, S S') of the columns of X (Dynare's probability2, with its 1e-99).  ``dynare``: ``sum(foo.*foo)`` of
+    probability2.m has no dimension argument, so for a variable of one dimension it adds up over the columns, and all of them get the same
+    number (probability2-one-variable)."""
     X = np.atleast_2d(X)
     dim = X.shape[0]
     S = np.atleast_2d(np.asarray(S, float))
     mu = np.asarray(mu, float).reshape(-1, 1) if np.ndim(mu) == 1 else np.asarray(mu, float)
     foo = _mldivide(S, X - mu)
+    quad = np.sum(foo * foo, axis=0) if dim > 1 or not dynare else np.full(X.shape[1], np.cumsum(foo * foo)[-1])
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        return np.exp(-0.5 * np.sum(foo * foo, axis=0)) / np.abs((2 * np.pi) ** (dim / 2) * np.prod(np.diag(S))) + 1e-99
+        return np.exp(-0.5 * quad) / np.abs((2 * np.pi) ** (dim / 2) * np.prod(np.diag(S))) + 1e-99
+
+
+def _one_dimension(rf, opts, states=True):
+    """probability2-one-variable: which filters reach it is known before they run (Dynare's own versions always replicate it)."""
+    if len(rf.mf1) == 1 or states and len(rf.mf0) == 1:
+        dynare_bug("probability2-one-variable", opts.replicate_bugs)
 
 
 def neff(w):
@@ -611,7 +622,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     const_lik, allobs, Hfull = constant(H, p), np.asarray(mf1), H
     S0 = _initial_root(rf, opts.replicate_bugs)
     path, current = rf.path, None
-    Qc = _lower_chol(rf.Q, "Q") if path is None else None
+    Qc = _period_root(rf.Q) if path is None else None           # (noted bug particle-zero-variance-shock: a shock with stderr 0)
     mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
     pruning = bool(opts.pruning)
@@ -684,7 +695,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             else:
                 StateVectors = resample(tmp[mf0, :].T, weights, opts, rng).T
             weights = uniform
-        elif opts.resampling == "none" or (opts.resampling == "generic" and
+        elif opts.resampling == "none" or opts.move_without_resampling or (opts.resampling == "generic" and
                                            not dynare_bug("particle-sis-generic-no-resampling", opts.replicate_bugs)):
             # sequential_importance_particle_filter.m moves the particles only when ``resampling.status.none``: with ``generic`` and no
             # resampling in the period the state vectors stay those of the previous period
@@ -1033,6 +1044,7 @@ def gaussian_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
         raise NonlinearFilterError("gaussian_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
     _refuse_missing(Y, opts.replicate_bugs)
+    _one_dimension(rf, opts)
     dynare_bug("gf-weight-floor", opts.replicate_bugs)
     if dynare_bug("gf-measurement-timing", opts.replicate_bugs):
         return _dynare_gaussian_filter(rf, Y, start, opts, rng)
@@ -1076,11 +1088,15 @@ def _dynare_gaussian_filter(rf, Y, start, opts, rng):
             SP = S @ rng.randn(S.shape[1], N) + mean[:, None]
         else:
             SP = mean[:, None] + S @ nodes2.T
-        proposal = probability2(mean, S, SP)
-        prior = probability2(PSM, PSVSR, SP)
-        like = probability2(obs, sqrtH, measurement_equations(SP, rf))
+        proposal = probability2(mean, S, SP, dynare=True)
+        prior = probability2(PSM, PSVSR, SP, dynare=True)
+        like = probability2(obs, sqrtH, measurement_equations(SP, rf), dynare=True)
         IW = like * prior / proposal
         SW = IW / N if da == "montecarlo" else weights2 * IW
+        if da == "montecarlo" and n == 1 and len(obs) == 1:         # all three densities are one number, and so is the vector of weights
+            raise NonlinearFilterError("gaussian_filter.m with distribution_approximation=montecarlo, one state and one observed variable: "
+                                       "the weights are one number instead of a vector, and Dynare 7.2 cannot go on "
+                                       "(probability2-one-variable; pydyn's default mode runs)")
         # gaussian_filter.m line 118 adds 1e-6 to every weight, which enters the likelihood (log of the sum) and dominates it
         # where the predictive density is small (Dynare bug gf-weight-floor, found by JDyn's review, 8 Dec)
         SW = SW + 1e-6
@@ -1105,6 +1121,7 @@ def nonlinear_kalman_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
         raise NonlinearFilterError("nonlinear_kalman_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
     _refuse_missing(Y, opts.replicate_bugs)
+    _one_dimension(rf, opts, states=False)
     if dynare_bug("nlkf-predictive-density", opts.replicate_bugs):
         return _dynare_nonlinear_kalman_filter(rf, Y, start, opts, rng)
     from . import nonlinear_filters_corrected as nlc
@@ -1151,7 +1168,9 @@ def _dynare_nonlinear_kalman_filter(rf, Y, start, opts, rng):
             except np.linalg.LinAlgError:
                 lik[t] = -np.inf
                 return -np.inf, lik
-        s = np.sum(probability2(Y[:, t], Hc, tmp[mf1, :]) * w)
+        dens = probability2(Y[:, t], Hc, tmp[mf1, :], dynare=True)
+        # (Monte Carlo draws: Dynare's weight is the number 1/N, and one density times one weight is not added up over the draws)
+        s = dens[0] * np.ravel(w)[0] if p == 1 and opts.proposal_approximation == "montecarlo" else np.sum(dens * w)
         if s < 0:                     # log of a negative number: Dynare's LIK is complex (info 46)
             return complex(np.nan, np.pi), lik
         with np.errstate(divide="ignore"):
@@ -1190,7 +1209,7 @@ def gaussian_mixture_densities(obs, MuPrior, SqrtPPrior, WPrior, MuPost, SqrtPPo
     prior = _gm_density(MuPrior, SqrtPPrior, WPrior, particles).ravel()
     proposal = _gm_density(MuPost, SqrtPPost, WPost, particles).ravel()
     yt = measurement_equations(particles, rf)
-    likelihood = probability2(obs, np.sqrt(H), yt)
+    likelihood = probability2(obs, np.sqrt(H), yt, dynare=True)
     return likelihood * prior / proposal
 
 
@@ -1263,6 +1282,7 @@ def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
     if int(opts.mixture_structural_shocks) > 1:
         raise NonlinearFilterError("gaussian_mixture_filter: mixtures for the structural shocks are not implemented (Dynare 7.2's do "
                                    "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in docs/DYNARE_BUGS.md)")
+    _one_dimension(rf, opts, states=False)
     from . import nonlinear_filters_corrected as nlc
     return nlc.gaussian_mixture_filter(rf, Y, start, opts, rng)
 
@@ -1274,6 +1294,7 @@ def _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng):
     if da == "montecarlo":
         raise NotImplementedError("gaussian_mixture_filter with distribution_approximation=montecarlo (importance sampling "
                                   "and the EM fit of the mixture) is not implemented")
+    _one_dimension(rf, opts, states=False)
     mf0, mf1 = rf.mf0, rf.mf1
     T = Y.shape[1]
     n, p, q = len(mf0), len(mf1), rf.Q.shape[0]

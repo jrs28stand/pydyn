@@ -99,7 +99,7 @@ from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel, heteroskedastic
 from . import options as _opt
-from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
+from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer, quiet_numerics
 from .declared import is_skew
 from .model import ModelError, with_skewness
 from .perturbation import _solution as _pt_solution
@@ -2034,9 +2034,9 @@ class Estimation:
         if name == "OccbinEstimation":
             raise NotImplementedError("irf_calibration / moment_calibration in an estimation with OccBin constraints are not supported")
         if name != "Estimation" or self.options.get("dsge_var"):
-            from .options import warn_once
-            warn_once(self.model, "the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
-                      "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)")
+            from .dynare_bugs import warn_outer
+            warn_outer("the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
+                       "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)", UserWarning)
             return
         from .endogenous_restrictions import EndogenousRestrictions
         self.endogenous_restrictions = EndogenousRestrictions(self.model, **spec)
@@ -2148,6 +2148,25 @@ class Estimation:
         else:
             self.lb, self.ub = np.where(np.isnan(lb), -np.inf, lb), np.where(np.isnan(ub), np.inf, ub)
         self.n = len(self.names)
+        self._read_calibration()
+
+    def _calibration_key(self):
+        """What :meth:`_read_calibration` reads of the model, to see that it changed."""
+        m = self.model
+        return (np.asarray(m.Sigma_e, float).tobytes(),
+                *(None if getattr(m, a, None) is None else np.asarray(getattr(m, a), float).tobytes()
+                  for a in ("Correlation_matrix", "Skew_e")),
+                *(tuple(getattr(m, a, {}).items()) for a in ("measurement_errors", "me_cov", "me_corr")))
+
+    def _follow_model(self):
+        """``model.set_shock_stderr``, a change of ``model.Sigma_e`` and the like after this object was made."""
+        if self._calibration_key() != self._calibration_read:
+            self._read_calibration()
+
+    def _read_calibration(self):
+        """The covariance matrices of the model, as far as they are not estimated."""
+        m, groups = self.model, self._groups
+        self._calibration_read = self._calibration_key()
         # calibrated covariance structure, as Dynare's set_all_parameters uses it: Sigma_e is rebuilt
         # from the standard deviations and M_.Correlation_matrix (set by 'corr' statements only); when
         # correlations are estimated, the other non-zero calibrated covariances keep their value
@@ -2237,6 +2256,7 @@ class Estimation:
 
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
+        self._follow_model()
         g = self._groups
         QH = self._diagonal_QH(theta)
         if QH is not None:
@@ -2274,6 +2294,7 @@ class Estimation:
 
     def skewness(self, theta):
         """``M_.Skew_e`` implied by ``theta`` (``set_all_parameters.m``): the rows of the estimated coefficients go to the end."""
+        self._follow_model()
         table = self._Skew_e0
         o = self._i_offset - len(self._groups["sx"])
         for i, (_, k, _) in enumerate(self._groups["sx"]):
@@ -2803,13 +2824,9 @@ class Estimation:
         return _initial_state(self.model, list(self.model.endo_names), state_var, ys, params, bool(self.options["loglinear"]))
 
     # ------------------------------------------------------------------ likelihood
-    def _minus_loglik(self, theta, return_lik=False, per_observation=False):
-        """Minus the log likelihood; raises _Rejected with Dynare's reason when it is not defined."""
-        o = self.options
-        theta = np.asarray(theta, float)
-        if o["dsge_var"] is not None and o["dsge_var"] is not False:
-            return self._dsge_var_minus_loglik(theta, return_lik)
-        Q, Hm = self.covariances(theta)
+    def _check_covariances(self, Q, Hm):
+        """check_bounds_and_definiteness_estimation.m, the covariance matrices: _Rejected with info 43, 44 or 72.  Every likelihood
+        calls it, those of the OccBin filters too."""
         if self._groups["cx"] and not _ispd(Q[np.ix_(self._Q_check, self._Q_check)]):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)",
                             43, _pd_penalty(Q[np.ix_(self._Q_check, self._Q_check)]))
@@ -2820,6 +2837,15 @@ class Estimation:
             pos = [(i, j) for i, j in self._calibrated_cov_ME]
             raise _Rejected("the calibrated covariances of the measurement errors are inconsistent with their variances "
                             "(info 72)", 72, float(sum(Hm[i, j] ** 2 for i, j in pos) * 2))
+
+    def _minus_loglik(self, theta, return_lik=False, per_observation=False):
+        """Minus the log likelihood; raises _Rejected with Dynare's reason when it is not defined."""
+        o = self.options
+        theta = np.asarray(theta, float)
+        if o["dsge_var"] is not None and o["dsge_var"] is not False:
+            return self._dsge_var_minus_loglik(theta, return_lik)
+        Q, Hm = self.covariances(theta)
+        self._check_covariances(Q, Hm)
         if (np.count_nonzero(Q.diagonal()) + np.count_nonzero(Hm.diagonal()) < len(self._mf) and self._can_repeat()):
             return self._minus_loglik_ungrouped(theta, return_lik, per_observation)       # stochastically singular: see there
         try:
@@ -3406,7 +3432,7 @@ class Estimation:
             TT = self.nobs + nlag
         if lam < (k + n) / TT:
             raise _Rejected("dsge_prior_weight is below (number of VAR parameters + observables) / T (info 51)",
-                            51, abs(TT * lam - (k + n)))
+                            51, abs(TT * lam - (k + n)), info=(51, lam, (k + n) / TT, abs(TT * lam - (k + n))))
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
@@ -3932,8 +3958,7 @@ class Estimation:
                           ("L-BFGS-B", {"ftol": 1e-13, "gtol": 1e-7, "eps": 1e-7, "maxiter": maxiter, "maxls": 40})]
                 for name, sopt in stages:
                     try:
-                        with warnings.catch_warnings():
-                            warnings.simplefilter("ignore")
+                        with quiet_numerics():
                             res = optimize.minimize(f, x, method=name, bounds=bnds, options=sopt)
                     except (ValueError, FloatingPointError) as exc:
                         msgs.append(f"{name}: failed ({exc})")
@@ -4402,19 +4427,46 @@ class Estimation:
         return self.load_mode(path, partial=self.options["mode_compute"] not in (0, "0"))[0]
 
     def load_mode(self, path, partial=False):
-        """Mode and Hessian (or None) from an ``.npz`` file written by :meth:`save_mode` or from a
-        Dynare mode file (``<model>/Output/<model>_mode.mat``, also ``_mh_mode.mat``). The file is
-        looked up as given, with ``.npz`` or ``.mat`` appended, and next to the ``.mod`` file.
-        Parameters are matched by name.  ``partial`` (check_mode_file.m with ``mode_compute`` > 0): a file for another
-        list of parameters gives the values of the parameters it has, the others keep their initial values (Dynare's
-        error where it has none of them)."""
-        if partial:
-            try:
-                return self.load_mode(path)
-            except EstimationError as exc:
-                if "no such" in str(exc) or "no xparam1" in str(exc):
-                    raise
-            return self._load_mode_partial(path)
+        """(x, hh) from ``<path>.npz`` or ``<path>.mat`` (``xparam1``, ``hh``, ``parameter_names``), in the order of
+        ``names``.  Each parameter is looked up by its name (``check_mode_file.m``).  ``partial`` (mode_compute>0): a file
+        for another list of parameters gives the values of the parameters it has, the others keep their initial values
+        (Dynare's error where it has none of them), and no Hessian."""
+        found, x, hh, names = self._read_mode_file(path)
+        if names is None:
+            if x.size != self.n:
+                raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
+            return x, hh
+        ids = self._match_mode_names(names)
+        # the same parameters, in any order; with mode_compute=0, check_mode_file.m also drops those of the file that are
+        # no longer estimated ("Fix mode_file (remove unused parameters)")
+        if None not in ids and (x.size == self.n or x.size > self.n and self.options["mode_compute"] in (0, "0")):
+            return x[ids], None if hh is None else hh[np.ix_(ids, ids)]
+        if not partial:
+            if x.size != self.n:
+                raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
+            raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
+        if all(k is None for k in ids):
+            raise EstimationError("Please remove the 'mode_file' option.")
+        missing = [name for name, k in zip(self.names, ids) if k is None]
+        if missing:
+            warnings.warn(f"mode_file {found} was written for another list of parameters: {', '.join(missing)} not in it "
+                          "(initial values used)", UserWarning, stacklevel=2)
+        start = np.array(self.x0, float)
+        for i, k in enumerate(ids):
+            if k is not None:
+                start[i] = x[k]
+        return start, None
+
+    def _match_mode_names(self, names):
+        """The position of each estimated parameter in the file's ``parameter_names`` (None: absent): ``names``, get_the_name.m's
+        (``SE_e_a``, ``CC_e_a_e_m``), or, for a standard deviation, the bare name of older mode files."""
+        out = []
+        for name, other in zip(self.names, self.dynare_names()):
+            tries = (name, other) + ((name[7:].strip(),) if name.startswith("stderr ") else ())
+            out.append(next((names.index(v) for v in tries if v in names), None))
+        return out
+
+    def _read_mode_file(self, path):
         base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
         cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
         cands += [base / c for c in cands if not c.is_absolute()]
@@ -4432,52 +4484,7 @@ class Estimation:
         x = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
         hh = np.atleast_2d(np.asarray(data["hh"], float)) if "hh" in data and np.size(data["hh"]) else None
         names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
-        if names is not None and x.size > self.n and self.options["mode_compute"] in (0, "0"):
-            # check_mode_file.m, "Fix mode_file (remove unused parameters)"
-            for mine in (self.dynare_names(), self.names):
-                if all(v in names for v in mine):
-                    k = [names.index(v) for v in mine]
-                    return x[k], None if hh is None else hh[np.ix_(k, k)]
-        if x.size != self.n:
-            raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
-        mine = self.names
-        if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
-            mine = self.dynare_names()                      # get_the_name.m's (SE_e_a, CC_e_a_e_m, ...)
-        if names is not None and names != mine:
-            if sorted(names) != sorted(mine):
-                raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
-            k = [names.index(v) for v in mine]
-            x = x[k]
-            hh = None if hh is None else hh[np.ix_(k, k)]
-        return x, hh
-
-    def _load_mode_partial(self, path):
-        base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
-        cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
-        cands += [base / c for c in cands if not c.is_absolute()]
-        found = next(c for c in cands if c.is_file())
-        if found.suffix.lower() == ".npz":
-            with np.load(found, allow_pickle=False) as z:
-                data = {k: z[k] for k in z.files}
-        else:
-            from scipy.io import loadmat
-            data = loadmat(found, squeeze_me=True)
-        xf = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
-        names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
-        if names is None:
-            raise EstimationError(f"mode_file {found}: {xf.size} parameters in the file, {self.n} are estimated")
-        x = np.array(self.x0, float)
-        hit = False
-        for mine in (self.dynare_names(), self.names):
-            for i, v in enumerate(mine):
-                if v in names:
-                    x[i] = xf[names.index(v)]
-                    hit = True
-            if hit:
-                break
-        if not hit:
-            raise EstimationError("Please remove the 'mode_file' option.")
-        return x, None
+        return found, x, hh, names
 
     # ------------------------------------------------------------------ Metropolis-Hastings
     def jscale(self, mh_jscale=None):

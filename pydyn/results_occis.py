@@ -17,6 +17,7 @@ import warnings
 
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .matlab import MatlabError, Struct, farr, _F
 
 FIELDS = ("posterior_mean", "posterior_hpdinf", "posterior_hpdsup", "posterior_median", "posterior_variance", "posterior_std",
@@ -83,8 +84,7 @@ class OccbinImportanceMixin:
         if type(ctx["est"]).__name__ not in ("Estimation", "OccbinEstimation"):
             return ctx["est"]
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 if getattr(self.model, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"),

@@ -42,7 +42,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
 | Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
-| OccBin | Posterior forecasts (`forecast` with estimation by MCMC) of an OccBin model are refused | (c), not sized |
+| OccBin | Posterior forecasts (`forecast` with estimation by MCMC) of an OccBin model are refused (Dynare stops unless the horizon is 8), and `conditional_forecast` with estimated parameters (Dynare stops) | (c), not sized |
 | OccBin | Dynare's particle filter (`options_.occbin.filter.particle.status`) with `heteroskedastic_filter`: refused; pydyn's own, `obc_filter='particle'`, takes it (this port draws its particles with constant shock variances) | (c) 3 h |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
@@ -161,6 +161,8 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
   ([`occbin-k-step-variance-regimes`](DYNARE_BUGS.md#dynare-bug-occbin-k-step-variance-regimes)). The shock covariance is still that
   of the next period at every step, as in Dynare: with `heteroskedastic_filter` the variances of later periods are not used. (Ruling of 29 December 2026: not a bug. It depends on whether
   the forecaster takes the changed variance to last; the manual says that the variances change "unexpectedly".)
+- Only the smoother has the diffuse filter. The piecewise **likelihood** refuses it: `estimation(diffuse_filter)` or `lik_init=3` with OccBin
+  stops with a message, where Dynare runs it.
 - With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
   (which runs that one univariate) returns results.
 - When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),

@@ -1,0 +1,1 @@
+initial_estimation_checks:: the measurement error matrix must be positive definite

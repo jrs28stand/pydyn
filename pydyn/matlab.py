@@ -84,7 +84,7 @@ from contextlib import contextmanager
 import numpy as np
 from scipy import special
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from . import mldisp
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
@@ -589,14 +589,14 @@ def truth(v):
         return bool(v)
     if isinstance(v, str):
         return len(v) > 0 and all(ord(c) != 0 for c in v)
-    a = arrn(v)
+    a = arrn(_plain(v))
     if a.dtype != bool and np.isnan(a).any():
         raise MatlabError("NaN cannot be converted to a logical value")
     return a.size > 0 and bool(np.all(a != 0))
 
 
 def as_index_int(x, what="index"):
-    x = scalar(x, what)
+    x = scalar(_plain(x), what)
     if x != np.floor(x) or not np.isfinite(x):
         raise MatlabError(f"{what} must be an integer")
     return int(x)
@@ -781,6 +781,8 @@ def mpower(a, b):
 
 
 def uminus(a):
+    if type(a) is IntV:
+        return IntV(a.cls, uminus(a.value))
     if type(a) is np.float64:
         return -a
     if type(a) in _SCALT:
@@ -789,6 +791,8 @@ def uminus(a):
 
 
 def lnot(a):
+    if type(a) is IntV:
+        return lnot(a.value)
     if type(a) in _SCALT:
         if a != a:
             raise MatlabError("NaN cannot be converted to a logical value")
@@ -800,6 +804,8 @@ def lnot(a):
 
 
 def transpose(a):
+    if type(a) is IntV:
+        return IntV(a.cls, transpose(a.value))
     if isinstance(a, np.ndarray):
         if a.ndim > 2:
             raise MatlabError("transpose not defined for N-D objects")
@@ -856,6 +862,9 @@ def el_or(a, b):
 
 def colon(a, b, c=None):
     """``a:b`` or ``a:b:c`` (second argument is the step when three are given)."""
+    if IntV in (type(a), type(b), type(c)):
+        cls = _int_class((a, b, c), "colon operator")
+        return IntV(cls, colon(_plain(a), _plain(b), None if c is None else _plain(c)))
     start = scalar(a, "range bound")
     if c is None:
         step, stop = _F(1.0), scalar(b, "range bound")
@@ -969,6 +978,17 @@ def _concat(vals, d):
         if type(a) is np.ndarray and type(b) is _F and a.dtype == np.float64 and a.ndim == 2 and a.size > 1 and a.shape[1 - d] == 1:
             return ret(np.concatenate([a, arr(b)], axis=d))
     what = "vertical" if d == 0 else "horizontal"
+    if any(type(v) is DatesV for v in vals):                 # dates/horzcat.m, vertcat.m
+        if not all(type(v) is DatesV for v in vals):
+            raise MatlabError(f"dates:{'vertcat' if d == 0 else 'horzcat'}:ArgCheck: All input arguments must be dates objects.")
+        return _make_dates(vals)
+    if d == 0 and any(getattr(v, "obj_kind", None) == "dseries" for v in vals):
+        from .dseries import vcat as ds_vcat
+        return ds_vcat(vals)
+    if any(type(v) is IntV for v in vals) and not any(isinstance(v, Cell) for v in vals):
+        cls = next(v.cls for v in vals if type(v) is IntV)        # the first integer class wins; every part saturates to it
+        return IntV(cls, _concat([ret(_int_round(_mlchar.codes(v) if isinstance(v, str) else farrn(_plain(v)), cls))
+                                  for v in vals], d))
     if any(isinstance(v, Cell) for v in vals):
         vals = [v for v in vals if not (isinstance(v, np.ndarray) and v.size == 0) and not (isinstance(v, str) and v == "")
                 and not (isinstance(v, Cell) and 0 in v.shape)]
@@ -1042,7 +1062,7 @@ def _lin_index(ix, n, grow=False):
         return np.arange(n)
     if isinstance(ix, str):
         raise Unsupported("char array used as an index")
-    a = arrn(ix)
+    a = arrn(_plain(ix))
     if a.dtype == bool:
         if a.size > n and a.ravel(order="F")[n:].any():
             if not grow:
@@ -1110,6 +1130,10 @@ def _lin_result_shape(src, ia, n):
 
 def index(v, args):
     """``v(args)`` for arrays, strings and cells (returns a cell for cells)."""
+    for a in args:
+        if type(a) is IntV:
+            args = [_plain(x) for x in args]
+            break
     if isinstance(v, Tainted):
         arr(v)
     if isinstance(v, _Obj):
@@ -1404,6 +1428,24 @@ def _assign_cell_paren(v, args, rhs):
 def assign_index(v, args, rhs):
     """``v(args) = rhs``; ``v`` may be ``None`` (undefined).  Returns the new value.  Follows Octave's
     Array<T>::assign (growth, the shape rules of an empty array, deletion with ``[]``)."""
+    for a in args:
+        if type(a) is IntV:
+            args = [_plain(x) for x in args]
+            break
+    if type(v) is IntV or type(rhs) is IntV:
+        old = None if v is None else _plain(v)
+        # MATLAB: x = []; x(k) = int32(...) is an integer array (Octave keeps it double)
+        if type(v) is not IntV and old is not None and not (isinstance(old, np.ndarray) and old.size == 0):
+            return assign_index(old, args, rhs.value)         # MATLAB keeps the class of the array assigned into
+        if type(v) is IntV:
+            cls = v.cls
+            _int_class((v, rhs), "assignment")
+        else:
+            cls = rhs.cls
+        new = _plain(rhs)
+        if not (isinstance(new, np.ndarray) and new.shape == (0, 0)):
+            new = ret(_int_round(farrn(new), cls))
+        return IntV(cls, assign_index(old, args, new))
     if type(v) is np.ndarray and v.dtype == float and type(rhs) is np.float64:
         # fast path: x(k) = s or x(i, j) = s inside the array (loops of steady-state files)
         if len(args) == 1 and type(args[0]) is np.float64:
@@ -1572,15 +1614,83 @@ class SparseMatrix(_Obj):
         return sparse.csc_matrix(self.value)
 
 
-class Int32(_Obj):
-    """``int32(x)``: indices handed to ``sparse``, ``double`` or ``size``; no integer arithmetic."""
-    obj_kind = "int32"
+#: the range of every integer class
+_INT_RANGE = {f"{u}int{b}": ((0.0, 2.0 ** b - 1) if u else (-2.0 ** (b - 1), 2.0 ** (b - 1) - 1))
+              for u in ("", "u") for b in (8, 16, 32, 64)}
 
-    def __init__(self, value):
-        self.value = value
+
+def _int_round(x, cls):
+    """The double array ``x`` as values of the integer class ``cls``: halves away from zero, NaN to 0, saturation."""
+    x = np.where(np.isnan(x), 0.0, np.asarray(x, float))
+    t = np.trunc(x)
+    with np.errstate(invalid="ignore"):
+        t = t + np.where(np.abs(x - t) >= 0.5, np.sign(x), 0.0)
+    lo, hi = _INT_RANGE[cls]
+    return np.clip(t, lo, hi) + 0.0
+
+
+class IntV(_Obj):
+    """A value of one of MATLAB's integer classes (``cls``): ``value`` holds the numbers as doubles (a scalar or an array).
+    64-bit values beyond 2^53 cannot be held exactly: arithmetic on them is refused."""
+    __slots__ = ("cls", "value")
+
+    def __init__(self, cls, x):
+        self.cls = cls
+        x = arrn(x.value if type(x) is IntV else x)
+        self.value = ret(np.asarray(_int_round(x, cls), float))
+
+    @property
+    def obj_kind(self):
+        return self.cls
 
     def ml_shape(self):
         return shape_of(self.value)
+
+    def array(self):
+        return arrn(self.value)
+
+    def exact(self):
+        a = self.array()
+        if self.cls.endswith("64") and a.size and np.abs(a).max() > 2.0 ** 53:
+            raise Unsupported(f"arithmetic on {self.cls} values beyond 2^53")
+        return a
+
+    def index(self, args):
+        return IntV(self.cls, index(self.value, args))
+
+    def ml_binop(self, op, other, left):
+        a, b = (self, other) if left else (other, self)
+        return _int_binop(op, a, b)
+
+
+def _plain(v):
+    """``v`` with an integer value replaced by its numbers as doubles."""
+    return v.value if type(v) is IntV else v
+
+
+def _int_class(vals, what):
+    """The one integer class among ``vals`` (MATLAB does not combine two)."""
+    cls = {v.cls for v in vals if type(v) is IntV}
+    if len(cls) > 1:
+        x, y = sorted(cls)
+        raise MatlabError(f"{what} not implemented for '{x}' by '{y}' operations")
+    return cls.pop()
+
+
+def _int_binop(op, a, b):
+    """``a op b`` with an integer operand: computed in double, then rounded and saturated to the integer class."""
+    cls = _int_class((a, b), f"binary operator '{op}'")
+    for v in (a, b):
+        if type(v) is not IntV and not (is_num(v) or isinstance(v, str)):
+            raise MatlabError(f"binary operator '{op}' not implemented for '{cls}' by '{_class(v)}' operations")
+    x, y = ((v.array() if op in ("==", "~=", "<", ">", "<=", ">=", "&", "|") else v.exact()) if type(v) is IntV else _mlchar.codes(v).astype(float) if isinstance(v, str) else farrn(v) for v in (a, b))
+    fn = Interpreter._BIN[op]
+    if op in ("==", "~=", "<", ">", "<=", ">=", "&", "|"):
+        return fn(ret(x), ret(y))
+    if op in ("*", "^") and x.size != 1 and y.size != 1 or op == "/" and y.size != 1 or op == "\\" and x.size != 1:
+        raise Unsupported(f"the matrix operator '{op}' on {cls} values")
+    elementwise = {"*": times, "/": rdivide, "\\": ldivide, "^": power}.get(op, fn)
+    return IntV(cls, elementwise(ret(x), ret(y)))
 
 
 def _int_vector(p, what):
@@ -1634,7 +1744,15 @@ class DatesV(_Obj):
         if name == "unique":      # Dynare: unique(time, 'legacy') (last occurrences), kept in the order of their positions
             keep = [i for i in range(self.ndat) if self.time[i] not in self.time[i + 1:]]
             return DatesV(self.freq, self.time[keep])
+        if name == "remove":
+            return _DatesMethod(self, name)
         raise Unsupported(f"dates: member or method '{name}' is not supported", "function")
+
+    def ml_unop(self, op):
+        """dates/uplus.m, uminus.m: ``+d`` is the next period, ``-d`` the one before."""
+        warnings.warn(f"MATLAB code in the .mod file: {op}d gives the dates {'after' if op == '+' else 'before'} d, as in "
+                      "Dynare; Dynare also changes d itself, pydyn leaves d as it is")
+        return DatesV(self.freq, self.time + (1 if op == "+" else -1))
 
     def index(self, args):
         if len(args) != 1:
@@ -1662,6 +1780,35 @@ class DatesV(_Obj):
 
     def snapshot(self):
         return self
+
+
+def _dates_set(name, args):
+    """``remove``, ``setdiff``, ``intersect`` and ``union`` of dates objects."""
+    if len(args) != 2 and not (name == "union" and args) or any(type(a) is not DatesV for a in args):
+        raise MatlabError(f"dates:{name}: All input arguments must be dates objects.")
+    o = args[0]
+    if name == "union":
+        return DatesV(o.freq, np.unique(_make_dates(args).time))
+    p = args[1]
+    if o.freq != p.freq:
+        if name == "intersect":
+            return DatesV(None, [])
+        raise MatlabError(f"dates:{name}: All input arguments must have common frequency.")
+    if name == "intersect":
+        return o if np.array_equal(o.time, p.time) else DatesV(o.freq, np.intersect1d(o.time, p.time))
+    if name == "setdiff" and p.ndat == 0:
+        return o
+    return DatesV(o.freq, np.setdiff1d(o.time, p.time))
+
+
+class _DatesMethod:
+    """``d.remove`` before its argument."""
+
+    def __init__(self, d, name):
+        self.d, self.name = d, name
+
+    def ml_index(self, args, brace=False):
+        return _dates_set(self.name, [self.d, *args])
 
 
 _OBJ = (DatesV,)
@@ -3399,8 +3546,25 @@ def _rem(I, a, nout):
 BUILTINS["lgamma"] = BUILTINS["gammaln"]
 BUILTINS["ln"] = BUILTINS["log"]                 # Dynare's alias, valid in Dynare statements
 BUILTINS["cbrt"] = lambda I, a, nout: ret(np.cbrt(farr(a[0])))
-BUILTINS["beta"] = lambda I, a, nout: ret(special.beta(farr(a[0]), farr(a[1])))
-BUILTINS["betaln"] = lambda I, a, nout: ret(special.betaln(farr(a[0]), farr(a[1])))
+def _common_size(who, names, *vals):
+    """The arguments of a distribution function as arrays of one shape: each is a scalar or has the size of the others."""
+    xs = [farrn(v) for v in vals]
+    shapes = {x.shape for x in xs if x.size != 1}
+    if len(shapes) > 1:
+        raise MatlabError(f"{who}: {names} must be of common size or scalars.")
+    shape = shapes.pop() if shapes else (1, 1)
+    return [x if x.shape == shape else np.full(shape, x.flat[0]) for x in xs]
+
+
+def _beta_fn(name, fn):
+    def f(I, a, nout):
+        _nargs(a, 2, 2, name)
+        x, y = _common_size(name, "A and B", a[0], a[1])
+        return ret(fn(x, y))
+    return f
+
+
+BUILTINS["beta"], BUILTINS["betaln"] = _beta_fn("beta", special.beta), _beta_fn("betaln", special.betaln)
 
 
 @bi("run")
@@ -3832,8 +3996,11 @@ def _accumarray(I, a, nout):
 
 @bi("interp1")
 def _interp1(I, a, nout):
-    """interp1(x, y, xi[, method][, 'extrap' | value]) for vectors x and y, method linear, nearest, previous or next."""
-    _nargs(a, 3, 5, "interp1")
+    """interp1([x,] y, xi[, method][, 'extrap' | value]) for vectors x and y, method linear, nearest, previous or next.
+    The result has the shape of xi."""
+    _nargs(a, 2, 5, "interp1")
+    if len(a) == 2 or isinstance(a[2], str):                       # interp1(y, xi, ...): x = 1:numel(y)
+        a = [np.arange(1.0, farr(a[0]).size + 1).reshape(1, -1), *a]
     x, y, xi = farr(a[0]), farr(a[1]), farr(a[2])
     if 1 not in x.shape or 1 not in y.shape or x.size != y.size or x.size < 2:
         raise Unsupported("interp1 with other than two vectors of equal length")
@@ -3869,11 +4036,7 @@ def _interp1(I, a, nout):
     out = np.where(np.isnan(t), np.nan, out)
     if not extrap:
         out = np.where((t < x[0]) | (t > x[-1]), outside, out)
-    # the result has the shape of xi, except that with vectors it takes the orientation of y
-    shape = xi.shape
-    if 1 in xi.shape:
-        shape = (xi.size, 1) if a[1].shape[1] == 1 else (1, xi.size)
-    return ret(out.reshape(shape, order="F"))
+    return ret(out.reshape(xi.shape, order="F"))
 
 
 @bi("quantile")
@@ -4088,8 +4251,10 @@ BUILTINS["isrow"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and sha
 BUILTINS["iscolumn"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and shape_of(a[0])[1] == 1)
 BUILTINS["ismatrix"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2)
 BUILTINS["issquare"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and shape_of(a[0])[0] == shape_of(a[0])[1])
-BUILTINS["isnumeric"] = BUILTINS["isfloat"] = lambda I, a, nout: np.bool_(_class(a[0]) == "double")
-BUILTINS["isreal"] = lambda I, a, nout: np.bool_(_class(a[0]) in ("double", "logical", "char"))
+BUILTINS["isfloat"] = lambda I, a, nout: np.bool_(_class(a[0]) == "double")
+BUILTINS["isnumeric"] = lambda I, a, nout: np.bool_(_class(a[0]) == "double" or type(a[0]) is IntV)
+BUILTINS["isinteger"] = lambda I, a, nout: np.bool_(type(a[0]) is IntV)
+BUILTINS["isreal"] = lambda I, a, nout: np.bool_(_class(a[0]) in ("double", "logical", "char") or type(a[0]) is IntV)
 
 
 def _on_complex(name, fn):
@@ -4124,13 +4289,88 @@ def _speye(I, a, nout):
     return SparseMatrix(sparse.eye_array(max(d[0], 0), max(d[1], 0), format="csc"))
 
 
-@bi("int32")
-def _int32(I, a, nout):
-    _nargs(a, 1, 1, "int32")
-    if isinstance(a[0], Int32):
-        return a[0]
-    x = np.nan_to_num(farrn(a[0]), nan=0.0, posinf=2.0 ** 31 - 1, neginf=-2.0 ** 31)
-    return Int32(ret(np.clip(np.sign(x) * np.floor(np.abs(x) + 0.5), -2.0 ** 31, 2.0 ** 31 - 1)))
+def _int_constructor(cls):
+    def f(I, a, nout):
+        _nargs(a, 1, 1, cls)
+        v = a[0]
+        if type(v) is IntV:
+            return IntV(cls, v.value)
+        if isinstance(v, str):
+            return IntV(cls, ret(_mlchar.codes(v).astype(float)))
+        return IntV(cls, ret(farrn(v)))
+    return f
+
+
+for _cls in _INT_RANGE:
+    BUILTINS[_cls] = _int_constructor(_cls)
+
+
+def _intlimit(name, k):
+    def f(I, a, nout):
+        _nargs(a, 0, 1, name)
+        cls = a[0] if a else "int32"
+        if cls not in _INT_RANGE:
+            raise MatlabError(f"{name}: invalid class name")
+        return IntV(cls, _F(_INT_RANGE[cls][k]))
+    return f
+
+
+BUILTINS["intmin"], BUILTINS["intmax"] = _intlimit("intmin", 0), _intlimit("intmax", 1)
+
+
+@bi("idivide")
+def _idivide(I, a, nout):
+    """idivide(x, y[, 'fix' | 'round' | 'floor' | 'ceil']): the quotient of integers, rounded that way."""
+    _nargs(a, 2, 3, "idivide")
+    x, y = a[0], a[1]
+    how = a[2] if len(a) == 3 else "fix"
+    if type(x) is not IntV and type(y) is not IntV:
+        raise MatlabError("idivide: at least one input (A or B) must be an integer type")
+    rounding = {"fix": np.trunc, "floor": np.floor, "ceil": np.ceil,
+                "round": lambda q: np.trunc(q) + np.where(np.abs(q - np.trunc(q)) >= 0.5, np.sign(q), 0.0)}
+    if how not in rounding:
+        raise MatlabError(f'idivide: unrecognized rounding type "{how}"')
+    cls = _int_class((x, y), "idivide")
+    p, q = (v.exact() if type(v) is IntV else farrn(v) for v in (x, y))
+    p, q = _bcast(p, q)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = p / q
+        return IntV(cls, ret(rounding[how](r)))
+
+
+@bi("ver_less_than")
+def _ver_less_than(I, a, nout):
+    """matlab/utilities/version/ver_less_than.m for release numbers (digits and dots)."""
+    _nargs(a, 2, 2, "ver_less_than")
+    if a[0] == a[1]:
+        return np.bool_(False)
+    v1, v2 = ([float(x) for x in v.split(".")] if isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)+", v) else None for v in a)
+    if v1 is None or v2 is None:
+        raise Unsupported("ver_less_than of versions other than release numbers")
+    if v1[:2] != v2[:2]:
+        return np.bool_(v1[:2] < v2[:2])
+    if min(v1[0], v2[0]) >= 5:
+        return np.bool_(False)
+    return np.bool_(not (len(v1) == len(v2) == 3) or v1[2] < v2[2])
+
+
+@bi("rcond")
+def _rcond(I, a, nout):
+    """rcond(A): LAPACK's estimate (dgetrf, dgecon) of the reciprocal condition number in the 1-norm."""
+    from scipy.linalg import lapack
+    _nargs(a, 1, 1, "rcond")
+    x = farr(a[0])
+    if x.shape[0] != x.shape[1]:
+        raise MatlabError("rcond: argument must be a square matrix")
+    if x.size == 0:
+        return _F(np.inf)
+    if np.isnan(x).any():
+        return _F(np.nan)
+    norm = float(np.abs(x).sum(axis=0).max())
+    lu, _, info = lapack.dgetrf(x)
+    if info > 0 or not np.isfinite(norm):
+        return _F(0.0)
+    return _F(lapack.dgecon(lu, norm, norm="1")[0])
 
 
 @bi("squeeze")
@@ -4173,7 +4413,9 @@ BUILTINS["nnz"] = lambda I, a, nout: _F(np.count_nonzero(arrn(a[0])))
 def _isa(I, a, nout):
     _nargs(a, 2, 2, "isa")
     c = _class(a[0])
-    return np.bool_(a[1] == c or (a[1] in ("float", "numeric") and c == "double"))
+    whole = type(a[0]) is IntV
+    return np.bool_(a[1] == c or (a[1] == "float" and c == "double") or (a[1] == "numeric" and (c == "double" or whole))
+                    or (a[1] == "integer" and whole))
 
 
 @bi("xor")
@@ -4470,7 +4712,7 @@ def _sparse(I, a, nout):
         return ret(np.zeros((m, n)))
     if len(a) not in (3, 5, 6):
         raise Unsupported("sparse with this number of arguments")
-    a = [x.value if isinstance(x, Int32) else x for x in a]
+    a = [_plain(x) for x in a]
     ii, jj, sv = farr(a[0]).ravel(order="F"), farr(a[1]).ravel(order="F"), farr(a[2]).ravel(order="F")
     for nm, v, pos in (("i", ii, "(%s,_)"), ("j", jj, "(_,%s)")):
         bad = (v != np.floor(v)) | (v < 1)
@@ -4532,13 +4774,21 @@ def _nchoosek(I, a, nout):
     return _F(round(special.comb(n, k)))
 
 
+def _normal_args(who, a):
+    """(x or p, mu, sigma) of normcdf, normpdf and norminv."""
+    mu = a[1] if len(a) > 1 else _F(0)
+    sg = a[2] if len(a) > 2 else _F(1)
+    x, mu, sg = _common_size(who, ("P" if who == "norminv" else "X") + ", MU, and SIGMA", a[0], mu, sg)
+    return x, mu, np.where((sg > 0) | (who == "normcdf") & (sg == 0), sg, np.nan)     # normcdf: a step at mu
+
+
 @bi("normcdf")
 def _normcdf(I, a, nout):
     _nargs(a, 1, 3, "normcdf")
-    mu = a[1] if len(a) > 1 else _F(0)
-    sg = a[2] if len(a) > 2 else _F(1)
-    z = rdivide(minus(a[0], mu), sg)
-    return ret(0.5 * special.erfc(-farr(z) / math.sqrt(2)))
+    x, mu, sg = _normal_args("normcdf", a)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        p = 0.5 * special.erfc(-((x - mu) / sg) / math.sqrt(2))
+    return ret(np.where((sg == 0) & ~np.isnan(x - mu), (x >= mu) + 0.0, p))
 
 
 @bi("chi2cdf")
@@ -4548,7 +4798,7 @@ def _chi2cdf(I, a, nout):
         raise Unsupported("chi2cdf with 'upper' (Octave's statistics package 1.6.3 ignores it)")
     _nargs(a, 2, 2, "chi2cdf")
     from .octave_specfun import gammainc
-    x, df = _bcast(farrn(a[0]), farrn(a[1]))
+    x, df = _common_size("chi2cdf", "X and DF", a[0], a[1])
 
     def one(v, d):
         if math.isnan(v) or not 0 < d < math.inf:
@@ -4561,34 +4811,31 @@ def _chi2cdf(I, a, nout):
 def _logncdf(I, a, nout):
     """logncdf(x[, mu[, sigma]]) of Octave's statistics package (no confidence bounds, no 'upper')."""
     _nargs(a, 1, 3, "logncdf")
-    x = farrn(a[0])
-    mu = farrn(a[1]) if len(a) > 1 else np.zeros((1, 1))
-    sg = farrn(a[2]) if len(a) > 2 else np.ones((1, 1))
-    x, mu = _bcast(x, mu)
-    x, sg = _bcast(x, sg)
-    mu, sg = _bcast(mu, sg)
+    mu = a[1] if len(a) > 1 else _F(0)
+    sg = a[2] if len(a) > 2 else _F(1)
+    x, mu, sg = _common_size("logncdf", "X, MU, and SIGMA", a[0], mu, sg)
     with np.errstate(divide="ignore", invalid="ignore"):
         z = (np.log(np.where(x <= 0, 0.0, x)) - mu) / sg
         p = 0.5 * special.erfc(-z / math.sqrt(2))
         p = np.where(np.isnan(x) | np.isnan(mu) | ~(sg > 0), np.nan, p)
-    return ret(np.broadcast_to(p, np.broadcast_shapes(x.shape, mu.shape, sg.shape)).copy())
+    return ret(p)
 
 
 @bi("normpdf")
 def _normpdf(I, a, nout):
     _nargs(a, 1, 3, "normpdf")
-    mu = a[1] if len(a) > 1 else _F(0)
-    sg = a[2] if len(a) > 2 else _F(1)
-    z = farr(rdivide(minus(a[0], mu), sg))
-    return ret(np.exp(-0.5 * z * z) / (farr(sg) * math.sqrt(2 * math.pi)))
+    x, mu, sg = _normal_args("normpdf", a)
+    with np.errstate(invalid="ignore"):
+        z = (x - mu) / sg
+        return ret(np.exp(-0.5 * z * z) / (sg * math.sqrt(2 * math.pi)))
 
 
 @bi("norminv")
 def _norminv(I, a, nout):
     _nargs(a, 1, 3, "norminv")
-    mu = a[1] if len(a) > 1 else _F(0)
-    sg = a[2] if len(a) > 2 else _F(1)
-    return plus(mu, times(sg, ret(special.ndtri(farr(a[0])))))
+    p, mu, sg = _normal_args("norminv", a)
+    with np.errstate(invalid="ignore"):
+        return ret(mu + sg * special.ndtri(p))
 
 
 @bi("sub2ind")
@@ -4987,6 +5234,7 @@ def _sprintf(fmt, args, octave=False):
     elements = [(t.replace("%%", "%"), m) for t, m in elements]
     items = []
     for v in args:
+        v = _plain(v)
         if isinstance(v, str):
             items.append(v if v else _EMPTY)
         elif isinstance(v, (Cell, Struct, Handle)) or hasattr(v, "get_field"):
@@ -5397,6 +5645,10 @@ def _disp_text(I, v):
         raise Unsupported("disp of a cell array that holds other than text (pydyn prints cell arrays of text only)", "display")
     if isinstance(v, Tainted):
         arr(v)
+    if type(v) is IntV and len(v.ml_shape()) == 2:
+        text = mldisp.disp_int(v.array())
+        if text is not None:
+            return text
     if is_num(v) and len(shape_of(v)) == 2:
         a = np.asarray(v if isinstance(v, np.ndarray) else arrn(v))
         if a.dtype.kind in "fb" or a.dtype.kind in "iu":
@@ -5421,6 +5673,12 @@ def echo_text(I, name, v):
         v = v.snapshot()
     if isinstance(v, str):
         return None if "\n" in v else f"{name} = {v}\n"
+    if type(v) is IntV and len(v.ml_shape()) == 2:
+        text = mldisp.disp_int(v.array())
+        if text is None:
+            return None
+        one = v.array().size <= 1 or 0 in v.ml_shape()
+        return f"{name} = {text}" if one else f"{name} =\n\n{text}\n"
     if isinstance(v, (Tainted, Cell)) or not is_num(v) or len(shape_of(v)) != 2:
         return None
     a = np.asarray(v if isinstance(v, np.ndarray) else arrn(v))
@@ -6932,8 +7190,10 @@ class Interpreter:
                 return r[0]
             if type(v) is Tainted:
                 raise Unsupported(f"'{base.name}' is unknown: {v.why}", "tainted")
+        elif evaluated is not _MISSING:
+            v = evaluated
         else:
-            v = self.ev(base, sc) if evaluated is _MISSING else evaluated
+            v = self._member(base, sc) if type(base) is Field and not n.brace else self.ev(base, sc)
         if isinstance(v, Handle) and not n.brace:
             r = self.call_handle(v, [self.ev(a, sc) for a in n.args], 1)
             if not r:
@@ -6994,6 +7254,11 @@ class Interpreter:
         return v, name
 
     def _field(self, n, sc):
+        """``base.name``; a method of a series that needs no argument is called (``a.ydiff * 2``, ``size(a.log)``)."""
+        return _property(self._member(n, sc))
+
+    def _member(self, n, sc):
+        """``base.name`` as it stands: what ``base.name(args)`` indexes or calls."""
         v, name = self._field_base(n, sc)
         return self.getfield(v, name)
 
@@ -7005,7 +7270,7 @@ class Interpreter:
             v, name = self._field_base(e, sc)
             if type(v) is StructArray:
                 return sa_field_list(v, name)
-            return [self.getfield(v, name)]
+            return [_property(self.getfield(v, name))]
         if t is Index and e.brace:
             return self._cs_list(e, sc)
         return None
@@ -7024,7 +7289,7 @@ class Interpreter:
                 if r is not None:
                     return r
             if type(base) is not Id or isinstance(self.getvar(sc, base.name), Handle):
-                v = self.ev(base, sc)
+                v = self._member(base, sc) if type(base) is Field else self.ev(base, sc)
                 if isinstance(v, Handle):
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
                 if type(base) is not Id:
@@ -7373,6 +7638,9 @@ class Interpreter:
 
     def for_values(self, s, sc):
         v = self.ev(s.e, sc)
+        if type(v) is IntV:
+            a = v.array()
+            return [IntV(v.cls, _F(x)) for x in a[0]] if a.shape[0] == 1 else _unsup(f"for over an {v.cls} matrix")
         self.empty_loop_value = np.zeros((1, 0)) if not (isinstance(v, np.ndarray) and v.shape == (0, 0)) else np.zeros((0, 0))
         if isinstance(v, Cell):
             return [Cell([x], (1, 1)) for x in v.items] if v.shape[0] <= 1 else _unsup("for over a cell matrix")
@@ -7597,19 +7865,27 @@ Interpreter._ev = {Num: Interpreter._num, Str: Interpreter._strn, Id: Interprete
                    Index: Interpreter._index, Field: Interpreter._field}
 
 
+def _property(v):
+    """A method that was named without parentheses where a value is needed: called without arguments."""
+    return v.ml_index([]) if getattr(v, "ml_property", False) else v
+
+
+def _obj_wrap(name, fn):
+    """``name(...)`` calls ``fn`` when an argument is a dates or dseries object, the built-in there was otherwise."""
+    old = BUILTINS.get(name)
+
+    def f(I, a, nout):
+        if a and any(type(x) in _OBJ or getattr(x, "obj_kind", None) == "dseries" for x in a):
+            return fn(I, a, nout)
+        if old is None:
+            raise Unsupported(f"unknown function or variable '{name}'", "function")
+        return old(I, a, nout)
+    BUILTINS[name] = f
+
+
 def _obj_builtins():
     """Built-ins that accept dates / dseries objects (the other built-ins refuse them: ``arrn`` raises Unsupported)."""
-    def wrap(name, fn):
-        old = BUILTINS.get(name)
-
-        def f(I, a, nout):
-            if a and any(type(x) in _OBJ or getattr(x, "obj_kind", None) == "dseries" for x in a):
-                return fn(I, a, nout)
-            if old is None:
-                raise Unsupported(f"unknown function or variable '{name}'", "function")
-            return old(I, a, nout)
-        BUILTINS[name] = f
-
+    wrap = _obj_wrap
     def need_dates(name, a, k=1):
         for x in a:
             if type(x) is not DatesV:
@@ -7634,7 +7910,8 @@ def _obj_builtins():
             return np.bool_(a[0].freq == a[1].freq and np.array_equal(a[0].time, a[1].time))
         if len(a) >= 2 and any(type(x) is DatesV for x in a):
             raise MatlabError("dates:isequal:ArgCheck: Both inputs must be dates objects!")
-        raise Unsupported("isequal on dseries objects", "function")
+        from .dseries import _isequal
+        return _isequal(*a)
 
     def char(I, a, nout):
         if len(a) == 1 and type(a[0]) is DatesV:
@@ -7670,20 +7947,6 @@ def _obj_builtins():
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
-
-    def _ds_method(nm):
-        def g(I, a, nout):
-            if getattr(a[0], "obj_kind", None) != "dseries":
-                raise Unsupported(f"{nm} of this object", "function")
-            from .dseries import _Method
-            with np.errstate(all="ignore"):
-                return _Method(a[0], nm).ml_index(a[1:])
-        wrap(nm, g)
-    _ds_method("tag")
-    from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
-    for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
-        if nm not in ("log", "exp", "abs", "isempty", "exist"):
-            _ds_method(nm)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
                    ("strings", strings), ("min", mn), ("max", mx)):
@@ -8695,8 +8958,7 @@ class ModSession:
         saved = m.initval
         m.initval = dict(oo)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # the solver of Dynare's 'steady' command (its solve_algo, default 4: pydyn's port), so that a
                 # numerical steady state read by MATLAB code stops where Dynare's does
                 return steady_state(m, params=np.array(params, float),
@@ -10669,3 +10931,71 @@ def _union(I, a, nout):
         raise Unsupported("union with NaN", "function")
     out = sorted(set(xa) | set(xb))
     return _setop_pack(kind, out, _is_row(a[0]) and _is_row(a[1]))
+
+
+# ---------------------------------------------------------------------- built-ins on integer values
+#: built-ins that give a result of the integer class of their arguments (computed in double, then rounded and saturated)
+_INT_KEEP = ("abs", "sign", "round", "floor", "ceil", "fix", "max", "min", "mod", "rem", "diff", "reshape", "repmat", "diag", "fliplr", "flipud", "sort", "unique", "permute", "transpose", "circshift",
+             "plus", "minus", "times", "rdivide", "ldivide", "power", "cat")
+#: built-ins that only look at the numbers
+_INT_LOOK = ("isnan", "isinf", "isfinite", "any", "all", "find", "isequal", "isequaln", "double", "logical", "mean", "num2str",
+             "int2str", "sum", "prod", "cumsum", "cumprod", "mat2str", "sprintf", "fprintf", "printf", "zeros", "ones", "eye", "NaN", "nan", "size", "ismember",
+             "not", "and", "or", "eq", "ne", "lt", "le", "gt", "ge")
+
+
+def _int_builtin(name, fn, keep):
+    def f(I, a, nout):
+        if not any(type(x) is IntV for x in a):
+            return fn(I, a, nout)
+        if name in ("sum", "prod", "cumsum", "cumprod") and any(isinstance(x, str) for x in a[1:]):
+            raise Unsupported(f"{name} of integer values with a type option")
+        if keep:
+            if name in ("plus", "minus", "times", "rdivide", "ldivide", "power") and len(a) == 2:
+                return _int_binop({"plus": "+", "minus": "-", "times": ".*", "rdivide": "./", "ldivide": ".\\",
+                                   "power": ".^"}[name], a[0], a[1])
+            cls = _int_class([x for x in a], name)
+        out = fn(I, [x.value if type(x) is IntV else x for x in a], nout)
+        if not keep:
+            return out
+        if type(out) is list:                                            # [m, k] = max(x): the positions stay double
+            return [IntV(cls, out[0]), *out[1:]] if out else out
+        return IntV(cls, out)
+    return f
+
+
+for _n, _keep in [(n, True) for n in _INT_KEEP] + [(n, False) for n in _INT_LOOK]:
+    if _n in BUILTINS:
+        BUILTINS[_n] = _int_builtin(_n, BUILTINS[_n], _keep)
+
+
+def _dseries_functions():
+    """The methods of dates and dseries objects written as functions (``diff(a)``, ``merge(a, b)``, ``remove(d, e)``).
+    Last in the module: they go over the built-ins of the same name."""
+    from .dseries import _NATIVE, _STATS, _Method, merge
+
+    def method(nm):
+        def g(I, a, nout):
+            if getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            with np.errstate(all="ignore"):
+                return _Method(a[0], nm).ml_index(a[1:])
+        _obj_wrap(nm, g)
+    for nm in [*_NATIVE, *(n + "_" for n in _NATIVE), *_STATS, "tag", "tex_rename", "tex_rename_"]:
+        if nm not in ("log", "exp", "abs", "isempty", "exist"):
+            method(nm)
+    for nm in ("vobs", "nobs"):
+        def shape(I, a, nout, nm=nm):
+            if len(a) != 1 or getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            return _F(getattr(a[0], nm))
+        _obj_wrap(nm, shape)
+    numel = BUILTINS["numel"]                            # @dseries/numel.m: 1
+    _obj_wrap("numel", lambda I, a, nout: _F(1) if len(a) == 1 and type(a[0]) is not DatesV else numel(I, a, nout))
+    _obj_wrap("merge", lambda I, a, nout: merge(*a))
+    for nm in ("setdiff", "union", "intersect"):
+        _obj_wrap(nm, lambda I, a, nout, nm=nm: _dates_set(nm, a))
+    series_remove = BUILTINS["remove"]
+    _obj_wrap("remove", lambda I, a, nout: _dates_set("remove", a) if type(a[0]) is DatesV else series_remove(I, a, nout))
+
+
+_dseries_functions()

@@ -24,7 +24,7 @@ import math
 import numpy as np
 from . import matlab as _ml
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import Cell, Struct, Tainted, _F, farr
 
 
@@ -118,8 +118,7 @@ class PosteriorAnalysisMixin:
             store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 for k, theta in enumerate(params):
                     if gir:
                         stock[k] = self._girf_at(est, theta, periods, relative, shocks, variables)
@@ -164,7 +163,7 @@ class PosteriorAnalysisMixin:
             bv = R.rstruct("oo_.PosteriorIRF.bvardsge")
             bv.update(vstats)
             top["bvardsge"] = bv
-        self.set_oo("PosteriorIRF", top)
+        self._add_oo("PosteriorIRF", top)            # field by field: an earlier estimation's other variables stay
         self.fig_posterior_irf(mom, shocks, variables, periods)
 
     def _dsge_var_irf_draws(self, est, params, periods, nvar):
@@ -260,8 +259,7 @@ class PosteriorAnalysisMixin:
             params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
             self._write_posterior_draws(est, params)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 stored_ = est.__dict__.pop("_draw_rules", None)
                 res = posterior_theoretical_moments(
                     est, params=params, stored_rules=stored_ if stored_ is not None and len(stored_) == len(params) else None, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps if order == 1 else [],
@@ -732,6 +730,27 @@ class FileOutputMixin:
 
 
 class EstimationChecksMixin:
+    def _particle_initial_checks(self, est, fail):
+        """The checks of ``initial_estimation_checks.m`` on the measurement errors at order > 1.  Dynare's filters all weigh particles or
+        sigma points with the density of the measurement errors; of pydyn's corrected ones ``nlkf`` does not and can do without them."""
+        filt = est.particle.filter_algorithm
+        if filt == "enkf":                                       # not in Dynare
+            return
+        Q, H = est.covariances(np.asarray(est.x0, float))
+        n = int(np.count_nonzero(np.diag(H) > 0))
+        if n < len(est.varobs) and (filt != "nlkf" or getattr(self.model, "_replicate_dynare_bugs", False)):
+            msg = "initial_estimation_checks:: particle filtering requires " + (
+                "as many measurement errors as observed variables" if np.any(H != 0) else "measurement error on the observables")
+            raise _R().ResultsError(f"estimation: {msg}. Without them the likelihood is not defined for filter_algorithm={filt}; in pydyn's "
+                                    "default mode filter_algorithm=nlkf and the ensemble filter (options_.particle.enkf = true) do without",
+                                    matlab_message=msg)
+        from .estimation import _Rejected
+        try:
+            est._check_covariances(Q, H)
+        except _Rejected as exc:
+            if exc.code in (44, 72):
+                fail("initial_estimation_checks:: the measurement error matrix must be positive definite")
+
     def _initial_estimation_checks(self, est):
         """The errors of ``initial_estimation_checks.m`` that depend on the data, the shocks and the options: the numbers of
         observed variables against shocks (and measurement errors), the stochastic-singularity checks on the first period,
@@ -762,7 +781,7 @@ class EstimationChecksMixin:
                 fail(f"Initial value(s) of {nms} is zero. This is not allowed when using an inverse gamma prior.\n")
         self._estimation_init_steady_state(est)
         if int(o.get("order", 1) or 1) > 1:
-            return                                    # the particle-filter checks are not followed here
+            return self._particle_initial_checks(est, fail)
         data = np.asarray(est.data, float)
         valid = ~np.isnan(data)
         per_period = valid.sum(axis=1)
@@ -824,8 +843,7 @@ class EstimationChecksMixin:
         o[key] = False
         try:
             theta0 = est.mode_file_start(mode_file) if mode_file else est.x0
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 fval, code, _pen = est.objective(np.asarray(theta0, float))
             vec = tuple(getattr(est, "last_info_vector", (code,)) or (code,))
             info = vec if vec and int(vec[0]) == int(code) else (code,)

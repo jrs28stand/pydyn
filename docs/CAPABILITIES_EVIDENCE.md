@@ -1,14 +1,14 @@
 # Capabilities and their evidence
 
-State of pull request #114 (settings that had no effect, identification, lik_init 4 and 5 with OccBin), 30 December 2026.
+State of pull request #115 (the second independent review), 30 December 2026.
 
 What pydyn (Python port of Dynare 7.2) does, per capability, with the test files and acceptance ids that support each claim and the
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers (for the OBC extensions, which Dynare does not have: with DynareOBC or another independent reference); where only the main options are tested this says so.
 
-- Test suite: 8,725 passed, 21 skipped.
+- Test suite: 9,200 passed, 21 skipped.
 - Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 723 match, of which 394 bit-identical and 329 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 67 dynare-failed / 34 xfail / 22 no-comparison = 846 compared; 1 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
-- Dynare bug registry (`pydyn/dynare_bugs.py`): 317 entries, 31 of them noted only (no corrected path or switch).
+- Dynare bug registry (`pydyn/dynare_bugs.py`): 331 entries, 34 of them noted only (no corrected path or switch).
 - Timings against Octave are in `bench/results/` (tier 2, 40 files; latest run `tier2-2026-12-24b`: repeat calls on the default path, geometric mean 36.3x; the Octave times are from 9 December on another machine, `docs/BENCHMARKS_TIER2.md`).
 
 ## How to re-check
@@ -31,7 +31,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 - `dynare-failed` (67), `xfail` (34) and `no-comparison` (22) are in the compared set but carry no evidence about pydyn: 723 files have an actual
   comparison. Of these matches, 394 are bit-identical (every compared value exactly equal) and 329 agree within their tolerance class (operation order in sums and products, and looser classes for perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `excluded` (1) is a unit test of internal functions, not in the 846.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
-- Folder counts below are from the verdicts file of this sweep (`sweep_v40_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
+- Folder counts below are from the verdicts file of this sweep (`sweep_v41_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
 
 ## 1 Model input and preprocessing
 
@@ -111,7 +111,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | `learnt_in`, pfwee, controlled paths, `shock_paths` (with both commands, `overwrite`, `exogenize`/`endogenize`), `simul(...)`, `initval_file`/`histval_file` | done | `tests/test_shock_paths_rf4.py`, `tests/test_pfwee_controlled_rf6.py`, `tests/test_review_cases.py` (`deterministic/s2_*`, run, pass); acceptance `histval_initval_file` 4 match, 2 Dynare failures, 1 no-comparison | |
 | `varexo_det` in perfect foresight | refused | README | no test of the refusal found |
 | Backward models, `model_inversion` (with leads) | done | acceptance `model-inversion` 25/25, `stochastic-backward-models` 3/3; `tests/test_bwd_ep.py`, `tests/test_model_inversion_leads_rf7.py` | `histval` with `maximum_lag` > 1: no evidence either way |
-| Extended path: deterministic and stochastic (dense tree, sparse `algo=1`, Stroud 3/5, TGQ, unscented, `hybrid` 2 and > 2, `extended_path_mc`), every `ep.stack_solve_algo` and `ep.solve_algo` except 11 | done | acceptance `ep`: 13 match, 3 xfail, 1 Dynare failure (`burnside2`); `tests/test_ep_rf3.py`, `tests/test_bwd_ep.py`, `tests/test_review_cases.py`; `solve_algo=10` (LMMCP) on the full tree: `tests/test_rulings_group4.py` (run, pass) | `ep.solve_algo=11` (PATH) refused. `lmmcp` with order > 0 has no effect, as in Dynare, with a warning to set `options_.ep.solve_algo = 10`. Bug `ep-lmmcp-equation-order` is corrected by default. `use_first_order_solution` (`ep.use_first_order_solution_as_initial_guess`): done, order 0 and the stochastic path; the rule is resol's (`oo_.dr` is set as Dynare sets it), the period's initial guess is `simult_` of it (bit for bit), `resol` failures are Dynare's messages (`tests/test_ep_first_order.py`, `ep_fo1`, `ep_fo2` against Octave); refused with `loglinear`, `maximum_lag > 1`, and a `resol` failure other than the Blanchard-Kahn counts under `noprint` |
+| Extended path: deterministic and stochastic (dense tree, sparse `algo=1`, Stroud 3/5, TGQ, unscented, `hybrid` 2 and > 2, `extended_path_mc`), every `ep.stack_solve_algo` and `ep.solve_algo` except 11 | done | acceptance `ep`: 13 match, 3 xfail, 1 Dynare failure (`burnside2`); `tests/test_ep_rf3.py`, `tests/test_bwd_ep.py`, `tests/test_review_cases.py`; `solve_algo=10` (LMMCP) on the full tree: `tests/test_rulings_group4.py` (run, pass) | `ep.solve_algo=11` (PATH) refused. With `model(block)` Dynare 7.2 stops (`Unsupported stack_solve_algo value`); pydyn solves the extended path without the block decomposition. `lmmcp` with order > 0 has no effect, as in Dynare, with a warning to set `options_.ep.solve_algo = 10`. Bug `ep-lmmcp-equation-order` is corrected by default. `use_first_order_solution` (`ep.use_first_order_solution_as_initial_guess`): done, order 0 and the stochastic path; the rule is resol's (`oo_.dr` is set as Dynare sets it), the period's initial guess is `simult_` of it (bit for bit), `resol` failures are Dynare's messages (`tests/test_ep_first_order.py`, `ep_fo1`, `ep_fo2` against Octave); refused with `loglinear`, `maximum_lag > 1`, and a `resol` failure other than the Blanchard-Kahn counts under `noprint` |
 | `solve_algo` 7 with exogenous lags/leads | done | `tests/test_pf_singletons_rf7.py` | |
 
 ## 7 Filtering, smoothing, decompositions

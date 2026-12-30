@@ -32,6 +32,9 @@ RTOL, ATOL = 1e-11, 1e-12
 #: cases whose simulated data differ from Dynare's (see NOTES.md): the backward simulation of the unary-operator
 #: auxiliary variables of pac/trend-component-11 is outside the sub-model code
 _runs = {}
+#: cases that reach a Dynare bug corrected by default: compared with replicate_dynare_bugs=True
+#: (ve9: var-expectation-parameter-index, the expression x1/100-alpha*x2; tests/test_review2_bugs.py has the corrected weights)
+AS_DYNARE = {"ve9"}
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +43,7 @@ def run(tmp_path_factory):
         if case not in _runs:
             d = tmp_path_factory.mktemp(case)
             shutil.copy(REF / f"{case}.mod", d)
-            _runs[case] = pydyn.dynare(d / f"{case}.mod"), d
+            _runs[case] = pydyn.dynare(d / f"{case}.mod", replicate_dynare_bugs=case in AS_DYNARE), d
         return _runs[case]
     return _run
 

@@ -15,6 +15,7 @@ import numpy as np
 import scipy.linalg as sla
 
 from . import posterior as _post
+from .dynare_bugs import dynare_bug
 from .occbin import Occbin, OccbinError
 from .sobol import qmc_sequence
 
@@ -112,12 +113,19 @@ def occbin_forecast(ob: Occbin, horizon: int, endo_histval=None, *, shocks=None,
         pw = np.full((horizon, ob.n, replic), np.nan)
         flags = np.ones(replic, bool)
         regs = [None] * replic
-        sh_all = np.full((horizon, neff, replic), np.nan)
         L = U @ np.diag(np.sqrt(s))
+        # forecast.m simulates the shocks with a positive variance only: the given path of another shock is lost
+        given = [j for j in np.flatnonzero(np.any(shocks_base != 0, axis=0)) if j not in ishock]
+        keep = np.asarray(ishock, int)
+        if given and not dynare_bug("occbin-forecast-zero-variance-path", getattr(m, "_replicate_dynare_bugs", False), m):
+            keep = np.sort(np.concatenate([keep, given]))
+        drawn = np.searchsorted(keep, ishock)
+        sh_all = np.full((horizon, len(keep), replic), np.nan)
         for it in range(replic):
-            sh = shocks_base[:, ishock] + (L @ add[:, :, it]).T
+            sh = shocks_base[:, keep]
+            sh[:, drawn] += (L @ add[:, :, it]).T
             try:
-                out = ob.simulate(sh, init=init, exo_pos=ishock, init_regime=init_regime, **sim)
+                out = ob.simulate(sh, init=init, exo_pos=keep, init_regime=init_regime, **sim)
             except OccbinError:
                 continue
             flags[it] = False

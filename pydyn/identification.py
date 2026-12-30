@@ -1596,11 +1596,7 @@ class Identification:
             return np.array(e.prior.p1, float), "prior_mean"
         if ps == "prior_mode":
             from .smoother import prior_mode
-            mode = prior_mode(e.prior)
-            if np.isnan(mode).any():
-                bad = ", ".join(n for n, x in zip(e.names, mode) if np.isnan(x))
-                raise ValueError(f"parameter_set=prior_mode: the prior has no mode for {bad}")
-            return mode, "prior_mode"
+            return prior_mode(e.prior), "prior_mode"      # NaN for a uniform prior: the model does not solve there
         if ps in ("posterior_mode", "posterior_mean", "posterior_median"):
             if self.posterior_getter is None:
                 raise NotImplementedError(f"identification: parameter_set={ps} needs the results of an estimation in the .mod file")
@@ -1665,6 +1661,8 @@ class Identification:
         if self.opts["order"] == 2 and not self.model.options.get("stoch_simul", {}).get("k_order_solver"):
             from .second_order import second_order
             return second_order(self.model, **kw)
+        from .second_order import _check_solvable
+        _check_solvable(self.model, self.opts["order"])      # stochastic_solvers.m's error(), at order 3 too
         try:
             return k_order(self.model, order=self.opts["order"], **kw)
         except KOrderError as exc:
@@ -2206,6 +2204,7 @@ class Identification:
             cmm = si_dMOMENTS[:, ind1] @ sol_
             temp1 = mldivide(AHess[np.ix_(ind1, ind1)], si_dREDUCEDFORM[:, ind1].T)
             diag_chh = np.sum(si_dREDUCEDFORM[:, ind1].T * temp1, axis=0)
+            ind1_rf = ind1
             ind1 = ind1[ind1 >= sc]
             sd_ = si_dDYNAMIC[:, ind1 - sc]
             cdynamic = sd_ @ mldivide(AHess[np.ix_(ind1, ind1)], sd_.T)
@@ -2230,6 +2229,7 @@ class Identification:
             ind1 = np.flatnonzero(ch["ind0"])
             temp1 = mldivide(MIM[np.ix_(ind1, ind1)], si_dREDUCEDFORM[:, ind1].T)
             diag_chh = np.sum(si_dREDUCEDFORM[:, ind1].T * temp1, axis=0)
+            ind1_rf = ind1
             ind1 = ind1[ind1 >= sc]
             sd_ = si_dDYNAMIC[:, ind1 - sc]
             cdynamic = sd_ @ mldivide(MIM[np.ix_(ind1, ind1)], sd_.T)
@@ -2244,6 +2244,11 @@ class Identification:
         deltaM = deltaM * np.abs(params)
         quant = si_dMOMENTS / np.sqrt(np.diag(cmm))[:, None]
         si_dMOMENTSnorm = np.abs(quant) * normaliz_prior_std if quant.shape[0] == 1 else vnorm(quant) * normaliz_prior_std
+        # analysis.m: diag_chh = sum(si_dREDUCEDFORM(:,ind1)'.*temp1)', which for one parameter is a row vector and is summed
+        # over its elements: one number, so only the first row of the reduced form Jacobian is kept
+        if len(ind1_rf) == 1 and len(diag_chh) > 1 and dynare_bug(
+                "ident-one-parameter-first-row", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+            diag_chh = np.array([diag_chh.sum()])
         iy = np.flatnonzero(diag_chh)
         ind_dREDUCEDFORM = ind_dREDUCEDFORM[iy]
         si_dREDUCEDFORM = si_dREDUCEDFORM[iy, :]
@@ -2338,6 +2343,11 @@ class Identification:
                                 "Current_params": "all current stderr and model parameter values"}.get(label,
                                                                                                       label.replace("_", " ")))
         try:
+            if label == "prior_mode" and np.isnan(theta).any():
+                stop = IdentificationStop(f"the prior has no mode for "
+                                          f"{', '.join(n for n, x in zip(self.est.names, theta) if np.isnan(x))}")
+                stop.info = [22, 0]                  # Dynare: "The steady state has NaNs or Inf."
+                raise stop
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
             # identification.run (line 492): 'The model does not solve for %s (info = %d: %s)' with get_error_message's text
@@ -2346,6 +2356,8 @@ class Identification:
                 from .dynare_errors import get_error_message
                 messages.append(f"The model does not solve for {label} (info = {int(info[0])}: "
                                 f"{get_error_message(info, None, list(self.model.param_names))})")
+                if label == "prior_mode" and np.isnan(theta).any():
+                    messages[-1] += f" ({exc}: a uniform prior has none)"
             else:
                 messages.append(f"The model does not solve for {label}: {exc}")
             self._say("-----------", messages[-1], "-----------")
@@ -2377,6 +2389,11 @@ class Identification:
         messages += res["messages"]
         res["ide_hess"]["params"] = np.asarray(theta, float)
         store = {k: v for k, v in self.opts.items()}
+        # run.m: with estimated_params the TeX names are filled in with options_.TeX only (tex_sink is set then)
+        texs = self.tex_names() if not self.prior_exist or self.tex_sink is not None \
+            else [np.zeros((0, 0))] * len(self.names)
+        store["name_tex"] = np.empty((len(texs), 1), dtype=object)
+        store["name_tex"][:, 0] = texs
         point = {"ide_moments_point": res["ide_moments"], "ide_spectrum_point": res["ide_spectrum"],
                  "ide_minimal_point": res["ide_minimal"], "ide_hess_point": res["ide_hess"],
                  "ide_reducedform_point": res["ide_reducedform"], "ide_dynamic_point": res["ide_dynamic"],

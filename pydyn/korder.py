@@ -325,14 +325,15 @@ def mex_call(name, nlhs, *args, printed_to=None):
 
 @_scoped
 def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, library=None,
-            qz_criterium=None, loglinear=None, Sigma_e=None) -> dict:
+            qz_criterium=None, loglinear=None, Sigma_e=None, k_order_solver=False) -> dict:
     """Solve the model by perturbation at ``order`` (1 to 3) with Dynare's C++ solver.
 
     Returns a dict with Dynare's decision-rule arrays (``ghx``, ``ghu``, ``ghxx``, ``ghxu``,
     ``ghuu``, ``ghs2``, ... as in ``oo_.dr``), the folded tensors ``g_0`` ... ``g_k``, plus
     ``ys``, ``order_var`` and ``state_var`` (0-based declaration indices).
     Rows are in decision-rule order; state columns are (state variables, shocks).
-    ``Sigma_e`` replaces ``model.Sigma_e`` (the covariance matrix of the shocks, which enters ``ghs2``).
+    ``Sigma_e`` replaces ``model.Sigma_e`` (the covariance matrix of the shocks, which enters ``ghs2``).  ``k_order_solver``:
+    ``options_.k_order_solver`` of a run, where an earlier statement set it.
     """
     from . import options as _opt
     so = _opt.stoch_options(model)
@@ -382,8 +383,12 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         nx = model.n_exo
         raise KOrderError(f"x({nx + 1}): out of bound {nx} (dimensions are 1x{nx}): k_order_pert was unable to compute the "
                           "solution (Dynare 7.2: varexo_det with the k-order solver)")
-    if (order >= 3 or so.get("k_order_solver")) and not np.all(np.isfinite(params)):
-        bad = [n for n, v in zip(model.param_names, params) if not np.isfinite(v)]
+    bad = [n for n, v in zip(model.param_names, params) if not np.isfinite(v)] \
+        if order >= 3 or so.get("k_order_solver") or k_order_solver else []
+    if bad == ["optimal_policy_discount_factor"] and not dynare_bug(
+            "osr-discount-factor-blocks-order-3", getattr(model, "_replicate_dynare_bugs", False), model):
+        bad = []          # the preprocessor's parameter for osr, NaN until osr runs; no equation of the model has it
+    if bad:
         raise KOrderError(f"M_.params contains NaN or Inf ({', '.join(bad)}): Dynare's k_order_perturbation, used at "
                           "order 3 and with the k_order_solver option, refuses them too")
     yy, x0 = np.tile(ys, 3), model.exo_steady()

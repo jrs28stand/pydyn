@@ -501,10 +501,25 @@ class LiveInterp(Interpreter):
     def dynare_seed_value(self, v):
         self.res.seed = v
 
+    _tries = 0                              # how many try blocks are being executed
+
     # --- Dynare statements inside the file
     def exec(self, s, sc):
         if type(s) is _ml.Dyn:
-            return self.res.exec_dyn(s.k)
+            if not self._tries:
+                return self.res.exec_dyn(s.k)
+            try:
+                return self.res.exec_dyn(s.k)
+            except ResultsError as exc:
+                if exc.matlab_message is None:                        # a refusal of pydyn's own stops the run
+                    raise
+                raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
+        if type(s) is _ml.Try:
+            self._tries += 1
+            try:
+                return super().exec(s, sc)
+            finally:
+                self._tries -= 1
         return super().exec(s, sc)
 
     # --- the three globals are plain structs here
@@ -1161,10 +1176,11 @@ class _Core(CommandsMixin):
         if m.varobs:
             h = m.me_H(m.varobs)
             # Dynare: the scalar 0 without measurement errors (set_prior.m makes it a matrix when their variances are estimated)
-            self.set_M("H", mat(h) if np.any(h != 0) or getattr(self, "_H_matrix", False) else _F(0.0))
+            declared = getattr(m, "_me_declared", False)     # the driver: M_.H = zeros(n, n), then filled
+            self.set_M("H", mat(h) if np.any(h != 0) or declared or getattr(self, "_H_matrix", False) else _F(0.0))
             # M_.Correlation_matrix_ME: the identity (the scalar 1 without calibrated measurement errors), with the
             # correlations of 'corr' statements
-            has_me = bool(np.any(h != 0))
+            has_me = bool(np.any(h != 0)) or declared
             self.set_M("Correlation_matrix_ME", mat(m.me_corr_matrix(m.varobs)) if has_me else _F(1.0))
 
     def _steadystate_flag(self):
@@ -1227,6 +1243,13 @@ class _Core(CommandsMixin):
         else:
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs
+        #: the Dynare statements that run whatever the file's MATLAB code decides (those outside its blocks, up to a ``return``)
+        self._unconditional_statements = []
+        for node in body:
+            if isinstance(node, _ml.Return):
+                break
+            if isinstance(node, _ml.Dyn):
+                self._unconditional_statements.append(node.k)
         with np.errstate(**_ml._ERRSTATE):
             t0 = _time.perf_counter()
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
@@ -1668,6 +1691,8 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
+            "occbin.shock_decomposition": self.fn_occbin_shock_decomposition,
+            "occbin.squeeze_shock_decomposition": self.fn_occbin_squeeze_shock_decomposition,
             "occbin.plot_regimes": self.fn_occbin_plot_regimes, "occbin.plot_irfs": self.fn_occbin_plot_irfs,
             "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
@@ -2084,6 +2109,10 @@ class _FunctionsMixin:
         names = [a for a in args if isinstance(a, str)]
         if not names or len(names) != len(args):
             raise Unsupported("load with computed arguments", "file")
+        as_mat = "-mat" in names
+        names = [n for n in names if n != "-mat"]
+        if not names:
+            raise Unsupported("load: no file name", "file")
         fname = names[0]
         if any(n.startswith("-") for n in names) or (".." in fname and not fname.startswith("../")) or fname.startswith("/"):
             raise Unsupported("load with options or a path", "file")
@@ -2100,7 +2129,7 @@ class _FunctionsMixin:
             path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
-        table = None if path.suffix.lower() == ".mat" else _text_matrix(path)
+        table = None if as_mat or path.suffix.lower() == ".mat" else _text_matrix(path)
         if table is not None:                                # a text file of numbers: one matrix, named after the file
             if len(names) > 1 or not path.stem.isidentifier():
                 raise Unsupported(f"load: {path.name} is a text file; its variable is named after the file, which must be a name",

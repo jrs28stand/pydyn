@@ -1,0 +1,1 @@
+OccBin: Simulation terminated with periodic solution (no convergence).

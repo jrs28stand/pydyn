@@ -14,7 +14,7 @@ import re
 
 import numpy as np
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -402,19 +402,13 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         names = args[0].items if isinstance(args[0], Cell) else []
         names = [str(x) for x in names] or list(self.model.endo_names[:self.model.raw.get("orig_endo_nbr", self.model.n_endo)])
         h = int(np.asarray(farr(self.options_["forecast"]), float).ravel()[0])
-        from .dynare_bugs import DynareBugWarning
         from .forecast import forecast_at
-        import warnings
         cs = self.opt("forecasts.conf_sig", 0.9)
         try:
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
+            with quiet_numerics():
                 fc = forecast_at(self.model, smoothed=res, horizon=h, conf_sig=float(cs), var_list=names)
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise MatlabError(f"forecasts.run: {exc}") from None
-        for w in caught:
-            if issubclass(w.category, DynareBugWarning):        # the corrections of Dynare bugs are always announced
-                warnings.warn(w.message, stacklevel=2)
         return [self._forecast_struct(fc)]
 
     # ------------------------------------------------------------------ send_*_to_workspace

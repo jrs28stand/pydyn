@@ -151,6 +151,19 @@ def disp_numeric(a, long=False):
     return _matrix(a, _matrix_format(a, prec)) + "\n"
 
 
+def disp_int(a):
+    """What Octave's ``disp`` prints for a 2-D array of an integer class; None where the rows would be split into column blocks."""
+    nr, nc = a.shape
+    if nr == 0 or nc == 0:
+        return "[](%dx%d)\n" % (nr, nc)
+    if a.size == 1:
+        return "%d\n" % a[0, 0]
+    w = max(len("%d" % abs(v)) for v in a.ravel()) + int((a < 0).any())
+    if nc * (w + 2) > TERMINAL_WIDTH:
+        return None
+    return "".join("".join("  %*d" % (w, v) for v in row) + "\n" for row in a)
+
+
 def disp_cellstr(items, shape):
     """What ``disp(c)`` prints for a 2-D cell array of character row vectors."""
     nr, nc = shape

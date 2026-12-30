@@ -1,5 +1,6 @@
 """Settings that did nothing without a word: method_of_moments, the particle filter for the bound, partial information and estimated
 initial states. Each is now honoured, refused as Dynare refuses it, or said."""
+import re
 import warnings
 
 import numpy as np
@@ -83,7 +84,7 @@ def test_partial_information_names_drop_and_replic(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------ the particle and ensemble filters for a bound
-def bound(tmp_path, filt="particle", pre="", opt="", run="mode_compute=0, cova_compute=0, mh_replic=0"):
+def bound(tmp_path, filt="particle", pre="", opt="", run="mode_compute=0, cova_compute=0, mh_replic=0", after="", replicate=False):
     """(the run, its messages) of estimation at given values with obc_filter=filt"""
     from scipy.io import savemat
     r, x, w, c, y = np.random.default_rng(3), 2.0, 1.0, [], []
@@ -106,11 +107,13 @@ occbin_setup; options_.occbin.smoother.plot=false;
 {choose}
 {pre}
 estimation(datafile=d, nograph, {run}{opt});
+{after}
 """)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
-        out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
-    return out, [str(w.message) for w in seen if "not used" in str(w.message) or "simulations only" in str(w.message) or "has no smoother" in str(w.message)]
+        out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
+    return out, [str(w.message) for w in seen if "not used" in str(w.message) or "simulations only" in str(w.message) or "has no smoother" in str(w.message)
+                 or "of the reference regime" in str(w.message)]
 
 
 @pytest.mark.parametrize("filt", ["particle", "enkf"])
@@ -230,16 +233,20 @@ def test_particle_filter_for_a_bound_keeps_the_estimation_and_says_what_is_missi
         assert np.isfinite(out.oo_["posterior_mode"]["parameters"]["rho"])
 
 
-@pytest.mark.parametrize("filt", ["particle", "enkf"])
-@pytest.mark.parametrize("run", ["mode_compute=4, mh_replic=0, forecast=3", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3"])
-def test_occbin_forecast_is_refused_before_the_mode_search(tmp_path, filt, run, monkeypatch):
-    from pydyn.occbin_estimation import OccbinEstimation
-
-    def searched(*args, **kwargs):
-        raise AssertionError("the mode search ran")
-    monkeypatch.setattr(OccbinEstimation, "mode", searched)
-    with pytest.raises(ResultsError, match="forecasts of an OccBin model are not supported"):
+@pytest.mark.parametrize("filt, run, text", [
+    ("particle", "mode_compute=4, mh_replic=0, forecast=3", "obc_filter='particle' has no smoother"),
+    ("enkf", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3", "forecasts of an OccBin model from the draws of a chain"),
+    ("", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3", "forecasts of an OccBin model from the draws of a chain")])
+def test_an_occbin_forecast_that_cannot_run_is_refused_before_the_mode_search(tmp_path, filt, run, text, monkeypatch):
+    _no_search(monkeypatch)
+    with pytest.raises(ResultsError, match=text):
         bound(tmp_path, filt, run=run)
+
+
+@pytest.mark.parametrize("filt", ["", "enkf"])
+def test_an_occbin_forecast_at_the_mode_is_linear_and_says_so(tmp_path, filt):
+    out, said = bound(tmp_path, filt, run="mode_compute=4, mh_replic=0, forecast=3")
+    assert any("the forecast is linear" in t for t in said) and len(out.oo_["forecast"]["Mean"]["c"]) == 3
 
 
 def test_slice_sampler_says_that_a_written_prior_trunc_zero_becomes_1e_10(tmp_path):
@@ -330,3 +337,110 @@ def test_sampler_sub_options_without_their_switch_are_said(tmp_path):
     for text in ("(mh_tune_guess): no effect in Dynare 7.2 or in pydyn: mh_tune_jscale is not given",
                  "(mh_initialize_from_previous_mcmc_directory): no effect", "(load_results_after_load_mh): no effect"):
         assert any(text in t for t in said), (text, said)
+
+
+# ------------------------------------------------------------------ commands after an estimation of an OccBin model
+PATHS = "conditional_forecast_paths; var x; periods 1:2; values 0.1; end; "
+DECOMPOSITIONS = [("shock_decomposition(nograph) c;", "shock_decomposition"),
+                  ("initial_condition_decomposition c;", "initial_condition_decomposition"),
+                  ("realtime_shock_decomposition(presample=4, nobs=12, nograph) c;", "realtime_shock_decomposition")]
+FORECASTS = ["forecast(periods=3, nograph);",
+             PATHS + "conditional_forecast(parameter_set=calibration, controlled_varexo=(e), periods=3, replic=10);"]
+NO_SMOOTHER = [("calib_smoother(datafile=d, parameter_set=posterior_mode) c;", r"calib_smoother\(parameter_set=posterior_mode\)"),
+               ("smoother2histval;", "smoother2histval"), ("occbin_write_regimes(smoother);", r"occbin_write_regimes\(smoother\)")]
+SEARCH = "mode_compute=4, mh_replic=0"
+
+
+def _no_search(monkeypatch):
+    from pydyn.occbin_estimation import OccbinEstimation
+    monkeypatch.setattr(OccbinEstimation, "mode", lambda *a, **k: pytest.fail("the mode search ran"))
+
+
+@pytest.mark.parametrize("filt", ["", "particle", "enkf"])
+def test_a_conditional_forecast_from_the_estimates_of_an_occbin_model_stops_before_the_search(tmp_path, filt, monkeypatch):
+    # Dynare stops in it: missing_DiffuseKalmanSmootherH3_Z.m, "occbin_(7): out of bound 6"
+    _no_search(monkeypatch)
+    after = PATHS + "conditional_forecast(parameter_set=posterior_mode, controlled_varexo=(e), periods=3);"
+    with pytest.raises(ResultsError, match="would fail after this estimation, at conditional_forecast: .*at the calibration only"):
+        bound(tmp_path, filt, run=SEARCH, after=after)
+
+
+@pytest.mark.parametrize("filt", ["", "enkf"])
+@pytest.mark.parametrize("after", [a for a, _ in DECOMPOSITIONS] + FORECASTS)
+def test_the_linear_commands_run_after_an_estimation_of_an_occbin_model_and_say_so(tmp_path, filt, after):
+    if filt and after.startswith("realtime"):
+        with pytest.raises(ResultsError, match="would fail after this estimation, at realtime.* runs on the whole sample only"):
+            bound(tmp_path, filt, run=SEARCH, after=after)
+        return
+    out, said = bound(tmp_path, filt, run=SEARCH, after=after)
+    assert sum("as in Dynare 7.2: " in t and "of the reference regime" in t for t in said) == 1, said
+    field = re.search(r"(\w+)(\(| c;)", after.replace(PATHS, "")).group(1).replace("initial_condition", "initval")
+    assert field in out.oo_
+
+
+def test_a_forecast_without_decision_rules_stops_before_the_chain(tmp_path, monkeypatch):
+    _no_search(monkeypatch)
+    with pytest.raises(ResultsError, match="at forecast: the smoother of the draws leaves no decision rules"):
+        bound(tmp_path, "", run="mode_compute=4, mh_replic=20, mh_nblocks=1, smoother", after="forecast(periods=3, nograph);")
+
+
+@pytest.mark.parametrize("after", FORECASTS)
+def test_the_linear_forecasts_run_after_the_particle_filter(tmp_path, after):
+    bound(tmp_path, "particle", run=SEARCH, after=after)
+
+
+@pytest.mark.parametrize("after, name", NO_SMOOTHER + DECOMPOSITIONS)
+def test_what_needs_the_particle_filters_smoother_stops_before_the_search(tmp_path, after, name, monkeypatch):
+    _no_search(monkeypatch)
+    with pytest.raises(ResultsError, match=f"at {name}: obc_filter='particle' has no smoother"):
+        bound(tmp_path, "particle", run=SEARCH, after=after)
+
+
+@pytest.mark.parametrize("filt", ["", "enkf"])
+@pytest.mark.parametrize("after", [a for a, _ in NO_SMOOTHER])
+def test_the_filters_with_a_smoother_run_those_commands(tmp_path, filt, after):
+    out, _ = bound(tmp_path, filt, run=SEARCH, after=after)
+    assert "SmoothedVariables" in out.oo_
+
+
+@pytest.mark.parametrize("after", [
+    "calib_smoother(datafile=d) c; smoother2histval; occbin_write_regimes(smoother);",     # a smoother at the calibration comes first
+    "if 0\n shock_decomposition(nograph) c;\nend",                                           # may not run
+    "return;\nshock_decomposition(nograph) c;",                                              # does not run
+])
+def test_commands_that_can_run_or_may_not_run_leave_the_estimation_alone(tmp_path, after):
+    out, _ = bound(tmp_path, "particle", run=SEARCH, after=after)
+    assert np.isfinite(out.oo_["posterior_mode"]["parameters"]["rho"])
+
+
+def test_a_filter_chosen_after_the_estimation_is_left_to_the_command(tmp_path):
+    after = ("options_.occbin = rmfield(options_.occbin, 'obc_pf_particles');\noptions_.occbin.obc_filter='enkf';\n"
+             "calib_smoother(datafile=d, parameter_set=posterior_mode) c;")
+    out, _ = bound(tmp_path, "particle", run=SEARCH, after=after)
+    assert "SmoothedVariables" in out.oo_
+
+
+def test_nothing_is_stopped_with_replicate_or_without_a_search(tmp_path):
+    # with replicate_dynare_bugs, and at mode_compute=0 without chains, the command says itself why it cannot run
+    after = PATHS + "conditional_forecast(parameter_set=posterior_mode, controlled_varexo=(e), periods=3);"
+    with pytest.raises(ResultsError, match="^conditional_forecast: "):
+        bound(tmp_path, "particle", run=SEARCH, after=after, replicate=True)
+    with pytest.raises(ResultsError, match="^shock_decomposition: "):
+        bound(tmp_path, "particle", after="shock_decomposition(nograph) c;")
+
+
+@pytest.mark.parametrize("weight", ["dsge_var=0.3", "dsge_var"])
+@pytest.mark.parametrize("replicate, least", [(False, "0.4400"), (True, "0.3793")])
+def test_a_dsge_var_weight_that_is_too_low_is_printed_with_the_smallest_one(tmp_path, weight, replicate, least):
+    # 25 observations, 2 observed, 4 lags: (k + n) / T = 11/25, and Octave 8.4 prints 11/29 (dsge-var-sample-size)
+    from scipy.io import savemat
+    r = np.random.default_rng(3)
+    savemat(tmp_path / "d.mat", dict(y=r.standard_normal((30, 1)), x=r.standard_normal((30, 1))))
+    estimated = "dsge_prior_weight, 0.3, uniform_pdf, , , 0, 2;" if weight == "dsge_var" else ""
+    (tmp_path / "m.mod").write_text(f"""var x y; varexo e u; parameters r; r=0.5; model; x=r*x(-1)+e; y=x+u; end;
+steady_state_model; x=0; y=0; end; shocks; var e; stderr 1; var u; stderr 0.5; end; varobs x y;
+estimated_params; {estimated} r, 0.5, uniform_pdf, , , 0.1, 0.9; end;
+estimation(datafile=d, nograph, mode_compute=4, {weight}, first_obs=6, nobs=25);
+""")
+    with pytest.raises(ResultsError, match=f"dsge_var=0.3000, but must be at least {least} for the prior"):
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)

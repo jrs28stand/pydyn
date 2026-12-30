@@ -636,6 +636,7 @@ class Occbin:
                 flags[block_con[b]] |= (w[b * T:(b + 1) * T] > tol).astype(np.int64)
             history.append([self.map_regime(flags[c]) if flags[c].any() else ([0], [1]) for c in range(self.k)])
         linear = r["without_bound"]
+        self._news_solver = h
         res = OccbinResult(piecewise=r["with_bound"], linear=linear, shocks=shocks_in, regime_history=history, ys=self.ys, exo_pos=exo_idx)
         res.news = dict(method="news", order=order, pruning=pruning, linearisation=linearisation, approximation_point=h.ob.ys.copy(), cubature=cubature, formulation=getattr(h, "formulation", "lcp"), solver="ho",
                         horizon=T, selection="occbin", wedges=r["wedges"], relevant=r["relevant"], dropped=r["dropped"],
@@ -772,6 +773,7 @@ class Occbin:
                     if s is not None:
                         s.ob = weakref.proxy(self)
             self._set_milp_limit(cache[key], milp_limit)
+            self._news_solver = cache[key]              # its diagnostics on M: oo_.occbin.news.diagnostics
             return cache[key].simulate(shocks, periods=periods, init=init, exo_pos=exo_pos, selection=obc_selection)
         if max_rule_size is not None:
             self.set_max_rule_size(max_rule_size)
@@ -794,6 +796,17 @@ class Occbin:
                 raise OccbinError("occbin::options::simul_check_ahead_periods cannot exceed simul_max_check_ahead_periods "
                                   "(Dynare 7.2 then stops: 'simul' undefined in occbin.solver)")
             check_ahead_periods = int(max_check)
+        if init_binding_indicator is not None and np.size(init_binding_indicator):
+            init_binding_indicator = np.asarray(init_binding_indicator, bool).reshape(-1, k)
+            n0 = max(check_ahead_periods, n_periods - S)
+            if n0 >= max_check:                      # Dynare cuts the guess at max_check_ahead_periods + 1 rows
+                init_binding_indicator = init_binding_indicator[:max(int(max_check), 0) + 1]
+            if init_binding_indicator.shape[0] > n0 + 1:
+                exc = ValueError(f"init_binding_indicator has {init_binding_indicator.shape[0]} rows, more than the {n0 + 1} periods of "
+                                  "the path that is checked (the larger of check_ahead_periods and the periods after the last shock, "
+                                  "plus one): raise check_ahead_periods or give fewer rows. Dynare stops here with an index error")
+                exc.matlab_message = str(exc)        # an error of Dynare's too: try/catch in a .mod file sees it
+                raise exc
         out = self._simulate_compiled(shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, dict(
             maxit=maxit, check_ahead=check_ahead_periods, max_check=max_check, curb=curb_retrench, periodic=periodic_solution,
             threshold=periodic_solution_threshold, strict=periodic_solution_strict, reset_ahead=reset_check_ahead_periods_in_new_period,
@@ -806,8 +819,6 @@ class Occbin:
 
         bi = np.zeros((0, k), bool) if init_binding_indicator is None else \
             np.asarray(init_binding_indicator, bool).reshape(-1, k)
-        if bi.shape[0] > n0 + 1:
-            raise ValueError("init_binding_indicator has more rows than check_ahead_periods + 1")
         if bi.shape[0] < n0 + 1:
             bi = np.vstack([bi, np.zeros((n0 + 1 - bi.shape[0], k), bool)])
 
@@ -886,7 +897,10 @@ class Occbin:
                         for j in range(k):
                             rb = np.nonzero(relax[:E, j] & bi[:E, j])[0]
                             r_all, b_all = np.nonzero(relax[:E, j])[0], np.nonzero(bi[:E, j])[0]
-                            if len(rb) and r_all[-1] >= b_all[-1]:
+                            # Dynare releases it only if the relax condition also holds at or after the last period in which the
+                            # constraint is assumed to bind, which rounding can decide
+                            if len(rb) and (r_all[-1] >= b_all[-1] or not dynare_bug(
+                                    "occbin-curb-retrench-rounding", getattr(self.model, "_replicate_dynare_bugs", False), self.model)):
                                 retrench[rb[-1], j] = True
                         bi = (bi | bind_new) & ~retrench
                     else:
@@ -987,7 +1001,7 @@ class Occbin:
         bi = np.zeros((0, self.k), bool) if init_binding_indicator is None else np.asarray(init_binding_indicator, bool).reshape(-1, self.k)
         maxit = int(o["maxit"])
         try:
-            opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, int(bool(o["curb"])),
+            opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, _ok.curb_option(self, o["curb"]),
                            int(bool(o["periodic"])), int(o["threshold"]), int(bool(o["strict"])), int(bool(o["reset_ahead"])),
                            int(bool(o["reset_regime"])), int(o["truncation"]), 0)
             flag, period, r = core.simulate(shocks, y0, n_periods, opt, init_regime, bi)

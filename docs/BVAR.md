@@ -39,6 +39,8 @@ Seconds for the whole file, Octave and pydyn (default mode): `bvar_standalone` 6
 
 - `nograph` is obeyed; Dynare draws the figures of the toolbox in spite of it.
 - With `loglinear` and negative data pydyn stops; Octave goes on with complex numbers.
+- A BVAR command without `nobs` sets `options_.nobs` to the number of observations it finds, and the value stays for the commands that
+  follow (as in Dynare): a later command with a longer data file, or an `estimation`, uses that many unless it gives its own `nobs`.
 - `nobs` or `first_obs` as a vector is refused: a BVAR has one sample.
 - `bvar.graph_init` is not offered to MATLAB lines.
 

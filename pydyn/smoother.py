@@ -1464,6 +1464,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
       reproduces that.
     """
     from . import options as _opt
+    given = (data, sol, estimation, theta, mode, mcmc)
     user = dict(options)
     occ = user.pop("occbin", None)            # OccBin options of the run (pydyn.dynare passes them); None: the linear smoother
     if occ is None:
@@ -1482,6 +1483,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         for k in _FROM_ESTIMATION:
             if k in eo and k not in user and eo[k] is not None:
                 user[k] = eo[k]
+        # the sample is the one the estimation used (its options hold nobs=None under the data command, and the nobs an earlier
+        # estimation left in options_ is not that of this data set)
+        if data is None and not {"first_obs", "nobs", "datafile"} & set(options):
+            user["nobs"] = estimation.nobs
     opts = _resolve_options(model, user)
     varobs = list(opts["varobs"] or model.varobs)
     if not varobs:
@@ -1600,11 +1605,19 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     occbin_result = None
     if occ is not None:
+        # occbin.DSGE_smoother runs DsgeSmoother.m without the constraints first (not for the draws of a chain): it stops with a
+        # singular F, and gives oo_.occbin.linear_smoother.decomp
+        linear = None
+        if _loaded is None and _occbin_initial_state is None and not occ.get("smoother.inversion_filter") and occ.get("smoother.linear_smoother", True) \
+                and not (theta is not None and getattr(estimation, "obc_filter", None) in ("enkf", "particle")):
+            linear = _occbins_linear_pass(model, given, _reuse, user, opts)
         occbin_result = _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
                               time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state,
                               first_date=_data_date(src, model, xls, first),
                               given=estimation is None and _loaded is None)
+        if linear is not None and occbin_result.occbin.dr:
+            occbin_result.occbin.dr["lin_decomp"] = linear.FilteredVariablesShockDecomposition
         # occbin.DSGE_smoother runs DsgeSmoother.m without the constraints first (oo_.occbin.linear_smoother).  occbin_smoother has its values from
         # a smoother over all variables; where the reduced one can differ, the smoother below replaces those of the rebuilt variables.
         if not opts["smoother_redux"] or occbin_result.occbin_ivf or _occbin_initial_state is not None or not (
@@ -1909,6 +1922,27 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     return res
 
 
+def _occbins_linear_pass(model, given, reuse, user, opts):
+    """The linear smoother that occbin.DSGE_smoother runs first, for what OccBin's own smoother does not see: Dynare's stop at a
+    stochastic singularity, and filter_decomposition.  None where this smoother cannot be run (OccBin's has its own checks)."""
+    from . import options as _opt
+    from .dynare_errors import get_error_message
+    steps = opts["filter_step_ahead"] or [1]
+    decompose = bool(opts.get("filter_decomposition"))
+    more = dict(filter_step_ahead=list(range(1, max(steps) + 1)) if decompose else [], filtered_vars=False, filter_covariance=False,
+                smoothed_state_uncertainty=False, filter_decomposition=decompose, smoother_redux=False)
+    try:
+        with _opt.linear_rules(model), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return smooth(model, *given, _reuse=reuse, **{**user, **more})
+    except SmootherError as exc:
+        if getattr(exc, "matlab_message", None) == get_error_message(422):
+            raise
+    except (NotImplementedError, ValueError, ArithmeticError, np.linalg.LinAlgError):
+        pass
+    return None
+
+
 def _data_date(src, model, xls, first_obs):
     """The date of the first smoothed period of a data file, or None."""
     if not isinstance(src, (str, Path)):
@@ -1981,19 +2015,33 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         smpl = Yd.shape[1]
         const = np.tile(ys, (smpl, 1))
         const[:, mf] = obs_const
-        sv = sm.smoothed + const
+        full_trend, step, eps, me = np.zeros((smpl, n)), np.zeros(n), np.zeros((smpl, len(mf))), {}
+        if enkf:                                         # the ensemble ran on the detrended data (observation_trends)
+            full_trend[:, mf] = trend
+            step[mf] = trend_coeff
+            eps = Yd.T - sm.smoothed[:, mf]
+            me = {v: eps[:, i] for i, v in enumerate(varobs)} if np.any(Hme) else {}
+            left = [k for k in ("filtered_vars", "filter_step_ahead", "filter_covariance", "smoothed_state_uncertainty") if opts.get(k)]
+            if left:
+                from .dynare_bugs import warn_outer
+                warn_outer(f"{', '.join(left)}: the ensemble smoother of obc_filter='enkf' does not give these results; nothing is stored for "
+                           "them (OccbinEstimation.smoother(theta) has the means .filtered and the standard deviations .smoothed_std)", UserWarning)
+        sv = sm.smoothed + const + full_trend
         nan = np.full((smpl, n), np.nan)
+        updated = sm.updated if enkf else nan
+        uv = sm.updated + const + full_trend if enkf else nan
         res = SmootherResult(
             endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
             SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
-            UpdatedVariables={v: nan[:, i] for i, v in enumerate(names)},
+            UpdatedVariables={v: uv[:, i] for i, v in enumerate(names)},
             FilteredVariables={}, SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
-            SmoothedMeasurementErrors={}, Constant={v: const[:, i] for i, v in enumerate(names)},
-            Init_State={}, Init_State_Vector=None, SteadyState=ys, loglinear=False,
-            smoothed=sm.smoothed, updated=nan, init_state=sm.smoothed0, shocks=sm.shocks,
-            measurement_errors=np.zeros((smpl, len(mf))), data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(),
+            SmoothedMeasurementErrors=me, Constant={v: const[:, i] for i, v in enumerate(names)},
+            Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)} if enkf else {},
+            Init_State_Vector=sm.smoothed0 + ys if enkf else None, SteadyState=ys, loglinear=False,
+            smoothed=sm.smoothed, updated=updated, init_state=sm.smoothed0, shocks=sm.shocks,
+            measurement_errors=eps, data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(),
             G=ob.P, H=ob.Q, obs_index=mf, kalman_algo=1, diffuse_periods=0, options=opts,
-            Trend={v: np.zeros(smpl) for v in names}, TrendCoeffs=np.zeros(n), parameter_set=pset,
+            Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step, parameter_set=pset,
             theta=None if theta is None else np.array(theta, float), params=np.asarray(params, float), Sigma_e=Q, me_cov=Hme,
             solution=sol, raw=loaded, first_obs=first)
         res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
@@ -2013,6 +2061,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                                  nk=max(opts["filter_step_ahead"] or [1]), want_PK=bool(opts["filter_covariance"]),
                                  redux=bool(opts["smoother_redux"]), diffuse_kalman_tol=float(opts["diffuse_kalman_tol"]),
                                  first_date=first_date if first_date is not None else getattr(estimation, "first_date", None),
+                                 want_decomp=bool(opts.get("filter_decomposition")) and bool(opts["filter_step_ahead"]),
                                  final=given or (theta is not None and getattr(estimation, "periodic_final", None) is not None
                                                  and np.array_equal(theta, estimation.periodic_final)))
     except (OccbinError, NotImplementedError, KalmanSteadyStateError, LyapunovError) as exc:
@@ -2080,7 +2129,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
     fsa = list(opts["filter_step_ahead"] or [])
     fv = (sm.filtered + const + full_trend + step) if opts["filtered_vars"] or fsa else None
-    kstep = kvar = Pall = None
+    kstep = kvar = kdec = Pall = None
     if sm.dr.get("aK") is not None and (fsa or opts["filter_covariance"]):
         from .perturbation import dr_ordering
         ov, _sv, _cnt = dr_ordering(model.lead_lag_incidence)
@@ -2092,6 +2141,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         for j, k in enumerate(fsa):
             hi = kstep.shape[2] - (max(fsa) - k)
             kstep[j, mf, k:hi] = aKd[k - 1][mf, k:hi] + obs_const[:, None] + (trend + k * trend_coeff).T
+        if sm.dr.get("decomp") is not None:
+            kdec = np.asarray(sm.dr["decomp"], float)[np.array(fsa) - 1][:, inv]
     if opts["filter_covariance"] and sm.dr.get("P") is not None:
         Pall = np.asarray(sm.dr["P"], float)[np.ix_(inv, inv)]
         if fsa and sm.dr.get("PK") is not None:
@@ -2108,6 +2159,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         Init_State_Vector=sm.smoothed0 + ys, SteadyState=ys, loglinear=False,
         State_uncertainty=Vd, Init_State_uncertainty=V0d,
         FilteredVariablesKStepAhead=kstep, FilteredVariablesKStepAheadVariances=kvar, filter_step_ahead=fsa, Variance=Pall,
+        FilteredVariablesShockDecomposition=kdec,
         smoothed=sm.smoothed, updated=sm.updated, init_state=sm.smoothed0, shocks=sm.shocks, measurement_errors=eps,
         data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=ob.P, H=ob.Q, obs_index=mf,
         kalman_algo=1, diffuse_periods=0, options=opts,

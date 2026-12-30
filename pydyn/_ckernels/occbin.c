@@ -705,6 +705,9 @@ typedef struct {
     int maxit, check_ahead, has_max, max_check, curb, periodic, threshold, strict, reset_ahead, reset_regime, truncation, pad;
 } opt_t;
 
+/* curb: 1 the corrected rule, 2 Dynare's (occbin-curb-retrench-rounding); set to 1 where the two release different periods */
+int pydyn_occ_curb_hit = 0;
+
 /* the state of a run over shock periods */
 typedef struct {
     uint8_t *bi, *hist, *bind, *rel, *nw; int L, cap, maxit, *hL, n0;
@@ -838,7 +841,8 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
                     if (y) ba = i;
                     if (x && y) rb = i;
                 }
-                if (rb >= 0 && ra >= ba) r->nw[rb] |= (uint8_t)(1 << j);
+                if (rb >= 0 && ra < ba) pydyn_occ_curb_hit = 1;
+                if (rb >= 0 && (ra >= ba || op->curb != 2)) r->nw[rb] |= (uint8_t)(1 << j);
             }
             for (int i = 0; i < L; i++) r->bi[i] = (uint8_t)((r->bi[i] | r->bind[i]) & ~r->nw[i]);
         } else for (int i = 0; i < L; i++) r->bi[i] = (uint8_t)((r->bi[i] | r->bind[i]) & ~(r->bi[i] & r->rel[i]));
@@ -980,9 +984,16 @@ typedef struct {
     double *Fi, *Ki;                                     /* uni: pp x last, last x mm x pp */
     int *reg, *trip;                                     /* trip (or NULL): last x 4, the regimes of t, t+1, t+2 after the update and the rule of t+1 */
     int *cyc;                                            /* 1 in the periods whose accepted regime search cycled */
-    double log2pi, tol;
+    double log2pi, tol, tie;                             /* tie: occbin_filter._lower */
     int guess, relax, relax_tol, predicted;              /* filter.guess_regime, use_relaxation, its tolerance; 1: likelihood.use_updated_regime = 0 */
 } pkf_t;
+
+/* a < b by more than the tolerance (occbin_filter._lower) */
+static int lower(double a, double b, double tie)
+{
+    if (!(a < b)) return 0;
+    return tie == 0.0 || !isfinite(b) || b - a > tie * (fabs(b) > 1.0 ? fabs(b) : 1.0);
+}
 
 /* what one update needs (occbin_filter._Step) */
 typedef struct {
@@ -1616,6 +1627,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
             if (!c->periodic) return 330;
             int im = hit;
             for (int h = hit; h < niter; h++) { if (isnan(z->lh[h])) return PYTHON; if (z->lh[h] < z->lh[im]) im = h; }
+            if (c->tie != 0.0 && isfinite(z->lh[im])) for (int h = hit; h < im; h++) if (!lower(z->lh[im], z->lh[h], c->tie)) { im = h; break; }
             for (int j = 0; j < 3; j++) if (o->nd[before[j]].len + 1 > periods) periods = o->nd[before[j]].len + 1;
             st = solve_from(o, c, r, q->up.alpha, q->up.eta, 1, z->hist + im, periods, 1, y0, q);
             if (st) return st;
@@ -1684,7 +1696,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
         if (!c->guess) *predicted = alt->lik0;
         info1 = st;
         if (!st && !same_regs(alt, best)) add(&f, alt->lik, alt->regs[0]);
-        if (!st && alt->lik < best->lik) { w = best; best = alt; alt = w; }
+        if (!st && lower(alt->lik, best->lik, c->tie)) { w = best; best = alt; alt = w; }
     } else if (t <= c->n_extra) return PYTHON;
     if (t >= c->first_binding) {
         int relaxed = 0, which = 0, diff = 0;
@@ -1716,7 +1728,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
                 now = q->reached;
                 if (!among(&f, now)) add(&f, l, now);
                 same = nd == now && !merged;
-                if (!st && l < best->lik) { w = best; best = q; q = w; }
+                if (!st && lower(l, best->lik, c->tie)) { w = best; best = q; q = w; }
             }
         }
         if ((c->brute && !relaxed && info0 && info1) || (c->brute_extra && (info0 || info1))) {
@@ -1750,7 +1762,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
             }
             if (!info2 && use) {
                 if (!among(&f, use->regs[0])) add(&f, use->lik, use->regs[0]);
-                if (use->lik < (flag ? INFINITY : best->lik)) { best = use; flag = 0; }
+                if (lower(use->lik, flag ? INFINITY : best->lik, c->tie)) { best = use; flag = 0; }
             }
         }
     }

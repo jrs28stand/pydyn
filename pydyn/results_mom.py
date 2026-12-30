@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from . import matlab as _ml
 from .dynare_bugs import dynare_bug
@@ -717,8 +717,7 @@ class MethodOfMomentsMixin:
         self.set_options("mom.mom_nbr", _F(float(nmom)))
         self.pull()
         self._mom_prior_checks(method, bayesian)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             est = MomentsEstimation(m, method, spec)
         if nmom < est.n:
             stop(f"There must be at least as many moments as parameters for a {method} estimation!")
@@ -1038,8 +1037,7 @@ class MethodOfMomentsMixin:
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         p0 = np.asarray(est.model_params(est.x0), float)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 ys, p1 = steady_state(m, params=p0.copy(), exo=xs)
         except SteadyStateError as exc:
             self._mom_log("\nThe steady state at the initial parameters cannot be computed.")
@@ -1054,8 +1052,7 @@ class MethodOfMomentsMixin:
             p2 = p0.copy()
             p2[k] = p2[k] * 1.01
             q2 = None
-            with contextlib.suppress(SteadyStateError), warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with contextlib.suppress(SteadyStateError), quiet_numerics():
                 q2 = np.asarray(steady_state(m, params=p2.copy(), exo=xs)[1], float)
             changed = [i for i in k if p1[i] != p0[i] or q2 is not None and q2[i] != p2[i]]
         est.steady_state_changes_parameters = bool(changed)
@@ -1109,8 +1106,7 @@ class MethodOfMomentsMixin:
             p2 = p0.copy()
             for j, i in enumerate(estimated):
                 p2[i] += size * (1 + 0.6180339887498949 * j) / (1 + 0.6180339887498949 * len(estimated)) * (p2[i] or 1.0)
-            with contextlib.suppress(SteadyStateError), warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with contextlib.suppress(SteadyStateError), quiet_numerics():
                 q2 = np.asarray(steady_state(m, params=p2, exo=xs)[1], float)
                 if np.isfinite(q2[others]).sum() >= np.isfinite(p1[others]).sum():
                     return [int(i) for i in others if q2[i] != p1[i] and not (q2[i] != q2[i] and p1[i] != p1[i])]
@@ -1505,8 +1501,7 @@ class MethodOfMomentsMixin:
         final_mode = mh_mode and not slice_prior
         # check_posterior_sampler_options.m, second call: the slice sampler's flag only served to skip the mode stage
         self.set_options("mh_posterior_mode_estimation", _F(1.0) if final_mode else _FALSE)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             try:
                 mc = self._run_chains(est, None if slice_prior else mode)
             except (ValueError, NotImplementedError) as exc:
@@ -1520,8 +1515,7 @@ class MethodOfMomentsMixin:
                 self._set_mh_mode(est, mc)
             self._mom_theta = np.asarray(theta, float)
             return None
-        with self._mom_oo(), warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with self._mom_oo(), quiet_numerics():
             if not self.opt_flag("nodiagnostic"):
                 self._mcmc_diagnostics(est, mc)
             mean = self._set_posterior(est, mc, mode)

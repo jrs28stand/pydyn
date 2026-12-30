@@ -37,6 +37,31 @@ with csminwel, so earlier mode results are unchanged.
 they cannot be honoured together with `occbin_constraints`, with any filter. See
 [DYNARE_BUGS.md](DYNARE_BUGS.md#dynare-bug-occbin-conditional-likelihood-drops-bound).
 
+**Commands after `estimation` or `calib_smoother` in a `.mod` file.** As in Dynare:
+
+- `shock_decomposition`, `realtime_shock_decomposition`, `initial_condition_decomposition` and their plots run OccBin's smoother, and split
+  the smoothed variables with the linear rules of the reference regime. What the bound does is in the remainder ("Initial values", or the
+  shocks in `initial_condition_decomposition`). pydyn says so once.
+- `forecast`, `estimation(forecast=...)` without a chain and `conditional_forecast(parameter_set=calibration)` use the linear rules: a
+  variable can pass its bound in them. pydyn says so once. `occbin.forecast` respects the bound.
+- `oo_ = occbin.shock_decomposition(oo_, M_, options_);` (after the smoother) is the decomposition that knows the bound: it uses the rules of
+  each period's regime and writes `oo_.occbin.smoother.decomp`, `.wdecomp` and `.init_decomp`.
+
+Dynare stops in `conditional_forecast` with estimated parameters, and in forecasts from the draws of a chain unless their horizon is
+8. pydyn refuses both. It cannot skip a command and go on; so where a later command is bound to fail, `estimation` stops before the
+mode search and names it: `conditional_forecast` with estimated parameters; and after `obc_filter='particle'`, which has no smoother, also
+the decompositions and `calib_smoother(parameter_set=...)`, and `smoother2histval` and `occbin_write_regimes(smoother)` without an
+earlier `calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
+`replicate_dynare_bugs=True` and a run with no mode search and no chain.
+
+**Two regime sequences with the same likelihood.** The piecewise Kalman filter tries several regime sequences in a period and keeps the one
+with the best likelihood. Where a period's data do not tell two sequences apart (for instance only the policy rate is observed, and it is at its floor:
+the data say nothing about how long the bound will bind), the two likelihoods differ in the 15th digit, and Dynare's `alt.lik < best.lik`
+lets rounding choose. The next periods start from the chosen state, so the likelihood can jump by up to 2 points when a parameter
+moves by 1e-10. pydyn counts likelihoods that agree to 1e-9 (relative) as equal and keeps the first candidate, also for the best sequence of a
+cycle. In Octave mode and with `replicate_dynare_bugs=True` it compares as Dynare. This removes the jumps from rounding only: which of two such
+sequences is the right one the data do not say.
+
 ## 1. The estimation option, several equations, failing trial points
 
 ### 1a. `obc_method`, `obc_horizon`, `obc_selection` on `OccbinEstimation`

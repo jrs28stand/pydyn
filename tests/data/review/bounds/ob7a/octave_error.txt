@@ -1,0 +1,1 @@
+The covariance matrix of the measurement errors is not positive definite.

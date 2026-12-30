@@ -15,7 +15,7 @@ import warnings
 
 import numpy as np
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import Cell, Struct, farr
 
 
@@ -170,9 +170,9 @@ class ForecastDecompMixin:
             return None, None
         if "smoothed" in run:                            # estimation(forecast=N) at the mode: its smoother and horizon
             from .forecast import forecast_at
+            from .options import linear_rules
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics(), linear_rules(self.model):
                     fc = forecast_at(self.model, smoothed=run["smoothed"], horizon=run["horizon"], var_list=list(self.model.endo_names),
                                      shift_bands=True)
             except (NotImplementedError, ValueError, KeyError):

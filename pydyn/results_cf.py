@@ -17,10 +17,9 @@ each statement), the parameter set
 ``randn(n_exo, periods)``, in Dynare's order), and ``oo_.conditional_forecast``.  Nothing is drawn."""
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -85,6 +84,7 @@ class ConditionalForecastMixin:
     # ------------------------------------------------------------------ the statement
     def st_conditional_forecast(self, st):
         from .forecast import conditional_forecast
+        from .options import linear_rules
         R = _R()
         opts = self._cf_update_options(st)
         self.pull()
@@ -133,9 +133,12 @@ class ConditionalForecastMixin:
             else:
                 kw["y0"] = "steady"
             self._cf_calibration_ready()
+        if pset != "calibration" and getattr(m, "occbin_constraints", None):
+            from .results_est import _CF_OCCBIN
+            raise R.ResultsError(f"conditional_forecast: {_CF_OCCBIN}")
+        self._note_linear_forecast("conditional_forecast")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics(), linear_rules(m):                             # what conditional_forecast says gets out; numerical noise not
                 cf = conditional_forecast(m, paths, controlled, parameter_set=pset, periods=periods, replic=replic,
                                           conf_sig=conf_sig, rng=self.rng, **kw)
         except (NotImplementedError, ValueError, KeyError) as exc:

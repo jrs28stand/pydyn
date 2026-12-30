@@ -33,7 +33,8 @@ def a2alpha(a):
     if m > 2:
         alpha[1:m - 1] = a[1:m - 1] - a[2:m]
     if m < 2:
-        raise PacError("Index exceeds the number of array elements.")
+        raise PacError("The PAC equation has no lagged change of its own variable (such as diff(z(-1))) on the right-hand side. "
+                       "The computation of the expectation term needs at least one; Dynare stops here too (a2alpha.m).")
     alpha[0] = a[0] - a[1] - 1
     return alpha
 
@@ -353,8 +354,8 @@ def mce_parameters(M, pacname, params):
                 if np.isnan(ps[i]) and _islogical(b) and b:
                     tmp0 += sf[i]
                 elif not np.isnan(ps[i]) and _islogical(b) and b:
-                    raise PacError("Undefined variable 'equations' (Dynare 7.2's pac.mce.parameters has an undefined "
-                                   "variable in this branch)")
+                    # parameters.m:84 reads equations.(eqtag), which does not exist there, and stops; as its sibling loops
+                    tmp0 += params[int(ps[i]) - 1] * sf[i]      # (pac-mce-parameters-equations, noted: no replicate path)
                 elif not _islogical(b):
                     raise PacError("It is not possible to provide a value for the mean of an exogenous variable "
                                    "appearing in the optimal part of the PAC equation.")
