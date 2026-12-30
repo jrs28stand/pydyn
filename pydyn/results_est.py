@@ -973,6 +973,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         early = mode is None and not smc and not dime and not slice_prior and not particle
         self._est_left["early"] = early or particle
         load_mh = bool(self.opt_flag("load_mh_file")) and not smc and not dime
+        given = st.get("options") or {}
+        asked = [k for k in ("mh_replic", "load_mh_file") if given.get(k) not in (None, False, 0, "0")]
+        if early and asked and not mh_prior_start and est.prior.is_bayesian:
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation({', '.join(asked)}): no Metropolis chain is run, in Dynare 7.2 or in pydyn: with mode_compute=0 "
+                       "and no mode_file the run ends after the smoother. Give mode_file=, or a mode_compute other than 0",
+                       UserWarning)
         if (mh_replic > 0 or smc or dime or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
             try:
                 with warnings.catch_warnings():

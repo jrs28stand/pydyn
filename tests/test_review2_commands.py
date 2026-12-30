@@ -86,3 +86,14 @@ estimation(""" + opts + """) yo;
 """)
     mean = r.oo_["PosteriorIRF"]["dsge"]["Mean"]
     assert "x_ex" in mean and "yo_ex" in mean
+
+
+def test_say_that_no_chain_is_run(tmp_path):
+    """FI-9."""
+    _write_data(tmp_path / "a.csv", 60)
+    (tmp_path / "m.mod").write_text(_AR + """estimated_params; rho, 0.6, beta_pdf, 0.5, 0.2; end;
+varobs yo pio;
+estimation(datafile='a.csv',mode_compute=0,mh_replic=1200,nograph);
+""")
+    with pytest.warns(UserWarning, match="no Metropolis chain is run"):
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
