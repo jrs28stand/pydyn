@@ -31,6 +31,8 @@ without `obc_filter`, pydyn uses Dynare's piecewise Kalman filter.
 - **The piecewise filter's intervals:** wider ("robust") standard errors were tried and did not repair them. Much of the problem is that the estimates are off-centre.
 - **Posterior sampling:** tune the proposal on draws from the same filter. With the ensemble filter's covariance the piecewise filter accepted 2 to 7% of the draws.
 - **Missing data:** the look-ahead usually changes nothing. In one of ten cases with missing data it kept the particle filter from losing the state (spread of the log likelihood across seeds 62 without, 2 with).
+- **The ensemble filter needs no look-ahead** with its default density: it moves every member towards the data. On a linear model with 12 series, 8 of them starting in quarter 21, its log likelihood was exact to 0.1.
+  With `obc_enkf_density='importance'` it was 14 points too low there with 400 members and 5 with 2,000, all in the quarter in which the series start. Do not use that setting with series that begin late or have long gaps.
 
 ## How far this goes
 
