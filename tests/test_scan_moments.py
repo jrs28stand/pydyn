@@ -80,3 +80,91 @@ def test_partial_information_names_drop_and_replic(tmp_path):
                                     "stoch_simul(partial_information, irf=4, drop=10, replic=10, nograph);\n")
     with pytest.warns(UserWarning, match="does not use the options drop, replic with partial_information"):
         pydyn.dynare(str(tmp_path / "p.mod"), quiet=True, nosave=True)
+
+
+# ------------------------------------------------------------------------------------------ the particle and ensemble filters for a bound
+def bound(tmp_path, filt="particle", pre="", opt=""):
+    """(the run, its messages) of estimation at given values with obc_filter=filt"""
+    from scipy.io import savemat
+    r, x, w, c, y = np.random.default_rng(3), 2.0, 1.0, [], []
+    for _ in range(12):
+        x, w = 0.8 * x + 0.5 * r.normal(), 0.5 * w + 0.3 * x + 0.4 * r.normal()
+        c.append(min(x, 1.2) + 0.3 * w + 0.3 * r.normal()), y.append(0.4 * x - w + 0.3 * r.normal())
+    savemat(tmp_path / "d.mat", dict(c=np.array(c)[:, None], y=np.array(y)[:, None]))
+    choose = ""
+    if filt:
+        size = "obc_pf_particles=50" if filt == "particle" else "obc_enkf_members=30"
+        choose = f"options_.occbin.obc_filter='{filt}'; options_.occbin.obc_method='news'; options_.occbin.{size};"
+    (tmp_path / "m.mod").write_text(f"""var x w c y xb; varexo e u; parameters rho a b; rho=0.8; a=0.5; b=0.3;
+model; x=rho*x(-1)+e; w=a*w(-1)+0.3*x(-1)+u; c=xb+b*w; y=0.4*x-w;
+[name='b',relax='bnd'] xb=x; [name='b',bind='bnd'] xb=1.2; end;
+steady_state_model; x=0; w=0; c=0; y=0; xb=0; end;
+occbin_constraints; name 'bnd'; bind x>1.2; relax x<1.2; end;
+shocks; var e; stderr 0.5; var u; stderr 0.4; {'var c; stderr 0.3; var y; stderr 0.3;' if filt else ''} end;
+varobs c y; estimated_params; rho, 0.8, uniform_pdf, , , 0.6, 0.95; end;
+occbin_setup; options_.occbin.smoother.plot=false;
+{choose}
+{pre}
+estimation(datafile=d, nograph, mode_compute=0, cova_compute=0, mh_replic=0{opt});
+""")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
+    return out, [str(w.message) for w in seen if "not used" in str(w.message) or "simulations only" in str(w.message)]
+
+
+@pytest.mark.parametrize("filt", ["particle", "enkf"])
+@pytest.mark.parametrize("pre, opt, match", [
+    # refused by the filter at its first evaluation: with no optimiser and no chain the run used to end without a word
+    ("options_.occbin.obc_selection='shortest';", "", "obc_selection other than 'occbin' is not available"),
+    ("options_.occbin.obc_pruning='lan_meyer_gohde';", "", "obc_pruning='lan_meyer_gohde' concerns"),
+    ("", ", conditional_likelihood", "conditional_likelihood is not available"),
+    ("", ", dsge_var=1.5, first_obs=6", "dsge_var is not available"),
+])
+def test_bound_filters_refuse(tmp_path, filt, pre, opt, match):
+    with pytest.raises((ResultsError, NotImplementedError), match=match):
+        bound(tmp_path, filt, pre, opt)
+
+
+@pytest.mark.parametrize("filt", ["particle", "enkf"])
+def test_bound_filters_say_what_they_do_not_use(tmp_path, filt):
+    assert bound(tmp_path, filt)[1] == []
+    said = bound(tmp_path, filt, "occbin_setup(likelihood_inversion_filter, likelihood_curb_retrench);\n"
+                 "options_.occbin.obc_horizon_max=80;\noptions_.occbin.obc_m_diagnostic='s';", ", number_of_particles=7, kalman_tol=1e-3")[1]
+    for text in ("likelihood.inversion_filter, likelihood.curb_retrench: settings of OccBin's own filters", "particle.number_of_particles",
+                 "kalman_tol: settings of the Kalman filter", "obc_horizon_max", "obc_m_diagnostic"):
+        assert any(text in t for t in said), (text, said)
+
+
+@pytest.mark.parametrize("opt", [", conditional_likelihood", ", dsge_var=1.5, first_obs=6"])
+def test_piecewise_kalman_filter_says_that_it_keeps_the_bound(tmp_path, opt):
+    said = bound(tmp_path, "", opt=opt)[1]
+    assert any("pydyn computes the likelihood with the constraint" in t for t in said), said
+
+
+# ------------------------------------------------------------------------------------------ slice sampler, estimated initial states
+def sliced(tmp_path, opt):
+    from scipy.io import savemat
+    y = np.random.default_rng(3).standard_normal(20)
+    savemat(tmp_path / "d.mat", dict(y=y[:, None]))
+    (tmp_path / "m.mod").write_text("var x y; varexo e u; parameters r; r=0.5; model; x=r*x(-1)+e; y=x+u; end;\n"
+                                    "steady_state_model; x=0; y=0; end; shocks; var e; stderr 1; var u; stderr 0.5; end; varobs y;\n"
+                                    "estimated_params; r, 0.5, uniform_pdf, , , 0.1, 0.9; end;\n"
+                                    f"estimation(datafile=d, nograph, mh_replic=2, mh_nblocks=1, mh_drop=0.5, posterior_sampling_method='slice'{opt});\n")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
+    return out, [str(w.message) for w in seen if "no effect with the slice" in str(w.message) or "not used with estimate" in str(w.message)]
+
+
+def test_slice_sampler_names_what_it_does_not_read(tmp_path):
+    assert sliced(tmp_path, "")[1] == []
+    said = sliced(tmp_path, ", mode_compute=4, mh_jscale=0.3")[1]
+    assert any(t.startswith("estimation(mh_jscale)") for t in said) and any(t.startswith("estimation(mode_compute=4)") for t in said), said
+
+
+def test_estimated_initial_states_name_the_replaced_start(tmp_path):
+    base = ", mode_compute=0, estimate_initial_states_endogenous_prior"
+    assert sliced(tmp_path, base)[1] == []
+    said = sliced(tmp_path, base + ", lik_init=4")[1]
+    assert any(t.startswith("lik_init = 4: not used") for t in said), said

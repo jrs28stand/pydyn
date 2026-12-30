@@ -707,6 +707,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             m.params[k] = params0[k]
             self.push()
 
+    def _say_slice_unused(self, st, prior_start):
+        """The options of the statement that the slice sampler does not read."""
+        given = st.get("options") or {}
+        unused = [k for k in ("mh_jscale", "mh_init_scale", "mh_init_scale_factor") if k in given]
+        if "mode_compute" in given and str(given.get("mode_compute")) == "6" and "mh_jscale" in unused:
+            unused.remove("mh_jscale")
+        from .dynare_bugs import warn_outer
+        if unused:
+            warn_outer(f"estimation({', '.join(unused)}): no effect with the slice sampler, in Dynare 7.2 or in pydyn", UserWarning)
+        if prior_start and str(given.get("mode_compute", 0)) != "0":
+            warn_outer(f"estimation(mode_compute={given['mode_compute']}): no effect with the slice sampler, in Dynare 7.2 or in pydyn: "
+                       "no mode search is made unless posterior_sampler_options=('slice_initialize_with_mode',1)", UserWarning)
+
     def _st_estimation_run(self, st):
         from .estimation import Estimation, EstimationError
         from .smoother import smooth, SmootherError
@@ -769,6 +782,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
             slice_prior = not kv.get("slice_initialize_with_mode",
                                      self._opt_scalar("posterior_sampler_options.slice.slice_initialize_with_mode") or 0)
+        if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
+            self._say_slice_unused(st, slice_prior)
         if slice_prior:
             mh_prior_start = True
         if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):

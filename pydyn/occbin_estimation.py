@@ -27,7 +27,7 @@ from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
 from .dynare_bugs import dynare_bug
-from .estimation import Estimation, EstimationError, _Rejected, note_unused_lik_init
+from .estimation import Estimation, EstimationError, _DEFAULTS, _Rejected, note_unused_lik_init
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
 from .steady import SteadyStateError
@@ -152,6 +152,7 @@ class OccbinEstimation(Estimation):
         filt = native.get("obc_filter", "default") if obc_filter is None else obc_filter
         self.obc_filter = _op.parse_string(filt, "obc_filter", _op.FILTER_CHOICES)
         _check_unused_native(native, self.obc_filter)
+        _say_simulation_only(model)
         given = {k: options.pop(k) for k in list(options) if k.startswith("obc_enkf_")}
         given_pf = {k: options.pop(k) for k in list(options) if k.startswith("obc_pf_")}
         if self.obc_filter not in SIMULATED and obc_order is not None or self.obc_filter != "enkf" and given:
@@ -205,6 +206,8 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] == 5:
             raise EstimationError("the pruned skewed Kalman filter (kalman_algo = 5) is not available with OccBin (Dynare 7.2 runs the piecewise "
                                   "Kalman filter for normal shocks)")
+        #: the settings of OccBin's own filters as the file and the caller have them, before obc_filter overrides the choice
+        asked = _of.occbin_options(model, dict(occbin or {}), "OccbinEstimation") if self.obc_filter != "default" else {}
         if self.obc_filter in ("inversion", "piecewise_kalman") + SIMULATED:
             occbin = {k: v for k, v in dict(occbin or {}).items()
                       if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}
@@ -247,6 +250,7 @@ class OccbinEstimation(Estimation):
             if self._obc_method == "occbin":
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
+        self._say_unused(asked)
         self.last_result = None
         #: how many parameter vectors the piecewise Kalman filter has run at, and at how many the regime search cycled
         self._periodic_counts = _Counts()
@@ -256,6 +260,47 @@ class OccbinEstimation(Estimation):
         self.periodic_final = None
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
+
+    def _say_unused(self, asked):
+        """The settings that the chosen likelihood filter does not act on: refused where the result would be another estimator's, else
+        said.  ``asked``: the OccBin options as given."""
+        from .dynare_bugs import warn_outer
+        o, filt = self.options, self.obc_filter
+        for key, on in (("conditional_likelihood", bool(o["conditional_likelihood"])), ("dsge_var", o["dsge_var"] not in (None, False))):
+            if not on:
+                continue
+            if filt in SIMULATED:
+                raise NotImplementedError(f"{key} is not available with obc_filter='{filt}' (Dynare 7.2 computes it for the linear model, "
+                                          "without the constraint)")
+            warn_outer(f"{key} with occbin_constraints: not used. pydyn computes the likelihood with the constraint ({self.last_filter}); "
+                       f"Dynare 7.2 computes that of {key}, which leaves the constraint out", UserWarning)
+        overridden = []
+        if asked.get("likelihood.inversion_filter") and filt in ("piecewise_kalman",) + SIMULATED:
+            overridden.append("likelihood.inversion_filter")
+        if filt in SIMULATED:
+            #: (periodic_solution has its own message; max_rule_size is read by the model's solution)
+            used = {"likelihood.periodic_solution", "likelihood.inversion_filter", "likelihood.max_rule_size"}
+            overridden += sorted(k for k, v in asked.items() if k.startswith(("likelihood.", "filter.")) and k in _of.DEFAULTS
+                                 and k not in used and not _same_setting(v, _of.DEFAULTS[k]))
+        if overridden:
+            warn_outer("options_.occbin." + ", ".join(overridden) + f": settings of OccBin's own filters, not used by obc_filter='{filt}'",
+                       UserWarning)
+        if filt not in SIMULATED:
+            return
+        # the options written in the file's estimation statements (model.options of a run of pydyn.dynare() also holds defaults)
+        given = {k for st in getattr(self.model, "statements", ()) or () if st.get("statementName") == "estimation"
+                 for k in (st.get("options") or {})}
+        particle = sorted(k for k in given if k.startswith("particle.") or k in ("nonlinear_filter_initialization", "pruning"))
+        if particle:
+            warn_outer(", ".join(particle) + f": settings of Dynare's nonlinear particle filters, not used by obc_filter='{filt}' "
+                       f"(its settings are options_.occbin.obc_{'pf' if filt == 'particle' else 'enkf'}_*)", UserWarning)
+        kalman = [k for k in ("kalman_algo", "kalman_tol", "diffuse_kalman_tol", "use_univariate_filters_if_singularity_is_detected",
+                              "rescale_prediction_error_covariance") if not _same_setting(o[k], _DEFAULTS[k])]
+        if kalman:
+            warn_outer(", ".join(kalman) + f": settings of the Kalman filter, not used by obc_filter='{filt}'", UserWarning)
+        if self.obc_horizon_max is not None:
+            warn_outer(f"obc_horizon_max: not used by obc_filter='{filt}' (the inversion filter retries with a longer horizon; here the "
+                       "horizon is obc_horizon)", UserWarning)
 
     @staticmethod
     def _ivf_requested(occbin):
@@ -698,6 +743,15 @@ def _check_unused_native(native, filt):
                    f"(obc_filter={filt!r})", UserWarning, stacklevel=4)
 
 
+def _say_simulation_only(model):
+    """The ``options_.occbin.obc_*`` lines of the simulated moments and IRFs: no likelihood filter reads them."""
+    lines = _op.native_options(model, _op.MOMENT_FIELDS + _op.IRF_FIELDS + ("obc_m_diagnostic",))
+    if lines:
+        from .dynare_bugs import warn_outer
+        warn_outer("options_.occbin." + ", ".join(sorted(lines)) + ": used by simulations only, not by the estimation's likelihood filter",
+                   UserWarning, stacklevel=4)
+
+
 def _check_obc_method(v):
     if not isinstance(v, str) or v not in ("occbin", "news", "minnorm"):
         raise ValueError(f"unknown obc_method {v!r}: use 'occbin', 'news' or 'minnorm'")
@@ -724,6 +778,14 @@ def _native_obc_options(model) -> dict:
     """``options_.occbin.obc_*`` lines of the .mod file that estimation reads: obc_method, obc_horizon, obc_selection, obc_formulation,
     obc_horizon_max (and obc_order / obc_cubature, which it refuses); see ``pydyn.obc_options``."""
     return _op.native_options(model, ESTIMATION_NATIVE)
+
+
+def _same_setting(a, b):
+    """Whether two option values are the same (None and empty are)."""
+    empty = [x is None or (not isinstance(x, str) and np.size(x) == 0) for x in (a, b)]
+    if any(empty):
+        return all(empty)
+    return np.array_equal(np.asarray(a), np.asarray(b))
 
 
 def _ispd(A):

@@ -811,6 +811,7 @@ class EstimationChecksMixin:
         (info > 0) is ``print_info(info, options_.noprint)`` at order 1: Dynare's message (pydyn.dynare_errors) stops the run
         unless ``noprint``.  The value is kept for ``debug``."""
         from .dynare_errors import get_error_message
+        from .estimation import EstimationError
         self._init_check_fval = None
         est._dynare_start_check = None
         o = est.options
@@ -828,6 +829,13 @@ class EstimationChecksMixin:
                 fval, code, _pen = est.objective(np.asarray(theta0, float))
             vec = tuple(getattr(est, "last_info_vector", (code,)) or (code,))
             info = vec if vec and int(vec[0]) == int(code) else (code,)
+        except np.linalg.LinAlgError:
+            return
+        except (EstimationError, ValueError, NotImplementedError) as exc:
+            # a setting that the likelihood refuses, not a failed point: with no optimiser and no chain nothing else would say it
+            if str(o.get("mode_compute")) == "0" and not np.any(np.atleast_1d(self.opt("mh_replic", 0) or 0)):
+                fail(str(exc))
+            return
         except Exception:                         # noqa: BLE001 - not a Dynare info code: the optimiser reports it
             return
         finally:
