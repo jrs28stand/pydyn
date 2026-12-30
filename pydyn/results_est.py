@@ -850,6 +850,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # check_mode_file.m: xparam1 is the file's; these samplers compute no mode, so oo_ gets none
                     est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
+                if getattr(m, "occbin_constraints", None) and not particle:
+                    self._refuse_later_commands(est, searches=str(est.options["mode_compute"]) != "0" or bool(est.options["mode_file"])
+                                                or smc or dime or slice_prior,
+                                                chains=mh_replic > 0 or smc or dime or bool(self.opt_flag("load_mh_file")))
                 if h_fc > 0 and not particle:
                     self._refuse_forecast_that_would_fail(est, searches=str(est.options["mode_compute"]) != "0"
                                                           or bool(est.options["mode_file"]) or smc or dime or slice_prior,
@@ -1779,6 +1783,62 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                    "SmoothedShocks, UpdatedVariables, FilteredVariables). The other results are not affected. For "
                    "smoothed values use obc_filter='enkf'; OccbinEstimation(obc_filter='particle').run_filter(theta).filtered "
                    "holds the filtered means.", UserWarning)
+
+    def _refuse_later_commands(self, est, searches, chains):
+        """Commands after this estimation of an OccBin model that are bound to fail would lose the mode search and the chains:
+        the run stops here instead (pydyn has no way to skip a command and go on).  Only commands that run unconditionally count,
+        up to the next estimation; with replicate_dynare_bugs nothing is checked."""
+        m = self.model
+        if not (searches or chains) or getattr(m, "_replicate_dynare_bugs", False):
+            return
+        here = getattr(self, "last_k", None)
+        later = [k for k in getattr(self, "_unconditional_statements", ()) if here is not None and k > here]
+        if not later:
+            return
+        oo = self.oo_
+        occ = oo.get("occbin")
+        smoother = occ.get("smoother") if isinstance(occ, Struct) else None
+        #: what is there already, or is made by a calib_smoother that comes first
+        have_smoothed = isinstance(oo.get("SmoothedVariables"), Struct)
+        have_regimes = isinstance(smoother, Struct) and "regime_history" in smoother
+        have_decomposition = "shock_decomposition" in oo
+        no_smoother = getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter
+        linear, missing = [], []
+        # after a MATLAB line that chooses another filter, what the later commands find is not known here
+        rechosen = next((k for k in range(here + 1, len(m.statements)) if m.statements[k].get("statementName") == "native"
+                         and "obc_filter" in str(m.statements[k].get("string", ""))), len(m.statements))
+        for k in later:
+            st = m.statements[k]
+            kind, opts = st.get("statementName"), st.get("options") or {}
+            if k > rechosen:
+                no_smoother = False
+            if kind == "estimation":
+                break
+            if kind in ("shock_decomposition", "realtime_shock_decomposition", "initial_condition_decomposition", "forecast",
+                        "conditional_forecast"):
+                linear.append(kind)
+            elif kind == "plot_shock_decomposition" and not have_decomposition and "shock_decomposition" not in linear:
+                linear.append(kind)
+            elif kind == "calib_smoother":
+                if no_smoother and str(opts.get("parameter_set", "calibration")) != "calibration":
+                    missing.append(f"calib_smoother(parameter_set={opts['parameter_set']})")
+                have_smoothed = have_regimes = True
+            elif kind == "smoother_2_histval" and no_smoother and not have_smoothed:
+                missing.append("smoother2histval")
+            elif kind == "occbin_write_regimes_xls" and no_smoother and not have_regimes \
+                    and str(opts.get("write_regimes.type", "simul")).lower() == "smoother":
+                missing.append("occbin_write_regimes(smoother)")
+        why = []
+        if linear:
+            why.append(f"{', '.join(dict.fromkeys(linear))}: pydyn's decompositions and forecasts are linear and would ignore "
+                       "occbin_constraints")
+        if missing:
+            why.append(f"{', '.join(dict.fromkeys(missing))}: obc_filter='particle' has no smoother (obc_filter='enkf' has one; or run "
+                       "calib_smoother at the calibration before these commands)")
+        if why:
+            raise _R().ResultsError("estimation: the run would fail after this estimation, at " + "; and at ".join(why) + ". pydyn "
+                                    "stops before the estimation so that the mode search and the chains are not lost: remove "
+                                    "these commands from the file")
 
     def _refuse_forecast_that_would_fail(self, est, searches, chains):
         """A forecast that pydyn cannot make is refused here, not after the mode search and the chains.  ``searches``: the run

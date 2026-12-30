@@ -37,6 +37,14 @@ with csminwel, so earlier mode results are unchanged.
 they cannot be honoured together with `occbin_constraints`, with any filter. See
 [DYNARE_BUGS.md](DYNARE_BUGS.md#dynare-bug-occbin-conditional-likelihood-drops-bound).
 
+**Commands after `estimation` in a `.mod` file.** pydyn cannot skip a command and go on. So where a later command of an OccBin
+model is bound to fail, `estimation` stops before the mode search and names it: `shock_decomposition`,
+`plot_shock_decomposition`, `realtime_shock_decomposition`, `initial_condition_decomposition`, `forecast` and
+`conditional_forecast` (linear, they would ignore the constraint); after `obc_filter='particle'`, which has no smoother, also
+`calib_smoother(parameter_set=...)`, and `smoother2histval` and `occbin_write_regimes(smoother)` without an earlier
+`calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
+`replicate_dynare_bugs=True` and a run with no mode search and no chain.
+
 ## 1. The estimation option, several equations, failing trial points
 
 ### 1a. `obc_method`, `obc_horizon`, `obc_selection` on `OccbinEstimation`

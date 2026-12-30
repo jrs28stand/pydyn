@@ -1227,6 +1227,13 @@ class _Core(CommandsMixin):
         else:
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs
+        #: the Dynare statements that run whatever the file's MATLAB code decides (those outside its blocks, up to a ``return``)
+        self._unconditional_statements = []
+        for node in body:
+            if isinstance(node, _ml.Return):
+                break
+            if isinstance(node, _ml.Dyn):
+                self._unconditional_statements.append(node.k)
         with np.errstate(**_ml._ERRSTATE):
             t0 = _time.perf_counter()
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
