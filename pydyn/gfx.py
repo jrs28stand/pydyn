@@ -589,11 +589,11 @@ class Gfx:
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
             ax.set_xlim(lo, hi)
         if fig.strip is not None or not any(c[0] == "axes" for c in fig.calls):
-            from ._mplfast import ticks_once
-            with ticks_once(mf), warnings.catch_warnings():
+            from ._mplfast import tight_layout
+            with warnings.catch_warnings():
                 if fig.strip is not None:                 # (the legend's axes are left out of the layout, and matplotlib says so)
                     warnings.filterwarnings("ignore", message=".*not compatible with tight_layout")
-                mf.tight_layout(rect=(0, fig.strip or 0, 1, 0.95 if fig.name else 1))
+                tight_layout(mf, (0, fig.strip or 0, 1, 0.95) if fig.name else (0, fig.strip, 1, 1) if fig.strip else None)
         return mf
 
 

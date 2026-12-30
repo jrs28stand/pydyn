@@ -19,6 +19,7 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerPatch
 from matplotlib.patches import PathPatch, Rectangle
 from matplotlib.path import Path
+from matplotlib.transforms import Bbox
 
 
 class BarSeries(Container):
@@ -124,6 +125,10 @@ def fills(ax, groups):
         _limits(ax, verts)
 
 
+def _nowhere(renderer):
+    """The place of the label of an axis that has none."""
+
+
 @contextmanager
 def ticks_once(fig):
     """While it is open, the axes of ``fig`` place their ticks and format the labels once per state (limits, size, resolution):
@@ -143,12 +148,42 @@ def ticks_once(fig):
                     last[0] = state
                 return last[1]
             axis._update_ticks = once
+
+            def box(renderer=None, axis=axis, ax=ax, get=axis.get_tightbbox, known={}, **kw):
+                """The box around the ticks' labels: several are asked for in one state, to place the title and to lay out the figure."""
+                key = (*axis.get_view_interval(), *ax.bbox.bounds, fig.dpi, type(renderer), axis.label.get_text(), *kw.items())
+                if key not in known:
+                    known.clear()
+                    known[key] = get(renderer, **kw)
+                return None if known[key] is None else Bbox(known[key].get_points().copy())
+            axis.get_tightbbox = box
+            if hasattr(axis, "_update_label_position") and not axis.label.get_text():       # no label: nobody asks for its place
+                axis._update_label_position = _nowhere
             done.append(axis)
     try:
         yield
     finally:
         for axis in done:
-            del axis._update_ticks
+            del axis._update_ticks, axis.get_tightbbox
+            vars(axis).pop("_update_label_position", None)
+
+
+def tight_layout(fig, rect=None):
+    """``fig.tight_layout(rect=rect)``, which measures every panel twice where there is a ``rect``: here once."""
+    axes = [ax for ax in fig.axes if "get_tightbbox" not in vars(ax)]
+    for ax in axes:
+        def box(*args, get=ax.get_tightbbox, known={}, **kw):
+            key = (len(args), *kw.items())
+            if key not in known:
+                known[key] = get(*args, **kw)
+            return known[key]
+        ax.get_tightbbox = box
+    try:
+        with ticks_once(fig):
+            fig.tight_layout(rect=rect)
+    finally:
+        for ax in axes:
+            del ax.get_tightbbox
 
 
 def _drawing_settings():
