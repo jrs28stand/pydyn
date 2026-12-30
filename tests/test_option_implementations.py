@@ -235,4 +235,4 @@ def test_fast_kalman_filter_says_that_it_brings_nothing(tmp_path, gaps):
         v = [b.log_likelihood(b.x0), b.log_likelihood(b.x0)]
     said = [str(x.message) for x in w if "fast_kalman_filter" in str(x.message)]
     assert v[0] == pytest.approx(a.log_likelihood(a.x0), abs=1e-7) and len(said) == 1
-    assert ("no effect: the data have gaps" if gaps else "as fast or faster") in said[0]
+    assert ("no effect: the data have gaps" if gaps else "about as fast or faster") in said[0]

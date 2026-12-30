@@ -50,7 +50,7 @@ DEFAULT_ORDER2_SOLVER = "korder"
 
 
 #: states from which on the default mode takes the matrix products of ``third_order`` (``second_order(route=None)``).  Measured on 22 models: as fast or slower
-#: up to 8 states, 2 times faster at 12, 4 at 16, 8 at 56 (264 -> 32 ms), 9 at 191 (13 -> 1.4 s)
+#: up to 8 states, 2 times faster at 12 and 16, 8 at 56 (129 -> 15 ms), 12 at 191 (5.6 -> 0.5 s)
 FROM_STATES = 12
 
 

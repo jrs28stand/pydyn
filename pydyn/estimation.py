@@ -2591,7 +2591,7 @@ class Estimation:
         self.model._fast_filter_said = True
         from .dynare_bugs import warn_outer
         warn_outer(f"fast_kalman_filter has no effect: {unused}, so the ordinary Kalman filter runs, as in Dynare." if unused else
-                   "fast_kalman_filter: pydyn's ordinary Kalman filter is as fast or faster for models up to about 120 variables and 10 series "
+                   "fast_kalman_filter: pydyn's ordinary Kalman filter is about as fast or faster (measured on models with 39 and 119 variables, 3 and 10 series) "
                    "(docs/PERFORMANCE.md). The result is the same; the option can be left out.", UserWarning)
 
     def _parallel_workers(self, nchains, replic):

@@ -63,21 +63,21 @@ Accuracy, and the runs that end elsewhere because of the last digit:
 
 From a user's profile (115 variables, 52 states, 23 shocks, 19 series with gaps). Their files were not available; measured on a stand-in: Smets-Wouters with the lower bound, a
 financial block and 80 more variables (119 variables, 56 states, 10 shocks, 10 series), "scaled": two variables in units 100,000 times smaller. Milliseconds of
-processor time per likelihood or solution, medians, one core of a shared machine.
+processor time per likelihood or solution, medians, one core.
 
 | Case | Before | After | How |
 |---|---|---|---|
-| ensemble filter, scaled model, 119 / 39 variables | 635 / 314 | 109 / 47 | the compiled code no longer declines models with large coefficients |
-| piecewise Kalman filter, 119 variables | 23.8 | 22.9 | matrix products in the rules of the regimes; one rule 149 to 110 microseconds, so the gain grows with the number of rules per evaluation (26 here, 136 in the user's model) |
-| the same with `use_updated_regime = false`, `use_relaxation`, `guess_regime` (39 variables) | 210-265 | 6-8 | compiled |
-| a regime guess whose rules explode (one simulation, 115 variables) | 8,350 | 30 | `max_rule_size`, docs/OBC_ESTIMATION.md |
-| order 2, 119 variables, 56 states (`stoch_simul(order=2)`, `second_order`) | 264 | 32 | matrix products (`pydyn/third_order.py`) from 12 states on; docs/SECOND_ORDER_NOTES.md |
+| ensemble filter, scaled model, 119 / 39 variables | 467 / 220 | 94 / 40 | the compiled code no longer declines models with large coefficients |
+| piecewise Kalman filter, 119 variables; the same with a lift-off threshold | 22.7; 22.0 | 22.3; 20.8 | matrix products in the rules of the regimes; one rule 149 to 107 microseconds, so the gain grows with the number of rules per evaluation (26 here, 136 in the user's model) |
+| the same with `use_updated_regime = false`, `use_relaxation`, `guess_regime` (39 variables) | 68-74 | 5-6 | compiled |
+| a regime guess whose rules explode (one simulation, 115 variables) | 8,320 | 28 | `max_rule_size`, docs/OBC_ESTIMATION.md |
+| order 2, 119 variables, 56 states (`stoch_simul(order=2)`, `second_order`) | 129 | 15 | matrix products (`pydyn/third_order.py`) from 12 states on; docs/SECOND_ORDER_NOTES.md |
 
 **Which code ran.** `OccbinEstimation.last_route`, and `route` of a filter's result: `compiled`, `compiled (1 of 120 periods in Python)` or `Python: <the reason>`.
 Where an option or the model keeps a filter from its compiled code, one `pydyn.SlowRouteWarning` per model says so and why.
 
-**`fast_kalman_filter` brings no speed.** The Chandrasekhar recursions are compiled too, but the ordinary filter was as fast or faster in every case tried (complete data, 110
-quarters): 0.7 against 1.1 ms (39 variables, 3 series), 0.8 against 1.6 (39, 10), 7.9 against 7.8 (119, 3), 12.1 against 13.0 (119, 10). With gaps in the data it has no effect: the
+**`fast_kalman_filter` brings no speed.** The Chandrasekhar recursions are compiled too, but the ordinary filter was faster in three of four cases tried and 7% slower in the fourth (complete data, 110
+quarters): 0.61 against 0.83 ms (39 variables, 3 series), 0.78 against 1.42 (39, 10), 3.24 against 3.03 (119, 3), 3.75 against 4.61 (119, 10). With gaps in the data it has no effect: the
 ordinary filter runs, as in Dynare. pydyn says either once.
 
 ### Which BLAS kernels and threads numpy uses
@@ -93,11 +93,11 @@ for lib in threadpoolctl.threadpool_info():
 ```
 
 `SkylakeX` (and `Cooperlake`, `SapphireRapids`) are kernels for AVX-512, `Haswell` and `Zen` for AVX2. A processor with AVX-512 on which `Haswell` appears runs older kernels than
-it could: unset `OPENBLAS_CORETYPE`. Measured here, `SkylakeX` against `Haswell`: ensemble filter 44 against 52 ms (39 variables) and 123 against 126 (119), piecewise Kalman filter
-25 against 27 and 6.8 against 6.9. Log likelihoods move by 1e-9 to 2e-8. pydyn's own kernels choose AVX-512 or AVX2 by themselves.
+it could: unset `OPENBLAS_CORETYPE`. Measured here, `SkylakeX` against `Haswell`: ensemble filter 41 against 48 ms (39 variables) and 100 against 112 (119), piecewise Kalman filter
+23 against 26 (119) and equal (39). Log likelihoods move by 1e-9 to 2e-8. pydyn's own kernels choose AVX-512 or AVX2 by themselves.
 
-**Set `OPENBLAS_NUM_THREADS=1` for estimation.** The matrices are small, and two threads cost more than they bring: the user's ensemble filter 354 ms against 216, and on a busy
-machine much more. Use the cores for the chains (`parallel_workers`) instead.
+**Set `OPENBLAS_NUM_THREADS=1` for estimation.** The matrices are small, and two threads cost more than they bring: the user's ensemble filter 354 ms against 216; here (elapsed time,
+119 variables) the ensemble filter 441 against 102 and the piecewise Kalman filter 32 against 25. Use the cores for the chains (`parallel_workers`) instead.
 
 ## Round of 30 December 2026: samplers and estimation options
 
