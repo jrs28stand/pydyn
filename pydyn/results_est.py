@@ -989,6 +989,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                        "and no mode_file the run ends after the smoother. Give mode_file=, or a mode_compute other than 0",
                        UserWarning)
         if (mh_replic > 0 or smc or dime or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
+            if mh_replic > 0 and mode_file and not (smc or dime or slice_prior) and getattr(mode, "hessian", None) is not None \
+                    and not est.options.get("cova_compute", True) and not load_mh \
+                    and est.options.get("posterior_sampling_method") != "slice" \
+                    and est.options.get("mcmc_jumping_covariance") in (None, "hessian"):
+                from .dynare_bugs import warn_outer
+                warn_outer("estimation: with cova_compute=0 Dynare 7.2 does not start the Metropolis chain (\"MCMC cannot start\"); "
+                           "pydyn takes the Hessian of the mode_file for the proposal and goes on", UserWarning)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")

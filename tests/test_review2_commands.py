@@ -425,3 +425,19 @@ m = isfield(oo_, 'SmoothedMeasurementErrors');
     if written:
         assert np.array_equal(r.vars["h"], np.zeros((2, 2)))
         assert not np.any(r.oo_.SmoothedMeasurementErrors.yo)
+
+
+def test_mcmc_with_cova_compute_0_and_a_mode_file_says_that_dynare_stops(tmp_path):
+    """OB-10: Octave stops with "MCMC cannot start"; pydyn goes on with the Hessian of the file and says so."""
+    _write_data(tmp_path / "data.csv", 40)
+    (tmp_path / "m.mod").write_text(_AR + """varobs yo;
+estimated_params; rho, beta_pdf, 0.6, 0.1; end;
+estimation(datafile=data, mode_compute=4, mh_replic=0, nograph, plot_priors=0);
+estimation(datafile=data, mode_compute=0, mode_file='m/Output/m_mode', cova_compute=0, mh_replic=20, mh_nblocks=1,
+           nograph, plot_priors=0, nodiagnostic);
+""")
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)
+    assert any("MCMC cannot start" in str(w.message) for w in said)
+    assert "posterior_mean" in r.oo_.keys()
