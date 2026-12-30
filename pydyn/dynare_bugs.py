@@ -546,6 +546,9 @@ _LIST = [
        'Morris screening with neighborhood_width stops: it reads <fname>_prior.mat, the sample is in <fname>_mc.mat'),
     _b("mom-j-test-includes-penalty",
        'the J test of method_of_moments includes the prior penalty (penalized_estimator with a last weighting matrix that is not the optimal one)'),
+    _b("mom-gmm-calibrated-measurement-error",
+       "GMM's model moments of method_of_moments leave out the calibrated measurement errors of the shocks block (M_.H), "
+       "which the data moments contain and SMM simulates"),
     _b("mom-smm-variance-factor",
        "SMM's correction for simulation noise (1+1/tau) is missing from the standard errors, and the J test multiplies by it where the theory divides"),
     _b("mom-bounded-support-measurement-errors",

@@ -1312,6 +1312,20 @@ the sample of the run; `replicate_dynare_bugs=True` reads `_prior.mat`.
 When the last weighting matrix is not the optimal one, `Jtest.m` evaluates the objective again with the optimal matrix and takes the value that was minimised,
 which with `penalized_estimator` includes the distance of the parameters from their priors. pydyn takes the distance of the moments only; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-mom-gmm-calibrated-measurement-error"></a>
+## GMM leaves out calibrated measurement errors (`mom-gmm-calibrated-measurement-error`)
+
+`shocks; var y; stderr 0.3; end;` with `y` observed says that the data hold `y` plus noise. `method_of_moments(mom_method=SMM)` adds
+that noise to its simulation; with `mom_method=GMM` Dynare 7.2 computes the model's moments without it, and without a message, while
+it refuses *estimated* measurement errors with GMM. The estimates then make the structural shocks carry the noise. In a model with
+`var y; stderr 0.3;`, Octave gives the same `E[y*y]` (0.0270157) with and without the line, the error variance being 0.09.
+
+pydyn adds the variances and covariances of the calibrated errors (`M_.H`) to the contemporaneous second moments of the observed
+variables, centred or not, at orders 1, 2 and 3. Means and products of different periods do not contain them, and they do not depend on
+the estimated parameters, so the analytic derivatives are unchanged; the weighting matrix, the J test and the standard errors follow
+from the corrected moments. Estimated measurement errors stay refused with GMM, as in Dynare. `replicate_dynare_bugs=True` reproduces
+Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-mom-smm-variance-factor"></a>
 ## SMM's correction for simulation noise (`mom-smm-variance-factor`)
 

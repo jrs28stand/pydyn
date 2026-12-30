@@ -210,3 +210,46 @@ def test_written_matlab_options_are_those_of_the_file(tmp_path):
                                     "if options_.order == 2, disp(1); end;\nstoch_simul(irf=0, noprint, nograph);\n")
     out = pydyn.dynare(str(tmp_path / "w.mod"), quiet=True, nosave=True)
     assert written_matlab_options(out.model) == ["prior_trunc", "particle.number_of_particles"]
+
+
+# ------------------------------------------------------------------------------------------ ruled 30 December 2026
+ME = "shocks; var y; stderr 0.3; var x; stderr 0.2; corr y, x = 0.4; end;"
+
+
+def moments_of(tmp_path, method="gmm", pre="", opt="", replicate=False, order=1):
+    """(model moments at the calibration-free start, the run): mode_compute=0"""
+    mom(tmp_path, method)                                                     # writes d.mat
+    text = (tmp_path / "m.mod").read_text().replace("mode_compute=4", "mode_compute=0" + opt)
+    text = text.replace("method_of_moments(", pre + "\nmethod_of_moments(")
+    if order > 1:
+        text = text.replace("y=rho*y(-1)+e;", "y=rho*y(-1)+e+0.3*y(-1)^2+0.1*y(+1);").replace("model;", "model;", 1)
+        text = text.replace("method_of_moments(", f"method_of_moments(order={order}, ")
+    (tmp_path / "m.mod").write_text(text)
+    out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
+    return np.asarray(out.oo_["mom"]["model_moments"], float).ravel(), out
+
+
+@pytest.mark.parametrize("order", [1, 2, 3])
+@pytest.mark.parametrize("opt", ["", ", prefilter=1"])
+def test_gmm_adds_calibrated_measurement_errors_to_its_model_moments(tmp_path, order, opt):
+    # matched_moments: y*y; x*x; y*x; y*y(-1); x*x(-1)
+    plain, _ = moments_of(tmp_path, opt=opt, order=order)
+    with pytest.warns(pydyn.DynareBugWarning, match="mom-gmm-calibrated-measurement-error"):
+        noisy, _ = moments_of(tmp_path, pre=ME, opt=opt, order=order)
+    np.testing.assert_allclose(noisy - plain, [0.09, 0.04, 0.4 * 0.3 * 0.2, 0, 0], atol=1e-13)
+    if order < 3:                                  # Dynare stops at order 3 (mom-order-3-stops), and so does the replication
+        as_dynare, _ = moments_of(tmp_path, pre=ME, opt=opt, order=order, replicate=True)
+        np.testing.assert_array_equal(as_dynare, plain)
+
+
+def test_gmm_with_measurement_errors_agrees_with_a_long_simulation(tmp_path):
+    gmm, _ = moments_of(tmp_path, pre=ME)
+    smm, _ = moments_of(tmp_path, "smm", pre=ME, opt=", simulation_multiple=2000, burnin=500")
+    np.testing.assert_allclose(smm, gmm, atol=0.006)                        # without the errors y*y is off by 0.09
+
+
+def test_gmm_statistics_follow_the_corrected_moments(tmp_path):
+    runs = [moments_of(tmp_path, pre=ME, opt=o)[1].oo_["mom"] for o in ("", ", se_tolx=1e-5, analytic_standard_errors")]
+    a, b = ([r["gmm_std_at_mode"]["parameters"][k] for k in ("rho", "a")] for r in runs)
+    np.testing.assert_allclose(a, b, rtol=1e-4)
+    assert runs[0]["J_test"]["j_stat"] == pytest.approx(runs[1]["J_test"]["j_stat"])
