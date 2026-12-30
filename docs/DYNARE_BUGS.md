@@ -2631,3 +2631,36 @@ on 30 December 2026.
 inversion filter too): the DSGE-VAR likelihood has no constraint, and nothing says so. pydyn stops and says what to remove;
 `replicate_dynare_bugs=True` reproduces Dynare. As above for `obc_filter='enkf'` and `'particle'` and for
 `options_.occbin.likelihood.status = false`. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-occbin-decomposition-forecast-stops"></a>
+## `occbin.shock_decomposition` with periods after the sample (`occbin-decomposition-forecast-stops`)
+
+`+occbin/shock_decomposition.m` has an option for periods after the sample, `options_.occbin.shock_decomp.nfrcst`. It adds that many
+periods without shocks to the smoothed shocks, takes their number as the end of the sample (`gend=size(etahat,2)`), and then reads
+`oo_.occbin.linear_smoother.alphahat(:,tinit:gend)`, which ends with the sample. So it always stops: `oo_(_,43): out of bound 40`.
+
+pydyn computes the added periods: no shocks, the linear path from the last smoothed state of the linear smoother, and OccBin's
+solution from the last smoothed state of the piecewise smoother, with its regimes (`check_ahead_periods` and `maxit` of
+`options_.occbin.shock_decomp`, which Dynare sets and does not use). The decomposition then goes on with the rules of these
+regimes. `oo_.occbin.*.decomp`, `.wdecomp` and `.init_decomp` have `nfrcst` more periods; the periods of the sample do not change.
+With `replicate_dynare_bugs=True` pydyn stops as Dynare. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`.
+
+<a id="dynare-bug-occbin-forecast-row-cell"></a>
+## `occbin.forecast`: shocks in a row cell (`occbin-forecast-row-cell`)
+
+`+occbin/forecast.m` takes the number of shocks as `size(SHOCKS0,1)`. With one shock per row, `{{'er',[..]};{'ey',[..]}}`, that is right.
+With the shocks in one row, `{{'er',[..]},{'ey',[..]}}`, it is 1, and all shocks but the first are left out without a message.
+
+pydyn uses all of them; `replicate_dynare_bugs=True` uses the first, as Dynare. Ruled by Jacob on 30 December 2026;
+`tests/test_review_bounds.py`, with Dynare's numbers under Octave.
+
+<a id="dynare-bug-occbin-forecast-zero-variance-path"></a>
+## `occbin.forecast`: the given path of a shock without variance (`occbin-forecast-zero-variance-path`)
+
+With replications (`options_.occbin.forecast.replic > 0`) `+occbin/forecast.m` selects the shocks with a positive variance
+(`ishock = find(sqrt(diag(M_.Sigma_e)))`) and simulates `shocks_base(:,ishock)` plus the drawn shocks. If `SHOCKS0` gives a path for a
+shock whose variance is zero, for instance an announcement variable that is never drawn, the path is dropped without a message. Without replications it
+is used.
+
+pydyn keeps the path; `replicate_dynare_bugs=True` drops it. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`, with Dynare's
+numbers under Octave.

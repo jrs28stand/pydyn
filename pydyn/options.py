@@ -8,6 +8,7 @@
 that a pydyn function does not act on (so that nothing that would change results is dropped silently)."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import re
@@ -176,8 +177,21 @@ def warn_unused(model, statement: str, honoured, what: str, extra=()) -> list:
     return unused
 
 
+@contextlib.contextmanager
+def linear_rules(model):
+    """Inside, the linear functions accept an OccBin model and use the rules of its reference regime: pydyn.dynare() for the commands
+    that do so in Dynare (it says so)."""
+    d = model.__dict__
+    old = d.get("_linear_rules_ok", False)
+    d["_linear_rules_ok"] = True
+    try:
+        yield
+    finally:
+        d["_linear_rules_ok"] = old
+
+
 def refuse_occbin(model, what: str) -> None:
-    if getattr(model, "occbin_constraints", None):
+    if getattr(model, "occbin_constraints", None) and not getattr(model, "_linear_rules_ok", False):
         raise NotImplementedError(
             f"{what} is linear and would ignore the model's occbin_constraints (it would use the reference "
             "regime only). Use pydyn.occbin_estimation.OccbinEstimation for estimation and "
@@ -250,7 +264,7 @@ UNREAD_OPTIONS = (
      "irf_opt.irf_shock_graphtitles plot_shock_decomp.colormap "
      "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap"),
     ('display', 'printing only',
-     "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
+     "cmaes.DispFinal cmaes.DispModulo console_mode occbin.simul.debug dr_display_tol ep.debug ep.verbosity "
      "gmhmaxlik.console_mode gmhmaxlik.silent nofunctions nointeractive "
      "particleswarm.Display particleswarm.DisplayInterval simpsa.DISPLAY timing warning_for_steadystate"),
     ('display', 'speed and memory only',
@@ -302,6 +316,25 @@ UNREAD_OPTIONS = (
      "occbin.filter.particle.empirical_data_density.kernel_density occbin.filter.particle.initial_state_ergodic_simul "
      "occbin.filter.particle.number_of_shocks_per_particle occbin.filter.particle.state_draws "
      "occbin.posterior_importance_sampling.status"),
+    ('noeffect', "Dynare 7.2 sets a default for it, and none of its commands reads it (the figures of OccBin's own toolbox are not part of it)",
+     "occbin.plot_shock_decomp.T0 occbin.plot_shock_decomp.TINIT occbin.plot_shock_decomp.add_steadystate "
+     "occbin.plot_shock_decomp.add_zero_line occbin.plot_shock_decomp.decomp_type occbin.plot_shock_decomp.figure_size "
+     "occbin.plot_shock_decomp.graph_line occbin.plot_shock_decomp.graph_regime occbin.plot_shock_decomp.graph_simul "
+     "occbin.plot_shock_decomp.graph_simul_zoom occbin.plot_shock_decomp.graph_zoom occbin.plot_shock_decomp.grid "
+     "occbin.plot_shock_decomp.init_names_ occbin.plot_shock_decomp.lw occbin.plot_shock_decomp.mystyles "
+     "occbin.plot_shock_decomp.ncol occbin.plot_shock_decomp.no_legend occbin.plot_shock_decomp.no_others "
+     "occbin.plot_simul.add_steadystate occbin.plot_simul.add_vertical_line occbin.plot_simul.cutoff "
+     "occbin.plot_simul.figure_size occbin.plot_simul.labels occbin.plot_simul.legend occbin.plot_simul.length_simul "
+     "occbin.plot_simul.linewidth occbin.plot_simul.log_normalize_graph occbin.plot_simul.marg_h occbin.plot_simul.my_dir "
+     "occbin.plot_simul.mycolors occbin.plot_simul.mystst_simul_pos occbin.plot_simul.mystyles occbin.plot_simul.ncols "
+     "occbin.plot_simul.normalization_point occbin.plot_simul.nrows occbin.plot_simul.print_emf occbin.plot_simul.scale_y "
+     "occbin.plot_simul.scale_y1 occbin.plot_simul.scale_y2 occbin.plot_simul.simulname occbin.plot_simul.subplot_gap "
+     "occbin.plot_simul.threshold occbin.plot_simul.timeaxis occbin.plot_simul.use_grid occbin.shock_decomp.additive "
+     "occbin.shock_decomp.check_ahead_periods occbin.shock_decomp.conditional_only occbin.shock_decomp.curb_retrench "
+     "occbin.shock_decomp.init2shocks occbin.shock_decomp.init_in_others occbin.shock_decomp.init_total "
+     "occbin.shock_decomp.main_effect occbin.shock_decomp.main_effect_init occbin.shock_decomp.maxit occbin.shock_decomp.periods "
+     "occbin.shock_decomp.shocks_only occbin.shock_decomp.total_effect occbin.simul.restrict_state_space "
+     "occbin.forecast.debug_flag"),
     ('refused', 'the particle swarm optimiser is not ported',
      "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
      "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "

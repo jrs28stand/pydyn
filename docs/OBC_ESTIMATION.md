@@ -37,12 +37,21 @@ with csminwel, so earlier mode results are unchanged.
 they cannot be honoured together with `occbin_constraints`, with any filter. See
 [DYNARE_BUGS.md](DYNARE_BUGS.md#dynare-bug-occbin-conditional-likelihood-drops-bound).
 
-**Commands after `estimation` in a `.mod` file.** pydyn cannot skip a command and go on. So where a later command of an OccBin
-model is bound to fail, `estimation` stops before the mode search and names it: `shock_decomposition`,
-`plot_shock_decomposition`, `realtime_shock_decomposition`, `initial_condition_decomposition`, `forecast` and
-`conditional_forecast` (linear, they would ignore the constraint); after `obc_filter='particle'`, which has no smoother, also
-`calib_smoother(parameter_set=...)`, and `smoother2histval` and `occbin_write_regimes(smoother)` without an earlier
-`calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
+**Commands after `estimation` or `calib_smoother` in a `.mod` file.** As in Dynare:
+
+- `shock_decomposition`, `realtime_shock_decomposition`, `initial_condition_decomposition` and their plots run OccBin's smoother, and split
+  the smoothed variables with the linear rules of the reference regime. What the bound does is in the remainder ("Initial values", or the
+  shocks in `initial_condition_decomposition`). pydyn says so once.
+- `forecast`, `estimation(forecast=...)` without a chain and `conditional_forecast(parameter_set=calibration)` use the linear rules: a
+  variable can pass its bound in them. pydyn says so once. `occbin.forecast` respects the bound.
+- `oo_ = occbin.shock_decomposition(oo_, M_, options_);` (after the smoother) is the decomposition that knows the bound: it uses the rules of
+  each period's regime and writes `oo_.occbin.smoother.decomp`, `.wdecomp` and `.init_decomp`.
+
+Dynare stops in `conditional_forecast` with estimated parameters, and in forecasts from the draws of a chain unless their horizon is
+8. pydyn refuses both. It cannot skip a command and go on; so where a later command is bound to fail, `estimation` stops before the
+mode search and names it: `conditional_forecast` with estimated parameters; and after `obc_filter='particle'`, which has no smoother, also
+the decompositions and `calib_smoother(parameter_set=...)`, and `smoother2histval` and `occbin_write_regimes(smoother)` without an
+earlier `calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
 `replicate_dynare_bugs=True` and a run with no mode search and no chain.
 
 ## 1. The estimation option, several equations, failing trial points

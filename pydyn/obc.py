@@ -1072,7 +1072,7 @@ class NewsOBC:
         linear = _linear_path(ob, self._st, init_orig, sh, n_periods)
         res = OccbinResult(piecewise=piecewise + ob.ys, linear=linear + ob.ys, shocks=shocks_in,
                            regime_history=history, ys=ob.ys, exo_pos=exo_idx)
-        res.news = dict(method=method, wedges=wedges, solver=used, horizon=T, selection=selection,
+        res.news = dict(method=method, formulation="lcp", wedges=wedges, solver=used, horizon=T, selection=selection,
                         n_single_spell=n_spell, selection_fallback=fallback)
         return res
 

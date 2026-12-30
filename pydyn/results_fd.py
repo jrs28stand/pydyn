@@ -170,8 +170,9 @@ class ForecastDecompMixin:
             return None, None
         if "smoothed" in run:                            # estimation(forecast=N) at the mode: its smoother and horizon
             from .forecast import forecast_at
+            from .options import linear_rules
             try:
-                with warnings.catch_warnings():
+                with warnings.catch_warnings(), linear_rules(self.model):
                     warnings.simplefilter("ignore")
                     fc = forecast_at(self.model, smoothed=run["smoothed"], horizon=run["horizon"], var_list=list(self.model.endo_names),
                                      shift_bands=True)

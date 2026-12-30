@@ -298,9 +298,49 @@ class OccbinMixin:
             self.set_oo("dr", dr)
         prev = self.oo_.get("occbin")            # the other fields (unpacked simulations, smoother results) stay
         occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
-        self.set_oo("occbin", R.struct_set(occ, "simul", out))
+        occ = R.struct_set(occ, "simul", out)
+        news = self._occbin_news()
+        if news is not None:
+            occ = R.struct_set(occ, "news", news)
+        elif "news" in occ:                      # an earlier occbin_solver with obc_method='news': not of this simulation
+            occ = occ.clone()
+            del occ["news"]
+        self.set_oo("occbin", occ)
         if self._occ_run is not None:
             self._occbin_dynareobc(*self._occ_run)       # options_.occbin.obc_moments / obc_irf: oo_.occbin.moments / irfs
+
+    def _occbin_news(self):
+        """``oo_.occbin.news`` (docs/OBC_CONTRACT.md, section 6): what obc_method='news' / 'minnorm' adds to the simulation just made;
+        None after OccBin's own solver."""
+        if self._occ_run is None or getattr(self._occ_run[1], "news", None) is None:
+            return None
+        R = _R()
+        ob, res, _ = self._occ_run
+        nw = res.news
+        st = R.rstruct("oo_.occbin.news")
+        st["method"], st["horizon"] = str(nw["method"]), _F(float(nw["horizon"]))
+        names = [c["name"] for c in self.model.occbin_constraints]
+        st["constraints"] = Cell(names, (1, len(names)))
+        st["wedges"] = R.mat(np.atleast_2d(nw["wedges"]))
+        nper = st["wedges"].shape[0]
+        st["status"] = Cell(["ok"] * nper, (nper, 1))         # a period without a solution stops the run
+        st["formulation"] = str(nw["formulation"])
+        solver = ob._news_solver
+        d = getattr(solver, "m_diag", None)
+        if d is None and hasattr(solver, "diagnostics"):         # depends on the parameters only, as the solver kept by ``ob``
+            d = solver.m_diag = solver.diagnostics()
+        if isinstance(d, dict):
+            ds = R.rstruct("oo_.occbin.news.diagnostics")
+            for k, v in ((k, v) for k, v in d.items() if k not in ("seconds", "level")):
+                ds[k] = "undecided" if v is None else np.bool_(v) if isinstance(v, (bool, np.bool_)) else _F(float(v)) \
+                    if np.isscalar(v) and not isinstance(v, str) else v
+            st["diagnostics"] = ds
+        for k in ("order", "linearisation", "pruning"):
+            if k in nw:
+                st[k] = nw[k] if isinstance(nw[k], str) else _F(float(nw[k]))
+        if "approximation_point" in nw:
+            st["approximation_point"] = R.col(nw["approximation_point"])
+        return st
 
     def _occbin_dynareobc(self, ob, res, sim):
         """DynareOBC's simulated moments and averaged IRFs after ``occbin_solver``, when the mod file asks for them
@@ -397,7 +437,10 @@ class OccbinMixin:
         init = _num(g("endo_init")).ravel(order="F")
         if init.size not in (0, self.model.n_endo):
             raise MatlabError(f"operator *: nonconformant arguments (op1 is {self.model.n_endo}x{self.model.n_endo}, op2 is {init.size}x1)")
-        out["init"] = init if init.size else None
+        # the zeros that Dynare's defaults leave there are no start given by the user: without one, a run at order 2 or 3 or around
+        # another point starts at its own point of approximation (order 1: the steady state, the same zeros)
+        default = g("endo_init") is self._left_options.get("occbin.simul.endo_init")
+        out["init"] = init if init.size and not default else None
         out.update(_op.native_options(self.model))
         return out, num("piecewise_only", bool)
 
@@ -627,8 +670,21 @@ class OccbinMixin:
         shocks = None
         if isinstance(sh, np.ndarray) and sh.size:
             shocks = np.asarray(sh, float)
-        elif sh is not None and not isinstance(sh, np.ndarray) and hasattr(sh, "items") is False and len(sh):
-            shocks = [(str(c[0]), np.asarray(farr(c[1]), float).ravel()) for c in sh]
+        elif isinstance(sh, Cell) and len(sh.items):
+            # forecast.m: n_shocks = size(shocks_input,1), and shocks_input{j} counts down the first column
+            rows = sh.shape[0]
+            elems = list(sh.items)
+            if len(elems) > rows and dynare_bug("occbin-forecast-row-cell", getattr(m, "_replicate_dynare_bugs", False), m):
+                elems = elems[:rows]
+            if not all(isinstance(c, Cell) and len(c.items) >= 2 for c in elems):
+                raise MatlabError("occbin.forecast: options_.occbin.forecast.SHOCKS0 must be a cell {{'shock',[values]};{..}} or a matrix")
+            shocks = [(str(c.items[0]), _num(c.items[1]).ravel(order="F")) for c in elems]
+        if shocks is not None:
+            sizes = {shocks.shape[1]} if isinstance(shocks, np.ndarray) and shocks.ndim == 2 else \
+                {v.size for _, v in shocks} if isinstance(shocks, list) else {1}
+            if len(sizes) == 1 and not sizes <= {1, horizon}:
+                raise MatlabError(f"=: nonconformant arguments (op1 is {horizon}x1, op2 is 1x{sizes.pop()}): options_.occbin.forecast."
+                                  "SHOCKS0 must hold one value, or one for every period of the forecast, for each shock")
         eh = np.asarray(farr(args[1]["endo_histval"]), float)
         if eh.size == 0:
             raise R.ResultsError("occbin.forecast: M_.endo_histval is empty (set the initial state first)")
@@ -677,6 +733,168 @@ class OccbinMixin:
         res = [out, R.ret(flags.astype(float)) if fc.replic else _F(float(fc.error_flag))]
         res.append(R.mat(fc.yf) if fc.yf is not None else np.zeros((0, 0)))
         return res[:max(nargout, 1)]
+
+    # ------------------------------------------------------------------ occbin.shock_decomposition
+    def fn_occbin_shock_decomposition(self, args, nargout):
+        """``oo_ = occbin.shock_decomposition(oo_, M_, options_, vname)`` (+occbin/shock_decomposition.m): the smoothed variables of
+        OccBin's smoother split into the shocks with the rules of each period's regime (oo_.occbin.smoother.decomp, .wdecomp,
+        .init_decomp), and the linear smoother's with the rules of the reference regime (oo_.occbin.linear_smoother).
+        ``vname`` is checked and, as in Dynare, selects nothing."""
+        from .occbin_filter import OccbinSmootherResult, occbin_shock_decomposition
+        R = _R()
+        if len(args) not in (3, 4) or not all(isinstance(a, Struct) for a in args[:3]):
+            raise MatlabError("Invalid call to occbin.shock_decomposition")
+        oo, M, options = args[:3]
+        opts = R.struct_get(options, "occbin.shock_decomp")
+        sm, lin = (R.struct_get(oo, "occbin." + k) for k in ("smoother", "linear_smoother"))
+        need = ("alphahat", "etahat", "T0", "R0")
+        if not isinstance(opts, Struct) or not isinstance(sm, Struct) or not isinstance(lin, Struct) \
+                or any(k not in s for s in (sm, lin) for k in need) or "C0" not in sm:
+            raise MatlabError("invalid use of undefined value: occbin.shock_decomposition needs the results of OccBin's smoother in "
+                              "oo_.occbin.smoother and oo_.occbin.linear_smoother (calib_smoother, or estimation with the smoother option; "
+                              "the inversion filter's smoother does not store them)")
+        groups = opts.get("use_shock_groups")
+        if isinstance(groups, str) and groups and not isinstance(R.struct_get(M, "shock_groups." + groups), Struct):
+            raise MatlabError(f"invalid use of undefined value: there is no shock_groups block named {groups}")
+        for v in args[3].items if len(args) == 4 and isinstance(args[3], Cell) else ():
+            it = v.items if isinstance(v, Cell) else ()
+            if len(it) > 1 and str(it[1]).lower() == "aoa" and (len(it) < 4 or str(it[3]).lower() not in ("flow", "deflator", "stock")):
+                raise MatlabError("wrong var type for aoa decomp")
+        dr = oo["dr"]
+        ov, inv = (_num(dr[k]).ravel(order="F").astype(int) - 1 for k in ("order_var", "inv_order_var"))
+        endo, exo = ([str(x) for x in M[k].items] for k in ("endo_names", "exo_names"))
+        init_names = opts.get("init_names_")
+        init_names = [str(x) for x in init_names.items] if isinstance(init_names, Cell) else [init_names] if isinstance(init_names, str) and init_names else []
+        for v in init_names:
+            if v not in endo:
+                raise MatlabError(f"=: nonconformant arguments (op1 is 1x1, op2 is 0x0): options_.occbin.shock_decomp.init_names_: {v} is not "
+                                  "an endogenous variable")
+
+        def pages(v, cols):
+            return np.moveaxis(np.asarray(v, float).reshape(n, cols, -1, order="F"), -1, 0)
+        n, nexo = len(endo), len(exo)
+        alpha, eta, la, le = (np.atleast_2d(_num(x)) for x in (sm["alphahat"], sm["etahat"], lin["alphahat"], lin["etahat"]))
+        TT, RR, CC = pages(sm["T0"], n), pages(sm["R0"], nexo), np.atleast_2d(_num(sm["C0"])).T
+        P, Q = _num(lin["T0"]), _num(lin["R0"]).reshape(n, nexo)
+        nobs = eta.shape[1]
+        if opts.get("debug") is not None and bool(np.all(_num(opts["debug"]))):
+            again = alpha[:, :1]
+            for j in range(1, nobs):
+                again = np.hstack([again, (TT[j] @ again[:, -1] + RR[j] @ eta[:, j] + CC[j])[:, None]])
+            err = float(np.max(np.abs(alpha - again)))
+            if err > 1e-8:
+                print(f"WARNING CHECK SMOOTHER:\nsimulated model with smoothed shocks differs from stored smoother by {err:.5g}")
+            else:
+                print("CHECK SMOOTHER OK:\nsimulated model with smoothed shocks differs from stored smoother by less than 1e-8 "
+                      f"(err={err:.5g})")
+        ahead = _num(opts.get("nfrcst", 0.0)).ravel()
+        ahead = int(ahead[0]) if ahead.size else 0
+        if ahead > 0:
+            if dynare_bug("occbin-decomposition-forecast-stops", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                raise MatlabError(f"oo_(_,{nobs + ahead}): out of bound {nobs} (dimensions are {n}x{nobs})")
+            alpha, eta, la, le, TT, RR, CC = self._occbin_after_sample(ahead, opts, options, inv, ov, P, Q, alpha, eta, la, le, TT, RR, CC)
+        res = OccbinSmootherResult(smoothed=alpha.T, shocks=eta.T, updated=None, filtered=None, smoothed0=None, regime_history=None,
+                                   realtime_regime_history=None, linear_smoothed=la.T, linear_shocks=le.T)
+        res.TT, res.RR, res.CC = TT, RR, CC
+        d = occbin_shock_decomposition(res, P, Q, [endo[i] for i in ov], exo, tinit=self._occbin_first_period(opts, options, nobs + ahead))
+        out = oo
+        for path, key in (("linear_smoother.decomp", "linear"), ("linear_smoother.init_decomp", "linear_init"),
+                          ("smoother.decomp", "decomp"), ("smoother.init_decomp", "init_decomp"), ("smoother.wdecomp", "wdecomp")):
+            z = d[key].z[inv]
+            if key in ("linear_init", "init_decomp"):
+                z = z[:, inv]                          # inv_order_var drops the two last columns (all shocks, and the variable)
+            out = R.struct_set(out, "occbin." + path, R.mat(z))
+        return [out]
+
+    def _occbin_after_sample(self, ahead, opts, options, inv, ov, P, Q, alpha, eta, la, le, TT, RR, CC):
+        """The ``ahead`` periods after the sample for the decomposition: no shocks, the linear path from the linear smoother's last state,
+        and OccBin's solution from the piecewise smoother's (its regimes and rules; ``check_ahead_periods`` and ``maxit`` of
+        options_.occbin.shock_decomp).  Everything in decision-rule order."""
+        from .occbin import OccbinError
+        R = _R()
+        ob = self._occbin_model("occbin.shock_decomposition")[0]
+        for key in ("maxit", "check_ahead_periods"):
+            if key in opts:
+                options = R.struct_set(options, "occbin.simul." + key, opts[key])
+        kw, _ = self._run_with_structs({"options_": options}, lambda: self._occbin_simul_options(options, len(self.model.occbin_constraints)))
+        kw.update(init=alpha[inv, -1], init_regime=None, init_binding_indicator=None, periods=ahead, obc_method="occbin")
+        for k in [k for k in kw if k.startswith("obc_") and k != "obc_method"]:
+            del kw[k]
+        nexo, last = eta.shape[0], alpha.shape[1]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fc = ob.simulate(np.zeros((ahead, nexo)), **kw)
+        except OccbinError as exc:
+            raise MatlabError(f"occbin.shock_decomposition: no solution for the {ahead} periods after the sample: {exc}") from None
+        z = (fc.piecewise[:ahead] - ob.ys)[:, ov].T
+        linear = np.empty((la.shape[0], ahead))
+        x = la[:, -1]
+        for t in range(ahead):
+            linear[:, t] = x = P @ x
+        rules = list(fc.ss)
+        ix = np.ix_(ov, ov)
+        zero = np.zeros((nexo, ahead))
+        return (np.hstack([alpha, z]), np.hstack([eta, zero]), np.hstack([la, linear]), np.hstack([le, zero]),
+                np.concatenate([TT[:last], np.stack([np.asarray(r[0], float)[ix] for r in rules])]),
+                np.concatenate([RR[:last], np.stack([np.asarray(r[1], float)[ov] for r in rules])]),
+                np.concatenate([CC[:last], np.stack([np.asarray(r[2], float)[ov] for r in rules])]))
+
+    def _occbin_first_period(self, opts, options, gend):
+        """``tinit`` of shock_decomposition.m: the period of options_.occbin.shock_decomp.TINIT (a date; the sample starts in 0Q1, moved by
+        T(first_obs) years where the data file holds a variable T), 1 if it is empty or outside the sample."""
+        R = _R()
+        year = 0
+        file = options.get("datafile")
+        try:
+            if not isinstance(file, str) or not file:
+                raise MatlabError("load: there is no data file")
+            data = self.fn_load([file, "T"], 1)
+            data = data[0] if isinstance(data, (list, tuple)) and data else data
+            if isinstance(data, Struct) and "T" in data:
+                first = R.struct_get(options, "first_obs")
+                first = int(np.nan_to_num(_num(1.0 if first is None else first).ravel()[0], nan=1.0))
+                year = float(_num(data["T"]).ravel(order="F")[first - 1])
+        except (MatlabError, _ml.Unsupported, OSError) as exc:
+            print(f"occbin.shock_decomposition: no dates (a variable T) are read from the data file, and the sample starts in 0Q1 "
+                  f"({exc}; Dynare 7.2 stops where it cannot load the file)")
+        want = opts.get("TINIT")
+        if not isinstance(want, _ml.DatesV) or not want.ndat or want.freq != 4:
+            return 1
+        at = int(want.time[0]) - int(year * 4)               # 0Q1 is 1
+        return at if 1 <= at <= gend else 1
+
+    def fn_occbin_squeeze_shock_decomposition(self, args, nargout):
+        """``[oo_, options_] = occbin.squeeze_shock_decomposition(M_, oo_, options_, sd_vlist)``: the decompositions in oo_, those of
+        occbin.shock_decomposition too, keep the listed variables."""
+        R = _R()
+        if len(args) != 4 or not all(isinstance(a, Struct) for a in args[:3]):
+            raise MatlabError("Invalid call to occbin.squeeze_shock_decomposition")
+        M, oo, options, names = args
+        plot = options.get("plot_shock_decomp")
+        if not isinstance(plot, Struct) or "q2a" not in plot:
+            raise MatlabError("structure has no member 'q2a': occbin.squeeze_shock_decomposition reads options_.plot_shock_decomp."
+                              "q2a, which nothing sets by itself: write options_.plot_shock_decomp.q2a = 0; before it")
+        names = [str(x) for x in names.items] if isinstance(names, Cell) else str(names).split()
+        done = {}
+
+        def squeeze():
+            self.st_squeeze_shock_decomposition(dict(statementName="squeeze_shock_decomposition", symbol_list=names))
+            done["oo_"] = self.oo_
+        self._run_with_structs({"M_": M, "oo_": oo, "options_": options}, squeeze)
+        oo = done["oo_"]
+        info = oo.get("shock_decomposition_info")
+        if not isinstance(info, Struct) or "i_var" not in info:
+            raise MatlabError("invalid use of undefined value")
+        i_var = _num(info["i_var"]).ravel(order="F").astype(int) - 1
+        options = R.struct_set(options, "occbin.shock_decomp.i_var", info["i_var"])
+        for part, fields in (("smoother", ("decomp", "wdecomp")), ("linear_smoother", ("decomp",)), ("smoother", ("init_decomp",)),
+                             ("linear_smoother", ("init_decomp",))):
+            for f in fields:
+                z = R.struct_get(oo, f"occbin.{part}.{f}")
+                if z is not None and np.ndim(z) == 3:
+                    oo = R.struct_set(oo, f"occbin.{part}.{f}", R.mat(np.asarray(z, float)[i_var]))
+        return [oo, options][:max(nargout, 1)]
 
     def _forecast_regimes(self, fc, k):
         """forecast.regimes: the regime history, one row per replication up to the last one that succeeded (a failed one has [])."""

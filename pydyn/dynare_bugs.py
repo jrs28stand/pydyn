@@ -886,6 +886,15 @@ _LIST = [
     _b("online-resampling-threshold",
        "online sampler: the variance of the Liu and West kernel is frozen once the effective number of particles is below "
        "resampling_threshold times the number of periods"),
+    _b("occbin-decomposition-forecast-stops",
+       "occbin.shock_decomposition with options_.occbin.shock_decomp.nfrcst > 0 always stops: it reads the smoothed variables of periods "
+       "after the sample, which the smoother does not have"),
+    _b("occbin-forecast-row-cell",
+       "occbin.forecast counts the rows of options_.occbin.forecast.SHOCKS0, so of the shocks in a row cell {{'a',..},{'b',..}} it uses "
+       "only the first"),
+    _b("occbin-forecast-zero-variance-path",
+       "occbin.forecast with replications simulates only the shocks with a positive variance: the path that SHOCKS0 gives for another shock "
+       "is dropped"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

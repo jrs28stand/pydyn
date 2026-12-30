@@ -79,6 +79,16 @@ class CovarianceDraws:
             yield np.moveaxis(np.array(row[:self.count]), 0, -1)[None]
 
 
+#: conditional_forecasts/run.m calls DsgeSmoother.m with the options of an OccBin model, and it stops in missing_DiffuseKalmanSmootherH3_Z.m
+_CF_OCCBIN = ("with occbin_constraints Dynare 7.2 and pydyn run it at the calibration only: write parameter_set=calibration (after the "
+              "estimation M_.params holds the estimates), with a histval block or smoother2histval for the starting state")
+
+
+#: the real-time decomposition runs the smoother on growing samples, the ensemble smoother on that of the estimation
+_REALTIME_ENKF = ("the ensemble smoother of obc_filter='enkf' runs on the whole sample only; write parameter_set=calibration (after the "
+                  "estimation M_.params holds the estimates), which uses OccBin's piecewise smoother")
+
+
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin,
                       ModelComparisonMixin):
     # ------------------------------------------------------------------ smoother results
@@ -1078,7 +1088,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if no_smoother:
             if not (early and not self.opt_flag("smoother")):
                 self._warn_no_bound_smoother()
-            self._partial_dr(old_dr)
+            self._solve_dr_at_current()                 # what the smoother would leave: a later forecast needs it
         elif bayes_smoother or (early and not self.opt_flag("smoother")):
             # no classical smoother (dynare_estimation_1.m): nothing recomputes oo_.dr, which keeps what the commands
             # before estimation left, plus the state-space ordering of dynare_estimation_init
@@ -1213,9 +1223,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         at the mode (or at the estimates): the forecast from the end-of-sample smoothed state."""
         from .forecast import forecast_at
         R = _R()
+        from .options import linear_rules
         cs = self.opt("forecasts.conf_sig", 0.9)
+        self._note_linear_forecast("estimation(forecast=...)")
         try:
-            with warnings.catch_warnings():
+            with warnings.catch_warnings(), linear_rules(self.model):
                 warnings.simplefilter("ignore")
                 fc = forecast_at(self.model, smoothed=res, horizon=horizon, conf_sig=float(cs), var_list=list(var_list))
         except (NotImplementedError, ValueError, KeyError) as exc:
@@ -1801,9 +1813,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         #: what is there already, or is made by a calib_smoother that comes first
         have_smoothed = isinstance(oo.get("SmoothedVariables"), Struct)
         have_regimes = isinstance(smoother, Struct) and "regime_history" in smoother
-        have_decomposition = "shock_decomposition" in oo
         no_smoother = getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter
-        linear, missing = [], []
+        missing, stops = [], []
+        dr = oo.get("dr")
+        # with the smoother of the draws nothing recomputes oo_.dr (dynare_estimation_1.m): it holds what was there before
+        have_dr = (isinstance(dr, Struct) and "ghx" in dr) or no_smoother or not (chains and self.opt_flag("smoother"))
+        enkf = getattr(est, "obc_filter", None) == "enkf" and not est.inversion_filter
+        # options_.parameter_set keeps what a command wrote; after a MATLAB line that names it, what it holds is not known here
+        ps = self.opt("parameter_set", None)
+        ps_line = next((k for k in range(here + 1, len(m.statements)) if m.statements[k].get("statementName") == "native"
+                        and "parameter_set" in str(m.statements[k].get("string", ""))), len(m.statements))
         # after a MATLAB line that chooses another filter, what the later commands find is not known here
         rechosen = next((k for k in range(here + 1, len(m.statements)) if m.statements[k].get("statementName") == "native"
                          and "obc_filter" in str(m.statements[k].get("string", ""))), len(m.statements))
@@ -1814,24 +1833,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 no_smoother = False
             if kind == "estimation":
                 break
-            if kind in ("shock_decomposition", "realtime_shock_decomposition", "initial_condition_decomposition", "forecast",
-                        "conditional_forecast"):
-                linear.append(kind)
-            elif kind == "plot_shock_decomposition" and not have_decomposition and "shock_decomposition" not in linear:
-                linear.append(kind)
+            if kind in ("shock_decomposition", "realtime_shock_decomposition", "initial_condition_decomposition"):
+                ps = opts.get("parameter_set", ps)
+                if no_smoother and ps != "calibration" and k < ps_line:
+                    missing.append(kind)
+                elif enkf and kind.startswith("realtime") and ps != "calibration" and k < ps_line and k < rechosen:
+                    stops.append(f"{kind}: {_REALTIME_ENKF}")
+            elif kind == "conditional_forecast" and opts.get("parameter_set") != "calibration":
+                stops.append(f"{kind}: {_CF_OCCBIN}")
+            elif kind in ("forecast", "conditional_forecast"):
+                if not have_dr:
+                    stops.append(f"{kind}: the smoother of the draws leaves no decision rules in oo_.dr, as in Dynare 7.2 (put a "
+                                 "stoch_simul or a calib_smoother before the command)")
+            elif kind in ("stoch_simul", "occbin_solver"):
+                have_dr = True
             elif kind == "calib_smoother":
+                ps = opts.get("parameter_set", "calibration")
                 if no_smoother and str(opts.get("parameter_set", "calibration")) != "calibration":
                     missing.append(f"calib_smoother(parameter_set={opts['parameter_set']})")
-                have_smoothed = have_regimes = True
+                have_smoothed = have_regimes = have_dr = True
             elif kind == "smoother_2_histval" and no_smoother and not have_smoothed:
                 missing.append("smoother2histval")
             elif kind == "occbin_write_regimes_xls" and no_smoother and not have_regimes \
                     and str(opts.get("write_regimes.type", "simul")).lower() == "smoother":
                 missing.append("occbin_write_regimes(smoother)")
-        why = []
-        if linear:
-            why.append(f"{', '.join(dict.fromkeys(linear))}: pydyn's decompositions and forecasts are linear and would ignore "
-                       "occbin_constraints")
+        why = list(dict.fromkeys(stops))
         if missing:
             why.append(f"{', '.join(dict.fromkeys(missing))}: obc_filter='particle' has no smoother (obc_filter='enkf' has one; or run "
                        "calib_smoother at the calibration before these commands)")
@@ -1846,11 +1872,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         if not (searches or chains or self.opt_flag("smoother")):
             return
-        if getattr(self.model, "occbin_constraints", None):
-            raise R.ResultsError("estimation: forecasts of an OccBin model are not supported by pydyn.dynare() (the linear "
-                                 "forecast would ignore occbin_constraints); leave the forecast option out")
         if not chains and (not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information")):
             raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
+        if chains and getattr(self.model, "occbin_constraints", None):
+            # prior_posterior_statistics_core.m, lines 421-470, calls occbin.forecast with the horizon 8 whatever the option says, and adds
+            # the steady state a second time to what it returns
+            raise R.ResultsError("estimation: forecasts of an OccBin model from the draws of a chain are not supported by pydyn.dynare() "
+                                 "(Dynare 7.2 stops there unless the horizon is 8). Leave the forecast option out; after the estimation, "
+                                 "occbin.forecast(...) in a MATLAB line gives forecasts that respect the bound")
+        if getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter:
+            raise R.ResultsError("estimation: the forecast option starts from the smoothed state at the end of the sample, and "
+                                 "obc_filter='particle' has no smoother: use obc_filter='enkf', or leave the option out")
 
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
@@ -2242,8 +2274,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             y0 = _histval_state(m, eh.reshape(m.n_endo, -1, order="F")[:, -1])       # its logs under loglinear
         self._forecast_start = {"y0": np.array(y0, float), "ys": np.array(rules["ys"], float),
                                 "other_mean": order > 1 or bool(m.n_exo_det)}       # for shock_decomposition(forecast_type=...)
+        from .options import linear_rules
+        self._note_linear_forecast("forecast")
         try:
-            with warnings.catch_warnings():
+            with warnings.catch_warnings(), linear_rules(m):
                 warnings.simplefilter("ignore")
                 fc = forecast(m, list(st.get("symbol_list") or []) or None, periods=periods, order=order,
                               pruning=self.opt_flag("pruning"), rng=self.rng, dr=rules, y0=y0,
@@ -2327,16 +2361,42 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         self.pull()
         kw = {"smoother_redux": bool(self.opt_flag("smoother_redux")), **self._parameter_set(ps, kind)}
+        occ = self._occbin_run_options("calib_smoother")
+        if occ is not None:                      # evaluate_smoother.m runs OccBin's smoother
+            kw["occbin"] = occ
+            self._note_linear_decomposition(kind)
         if not run:
             return kw
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                return smooth(self.model, **kw)
+                res = smooth(self.model, **kw)
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
             raise self._smoother_info_error(kind, exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
+        sm = getattr(res, "occbin", None)
+        if sm is not None and (sm.error_flag in (303, 304, 306) if res.occbin_ivf else sm.error_flag != 0):
+            raise R.ResultsError(f"{kind}: OccBin's smoother did not succeed (error {int(sm.error_flag)}), so there is nothing to decompose")
+        return res
+
+    def _note_linear_forecast(self, kind):
+        """The forecasts of an OccBin model are linear, as in Dynare: said once."""
+        if not getattr(self.model, "occbin_constraints", None):
+            return
+        from .dynare_bugs import warn_outer
+        warn_outer(f"{kind}: the forecast is linear, as in Dynare 7.2: it uses the rules of the reference regime and does not take "
+                   f"occbin_constraints into account, so a variable can pass its bound. occbin.forecast(...) in a MATLAB line, or "
+                   "pydyn.occbin_forecast.occbin_forecast, gives forecasts that respect the bound", UserWarning, key="occbin-linear-forecast")
+
+    def _note_linear_decomposition(self, kind):
+        from .dynare_bugs import warn_outer
+        what = "variables" if kind == "initial_condition_decomposition" else "shocks"
+        warn_outer(f"{kind}: the smoothed series take occbin_constraints into account, but the contributions of the {what} are "
+                   "computed with the linear rules of the reference regime, as in Dynare 7.2: what the bound does is in the remainder ("
+                   + ("the contribution of all shocks" if kind == "initial_condition_decomposition" else "'Initial values'")
+                   + "). OccBin's own decomposition uses the rules of each period's regime: "
+                   "oo_ = occbin.shock_decomposition(oo_,M_,options_); after calib_smoother", UserWarning, key="occbin-linear-decomposition")
 
     # ------------------------------------------------------------------ with_epilogue
     def _epilogue_augment(self, params=None, zss=None):
@@ -2667,6 +2727,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             from .forecast_decomp import warn_realtime
             warn_realtime(ahead)
         kw = self._decomposition_smoother(kind, run=False)
+        if getattr(kw.get("estimation"), "obc_filter", None) == "enkf":
+            raise R.ResultsError(f"{kind}: {_REALTIME_ENKF}")
         augment = None
         if self.opt_flag("shock_decomp.with_epilogue"):
             params = kw["estimation"].calibration(kw["theta"])["params"] if "theta" in kw else None

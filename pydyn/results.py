@@ -501,10 +501,25 @@ class LiveInterp(Interpreter):
     def dynare_seed_value(self, v):
         self.res.seed = v
 
+    _tries = 0                              # how many try blocks are being executed
+
     # --- Dynare statements inside the file
     def exec(self, s, sc):
         if type(s) is _ml.Dyn:
-            return self.res.exec_dyn(s.k)
+            if not self._tries:
+                return self.res.exec_dyn(s.k)
+            try:
+                return self.res.exec_dyn(s.k)
+            except ResultsError as exc:
+                if exc.matlab_message is None:                        # a refusal of pydyn's own stops the run
+                    raise
+                raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
+        if type(s) is _ml.Try:
+            self._tries += 1
+            try:
+                return super().exec(s, sc)
+            finally:
+                self._tries -= 1
         return super().exec(s, sc)
 
     # --- the three globals are plain structs here
@@ -1675,6 +1690,8 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
+            "occbin.shock_decomposition": self.fn_occbin_shock_decomposition,
+            "occbin.squeeze_shock_decomposition": self.fn_occbin_squeeze_shock_decomposition,
             "occbin.plot_regimes": self.fn_occbin_plot_regimes, "occbin.plot_irfs": self.fn_occbin_plot_irfs,
             "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
