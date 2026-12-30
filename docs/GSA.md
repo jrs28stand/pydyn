@@ -48,7 +48,8 @@ nk_est 203 and 16; cod_ML_morris 42 and 2.3; ls2003scr 15 and 0.6.
 
 - Where Dynare gives `save` a name without extension (`<fname>_<type>_restrictions`, `..._threshold`), Octave writes no extension and MATLAB adds
   `.mat`.  pydyn does as Octave.  Legends and the text boxes under scatter plots are also those of Octave.
-- `nograph` is obeyed everywhere.  Dynare draws the screening and identification figures of the toolbox in spite of it.
+- `nograph` (of the command or of the run) is obeyed everywhere: nothing is drawn, no file or `.tex` loader is written.  Dynare draws the
+  screening and identification figures of the toolbox, and those of `threshold_redform`, in spite of it.
 - The impulse responses at the draws that Dynare writes to `gsa/<type>/<fname>_IRF_DSGEs*.mat` and `_irf_dsge*.mat` when an estimation has left
   `bayesian_irf` on are not computed (a warning says so): no command reads these files.
 - The smoother's draws in `metropolis/` are written by an estimation only if the .mod file has a `sensitivity` command.

@@ -412,7 +412,8 @@ class StabilityMixin:
         f.close()
 
     def saveas(self, stem):
-        self.res._fig_save(stem)
+        if self.fig:
+            self.res._fig_save(stem)
 
     @property
     def textwidth(self):

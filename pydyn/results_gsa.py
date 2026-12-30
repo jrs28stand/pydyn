@@ -278,7 +278,7 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
         self.replicate = bool(getattr(self.m, "_replicate_dynare_bugs", False))     # for dynare_bug()
         self.name = res.name
         self.store = _Store(res)
-        self.gfx = res.gfx
+        self._no_gfx = type(res.gfx)(enabled=False)
         self.rng = res.rng
         order_var, state_var, self.counts = dr_ordering(self.m.lead_lag_incidence)
         self.order_var, self.state_var = np.asarray(order_var, int), np.asarray(state_var, int)
@@ -308,6 +308,11 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
     @property
     def fig(self):
         return self.res.fig_on()
+
+    @property
+    def gfx(self):
+        """What the figures are drawn on: under ``nograph`` (of the command or of the run) it takes the calls and does nothing."""
+        return self.res.gfx if self.fig else self._no_gfx
 
     # ================================================================== run.m
     def run(self):

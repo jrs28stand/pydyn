@@ -224,6 +224,13 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - Hatched bars (more shocks than colours): matplotlib rasterised the hatching once per bar; now twice per component. A png of an initial-condition decomposition: 5.5 s before, 0.15 s now.
   - From Python, `ax.containers` holds a `BarSeries` per component (arrays `x`, `height`, `bottom`; `width`), and `ax.patches` no longer has a rectangle per bar.
   - All figures: tick labels are laid out once per layout and drawing, not about twenty times (IRF pages about 1.4x faster).
+  - Pages of the same kind (same panels, size, ticks taken away) are drawn in the same axes, up to six kinds at a time (`Gfx._pages`); the file of a
+    font and the layout of a label are looked up once; `tight_layout` measures a panel once, not twice. IRF, posterior, smoother, convergence
+    and sensitivity pages: 2 to 3 times faster (24 IRF pages, eps: 235 ms a page before, 75 ms now; prior and posterior pages 84 and 30; Brooks-Gelman 183 and 60; sensitivity 115 and 61; processor time). The pictures do not change by a pixel (289 figures compared).
+  - The margins are not reused from page to page: working them out now takes about a fifth of a page, most of which any check that the labels
+    still fit would need too, and so a figure does not depend on the ones before it or on `parallel_workers`.
+  - `bar`, `barh`, `hist` of the `.mod` file's own MATLAB lines: one object per series from eight bars on (3,680 bars: 0.66 s before, 0.05 s now).
+  - `sensitivity` with `nograph`: the screening and threshold figures were drawn all the same; a reduced-form mapping took 3.0 s, now 0.5 s.
 - **Heteroskedastic filter.** The kernel takes the (smpl+1, n, n) variance path: about 4× faster per likelihood, exact. The opt-in **`heteroskedastic_steady_state_gain`** (default off, as Dynare) allows the switch to the steady-state gain once the variances stay constant to the end of the sample. The likelihood moves only by the `riccati_tol` approximation (under 1e-6 relative on the test models). It gains little on short samples.
 - **Order-2 simulation compiled** (with pruning).
 - **`.m` data files cached** by content. The posterior smoother re-parsed the data file for every draw: 29 of 45 s in `filter_step_ahead_bayesian`.

@@ -181,8 +181,8 @@ Dynare need `replicate_dynare_bugs=True`.
 
 `pydyn.dynare()` now draws `plot_shock_decomposition` with `type` (qoq, yoy, aoa), `realtime`, `vintage`, `plot_init_date`,
 `plot_end_date` and `options_.plot_shock_decomp.q2a`, and writes the matching spreadsheets. The annual numbers match Octave to
-1e-10 (`tests/test_q2a.py`). Still refused in these figures: `use_shock_groups`, `detail_plot`, `init2shocks`, `interactive`
-(`pydyn.plotting` has the first three).
+1e-10 (`tests/test_q2a.py`). Since 30 December also `use_shock_groups` and `detail_plot`, alone or with all of these:
+[FORECAST_DECOMPOSITIONS.md](FORECAST_DECOMPOSITIONS.md#figures-of-plot_shock_decomposition). Still refused: `init2shocks` (`pydyn.plotting` has it).
 
 Dynare stops on these or gives nonsense; pydyn's corrections are in [DYNARE_BUGS.md](DYNARE_BUGS.md): `q2a-without-name-stops`,
 `q2a-aux-without-realtime-stops`, `q2a-entry-without-aux-stops`, `plot-dates-outside-sample-stop`, `q2a-type-4-complex`; the label and

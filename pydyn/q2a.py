@@ -21,12 +21,39 @@ from .dates import Date
 from .dynare_bugs import dynare_bug
 from .matlab import Struct, StructArray, arrn, farr
 
-__all__ = ["quarterly2annual", "annualize", "plot_data", "q2a_of"]
+__all__ = ["quarterly2annual", "annualize", "plot_data", "q2a_of", "Groups", "sum_groups"]
 
 
 def _stop(msg):
     from .results import ResultsError
     return ResultsError(f"plot_shock_decomposition: {msg}")
+
+
+class Groups:
+    """The groups of a ``shock_groups`` block for a decomposition with ``nshocks`` shocks: ``labels``, ``members`` (names) and ``rows``
+    (their places among the shocks, from 0) of each; ``left``: the names of the shocks in no group."""
+
+    def __init__(self, name, labels, members, exo_names):
+        self.name, self.labels, self.members, self.nshocks = name, list(labels), [list(m) for m in members], len(exo_names)
+        self.rows = [[exo_names.index(s) for s in m] for m in self.members]
+        used = {k for r in self.rows for k in r}
+        self.left = [s for k, s in enumerate(exo_names) if k not in used]
+
+
+def sum_groups(z, groups):
+    """``make_the_groups`` of ``plot_shock_decomposition.m``: ``(zz, labels)``, the decomposition with one component per group, then what
+    is left (the initial values and the shocks in no group) and the total; ``labels`` holds a name for what is left only if a
+    shock outside the groups matters.  A shock listed twice counts in the first group."""
+    z, n = z.copy(), groups.nshocks
+    zz = np.zeros((z.shape[0], len(groups.rows) + 2, z.shape[2]))
+    for i, rows in enumerate(groups.rows):
+        for k in rows:
+            zz[:, i, :] = zz[:, i, :] + z[:, k, :]
+            z[:, k, :] = 0
+    others = np.any(z[:, :n, :].sum(axis=1))
+    zz[:, -2, :] = z[:, :n + 1, :].sum(axis=1)
+    zz[:, -1, :] = z[:, n + 1, :]
+    return zz, groups.labels + (["Others + Initial Values"] if others else [])
 
 
 def _lagged(y, k):
@@ -231,8 +258,9 @@ def _names(q, name, replicate=False):
 class _Source:
     """The stored decompositions, as plot_shock_decomposition.m reads them."""
 
-    def __init__(self, run, rows, init_cond, forecast_type):
-        self.run, self.rows, self.init_cond, self.ft = run, rows, init_cond, forecast_type
+    def __init__(self, run, rows, init_cond, forecast_type, groups=None):
+        self.run, self.rows, self.init_cond, self.ft, self.groups = run, rows, init_cond, forecast_type, groups
+        self.labels = None                                # of the groups of the decomposition read first: the one of the figure
 
     def stored(self, realtime, vintage):
         oo = self.run.oo_
@@ -263,7 +291,11 @@ class _Source:
                             "and save_realtime)")
             z = s[key]
         z = np.array(arrn(z), float)
-        return z[:, :, None] if z.ndim == 2 else z
+        z = z[:, :, None] if z.ndim == 2 else z
+        if self.groups:
+            z, labels = sum_groups(z, self.groups)
+            self.labels = self.labels or labels
+        return z
 
     def quarterly(self, realtime, vintage, names, ss, diff, flip):
         """``plot_shock_decomposition(..., get_decomp_only)`` with type qoq: the rows ``names`` and their steady states."""
@@ -410,11 +442,12 @@ def first_period(run, type_, periods):
     return sample, True
 
 
-def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True, added=0):
+def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=True, added=0, groups=None):
     """What plot_shock_decomposition.m hands to graph_decomp for the variables ``i_var`` (1-based rows of the stored
     decompositions, named ``rows``, with steady states ``ss``): a dict with ``z`` (variables, components + 1, periods),
     ``ss``, ``names``, ``first`` (the first date), ``suffix`` (added to the figure name) and ``sample_end``: the last date of the
-    sample when the last ``added`` periods come from forecast_periods (for type=aoa the last year whose fourth quarter is in it)."""
+    sample when the last ``added`` periods come from forecast_periods (for type=aoa the last year whose fourth quarter is in it).
+    ``groups`` (:class:`Groups`): the components are these; ``labels`` holds their names."""
     opt = run.opt
     type_ = str(opt("plot_shock_decomp.type", "") or "")
     if type_ not in ("", "qoq", "yoy", "aoa"):
@@ -426,7 +459,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
     def date_option(key):
         return option_date(run, key)
 
-    src = _Source(run, rows, init_cond, forecast_type)
+    src = _Source(run, rows, init_cond, forecast_type, groups)
     names = [rows[j - 1] for j in i_var]
     z = src.stored(realtime, vintage)[[j - 1 for j in i_var]]
     s = ss[[j - 1 for j in i_var]].copy()
@@ -523,7 +556,7 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
         z, s = -z, -s
 
     if not crop:                                                      # get_decomp_only
-        return dict(z=z, ss=s, names=list(names), first=initial, suffix=suffix, sample_end=sample_end)
+        return dict(z=z, ss=s, names=list(names), first=initial, suffix=suffix, sample_end=sample_end, labels=src.labels)
     a, b = 0, z.shape[2]
     start = initial
     for d in (init_date, end_date):
@@ -559,4 +592,4 @@ def plot_data(run, i_var, rows, ss, init_cond=False, forecast_type=None, crop=Tr
             b = hit + 1
     if nothing:
         return None
-    return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix, sample_end=sample_end)
+    return dict(z=z[:, :, a:b], ss=s, names=list(names), first=start, suffix=suffix, sample_end=sample_end, labels=src.labels)

@@ -16,6 +16,42 @@ def _arr(v):
     return np.asarray(v, float)
 
 
+def limits(path):
+    """The limits and ticks that Dynare set by hand (``set(gca, 'xlim', ...)``), the last ones of every panel: a list with, per
+    figure, ``{(panel, 'xlim' | 'ylim' | 'xtick'): values}``."""
+    g = loadmat(path, struct_as_record=False, squeeze_me=True)["zz_G"]
+    out, panel = [{} for _ in range(int(g.fig))], 1
+    for c in g.calls:
+        c = list(c)
+        if c[0] == "subplot":
+            panel = int(c[4])
+        elif c[0] == "set":
+            out[int(c[1]) - 1][panel, str(c[2])] = _arr(c[3])
+        elif c[0] != "plot" and c[0] not in ("bar", "title"):
+            panel = 1
+    return out
+
+
+def my_limits(res):
+    out = []
+    for f in res.gfx.figures:
+        got, panel = {}, 1
+        for kind, a, _ in f.calls:
+            if kind == "subplot":
+                panel = a[2]
+            elif kind in ("set_xlim", "set_ylim", "set_xticks"):
+                got[panel, {"set_xlim": "xlim", "set_ylim": "ylim", "set_xticks": "xtick"}[kind]] = a[0]
+        out.append(got)
+    return out
+
+
+def sheets(path):
+    """The spreadsheets Dynare wrote: ``[(file, sheet, rows)]``."""
+    g = loadmat(path, struct_as_record=False, squeeze_me=False)["zz_G"][0, 0]
+    return [(_s(x[0, 0]), _s(x[0, 2]), [[_s(v) if v.dtype.kind == "U" else float(v.ravel()[0]) if v.size else None for v in row] for row in x[0, 1]])
+            for x in g.xls.ravel()]
+
+
 def load_ref(path):
     """-> (figures: list of {name, calls:[(kind,args)]}, saved: [(fig, file)])"""
     g = loadmat(path, struct_as_record=False, squeeze_me=True)["zz_G"]
@@ -32,7 +68,9 @@ def load_ref(path):
             if len(a) == 1:                                   # subplot(231)
                 v = int(_arr(a[0]))
                 a = [v // 100, (v // 10) % 10, v % 10]
-            f["calls"].append(("subplot", tuple(int(_arr(x).ravel()[0]) for x in a[:3])))
+            at = ("subplot", tuple(int(_arr(x).ravel()[0]) for x in a[:3]))
+            if at not in f["calls"]:                          # (graph_decomp_detail.m returns to its panels to set the limits)
+                f["calls"].append(at)
         elif kind == "plot":
             nums = []
             fmt = None

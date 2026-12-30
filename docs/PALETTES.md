@@ -79,3 +79,5 @@ None of the figures listed at the top stops for want of colours or repeats them 
   list has and how many are needed. The report builder's lines are dashed or dotted instead of hatched.
 
 Colours are hard to tell apart beyond about twelve categories; a `shock_groups` block with `use_shock_groups` reads better.
+In the figures of a `.mod` file a group has the colour of its place in the block, as in Dynare; `options_.palette_pins.<group>` pins
+one by its label (a label that can be a field name), and a chosen palette or `colormap` colours the groups as it colours shocks. `detail_plot` has two greys, as in Dynare.

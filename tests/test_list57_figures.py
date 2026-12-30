@@ -180,3 +180,19 @@ def test_dynares_numbering_stays(tmp_path, dates, body, first):
 def test_realtime_vintage_carries_its_date(tmp_path):
     axis, n, _ = _dated(tmp_path, _q3, "plot_shock_decomposition(write_xls, realtime=1) y;\n", realtime=True)
     assert axis[0] == 1990.5 and n == 1
+
+
+def test_steadystate_labels_the_axis_in_levels(tmp_path):
+    """graph_decomp.m with ``steadystate``: the labels are deviation plus steady state (r: 0.02 + ...)."""
+    pytest.importorskip("matplotlib")
+    res, _, _ = run(tmp_path, "plot_shock_decomposition(steadystate) r;\nplot_shock_decomposition r;\n", realtime=False, nograph=False)
+    level, plain = [f for f in res.gfx.figures if "decomposition" in f.name.lower()][-2:]
+    ss = [c[1][0] for c in level.calls if c[0] == "level_labels"]
+    names = list(res.model.endo_names)
+    assert ss == [float(np.ravel(res.oo_["steady_state"])[names.index("r")])] and not any(c[0] == "level_labels" for c in plain.calls)
+    ax = res.gfx._render(level).axes[0]
+    ax.figure.canvas.draw()
+    for at, text in zip(ax.get_yticks(), [t.get_text() for t in ax.get_yticklabels()]):
+        assert abs(float(text) - (at + ss[0])) < 1e-6 * max(1, abs(ss[0]))
+    import matplotlib.pyplot as plt
+    plt.close(ax.figure)

@@ -102,6 +102,37 @@ The start matters here too, and pydyn warns. With fewer controlled shocks (each 
 left in "Initial values", because the conditional forecast is an average over random draws of these shocks: raise `replic` to make it smaller, or use the way of the last
 section. Dynare 7.2 stops unless `controlled_varexo` names all shocks (`structure has no member 'ea'`).
 
+## Figures of plot_shock_decomposition
+
+What the figures of a `.mod` file (`nograph=False`) show, with or without a forecast, and in any combination:
+
+```matlab
+shock_groups(name=main);
+supply = e_a, e_p;
+demand = e_g, e_c;
+end;
+plot_shock_decomposition(use_shock_groups=main) y pi;                        // one bar per group, "Others + Initial Values" for the rest
+plot_shock_decomposition(use_shock_groups=main, type=yoy, write_xls) y;      // the Excel file lists the shocks of every group
+plot_shock_decomposition(detail_plot, max_nrows=4) y;                        // a panel per shock: its bars and those of all the others
+```
+
+- `use_shock_groups` without a name takes the block without a name. A shock listed in two groups counts in the first. When every shock is in a
+  group, or those left out do nothing, the last band is called `Initial values`. `M_.shock_groups` holds the blocks, as in Dynare.
+- The option also acts on the figures of `shock_decomposition` itself, with `realtime`, `forecast_type`, `diff`, `flip`, plot dates, `q2a` and after a squeeze.
+- `detail_plot`: three panels per row and at most `max_nrows` rows per figure, all with the same limits; files `..._detail` or `..._detail_1`, `_2`, ...
+- `interactive` adds menus to MATLAB's figure window. Without a window there is nothing to add: pydyn says so and draws the figures, as Dynare
+  under Octave does. `pydyn.plotting.plot_shock_decomposition(..., expand="supply")` shows the shocks of one group.
+- `init2shocks` is still refused here (`pydyn.plotting` has it).
+- The files carry the `type`, as Dynare's do (`<name>_shock_decomposition_y_yoy_...`). Before 30 December 2026 they did not, and the figures of several
+  types overwrote each other.
+
+Compared call by call with Dynare 7.2 under Octave: names, files, bars, lines, labels, limits, ticks and Excel files (`reference/fig/fig_sg1` to `fig_sg3`), and on the 63
+figures of Dynare's own test file `ls2003_plot.mod` (without its `init2shocks` statements).
+
+Where pydyn follows Dynare although it looks odd: with `detail_plot` the red line of a forecast is in the last panel only, and with more than 18
+components and `max_nrows` below 6 only the first panels are drawn (pydyn warns). Where Dynare stops, with `detail_plot` and a sample that holds only
+one January or first quarter (or none), pydyn puts the tick there and draws.
+
 ## Rows without numbers in Excel and .csv files
 
 Rows at the end of an Excel sheet that have a date but no numbers are not read, in Dynare as in pydyn. pydyn says so once per run and file

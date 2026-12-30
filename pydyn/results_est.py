@@ -2448,7 +2448,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _recompute_squeezed(self):
         """plot_shock_decomposition.m, a variable whose results squeeze_shock_decomposition removed: the decompositions
-        are computed again, without figures (the initial-condition one is kept as it is, squeezed, as Dynare's is)."""
+        are computed again, without figures."""
         warnings.warn("shock decomp results for some input variable was not stored: I recompute all decompositions",
                       stacklevel=2)
         info = self.oo_["shock_decomposition_info"].clone()
@@ -2460,6 +2460,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.st_shock_decomposition({"symbol_list": []})
         if realtime:
             self.st_realtime_shock_decomposition({"symbol_list": []})
+        if "initval_decomposition" in self.oo_:
+            self._initval_decomposition("initial_condition_decomposition", self._sd_added("initval_decomposition"))
 
     def squeezed_names(self):
         """M_.endo_names(oo_.shock_decomposition_info.i_var) (with the epilogue's names where i_var reaches them)."""
@@ -2474,20 +2476,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def st_initial_condition_decomposition(self, st):
         """initial_condition_decomposition.m: oo_.initval_decomposition (endo_nbr x endo_nbr + 2 x T)."""
-        from .smoother import initial_condition_decomposition
-        R = _R()
         empty = np.zeros((0, 0))
         for key, val in (("colormap", ""), ("graph_format", "eps"), ("fig_name", ""), ("detail_plot", np.bool_(False)),
                          ("init2shocks", empty), ("steadystate", np.bool_(False)), ("write_xls", np.bool_(False)),
                          ("type", ""), ("plot_init_date", empty), ("plot_end_date", empty), ("diff", np.bool_(False)),
                          ("flip", np.bool_(False)), ("max_nrows", np.float64(6))):
             self.set_options("initial_condition_decomp." + key, val)         # set_default_initial_condition_decomposition_options
+        self.set_options("initial_condition_decomp.with_epilogue", np.bool_(self.opt_flag("shock_decomp.with_epilogue")))
         self._refresh_options(st)
         kind = "initial_condition_decomposition"
         ahead = self._sd_forecast_periods(kind)
-        if "initval_decomposition" in self.oo_ and ahead == self._sd_added("initval_decomposition"):
-            self._plot_initval_decomposition(st)
-            return                  # Dynare keeps the decomposition it has (and only plots it again)
+        # Dynare keeps the decomposition it has (and only plots it again)
+        if "initval_decomposition" not in self.oo_ or ahead != self._sd_added("initval_decomposition"):
+            self._initval_decomposition(kind, ahead)
+        self._plot_initval_decomposition(st)
+
+    def _initval_decomposition(self, kind, ahead):
+        """oo_.initval_decomposition, computed and stored."""
+        from .smoother import initial_condition_decomposition
+        R = _R()
         self._refuse_squeezed(kind, ("initval_decomposition",), "options_.shock_decomp.forecast_periods has changed after "
                               "squeeze_shock_decomposition: set it before the first initial_condition_decomposition")
         res = self._decomposition_smoother(kind)
@@ -2504,7 +2511,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._sd_added_periods = {**self.__dict__.get("_sd_added_periods", {}), "initval_decomposition": ahead}
         self.unrefuse("oo_", ["initval_decomposition"])
         self._decomp_info("initval_decomposition.parameter_set", self._sd_ps)
-        self._plot_initval_decomposition(st)
 
     def _plot_initval_decomposition(self, st):
         """The plot of initial_condition_decomposition.m: plot_shock_decomposition on the initial-condition decomposition

@@ -176,3 +176,17 @@ def test_figures_are_written(tmp_path, monkeypatch):
     run("g_calrel", tmp_path, text)
     made = {p.name for p in (tmp_path / "g_calrel" / "gsa").glob("*.pdf")}
     assert len(made) == 3 and "g_calrel_prior_irf_restrictions.pdf" in made
+
+
+def test_nograph_draws_nothing(tmp_path):
+    """nograph, of the command or of the run: no figure, no file, no call kept (Dynare draws the screening figures and those of
+    threshold_redform in spite of it)."""
+    for k, (lines, kw) in enumerate([
+            ("sensitivity(nodisplay,morris=1,morris_nliv=8,morris_ntra=5,namendo=(y,r),namexo=(ea,er),namlagendo=(r));", {"nograph": True}),
+            ("sensitivity(nograph,morris=1,morris_nliv=8,morris_ntra=5,namendo=(y,r),namexo=(ea,er),namlagendo=(r));", {}),
+            ("sensitivity(nograph,Nsam=60,redform=1,namendo=(y),namexo=(ea),threshold_redform=[0.05 inf]);", {}),
+            ("sensitivity(nograph,identification=1,morris_nliv=4,morris_ntra=6,ar=1);", {})]):
+        (tmp_path / str(k)).mkdir()
+        res = run("g_err", tmp_path / str(k), SHORT + lines, **kw)
+        assert res.gfx.figures == [] and res.gfx.written == [], lines
+        assert not list((tmp_path / str(k)).rglob("*.eps"))

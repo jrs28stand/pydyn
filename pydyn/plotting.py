@@ -32,9 +32,9 @@ def layout(n: int):
 
 
 def _tight_layout(fig, **kw):
-    from ._mplfast import ticks_once
-    with ticks_once(fig):
-        fig.tight_layout(**kw)
+    from ._mplfast import fonts_once, tight_layout
+    with fonts_once():
+        tight_layout(fig, **kw)
 
 
 def _panels(series: dict, labels, title, style, x0=1, legend=True):
@@ -423,11 +423,11 @@ def plot_initial_condition_decomposition(decomp, model=None, var_list=None, styl
 
 def save(figs, basename, fmt="png", dpi=150):
     """Save figures as ``basename_1.png``, ``basename_2.png``, ... and return the paths."""
-    from ._mplfast import ticks_once
+    from ._mplfast import fonts_once, ticks_once
     out = []
     for i, fig in enumerate(figs, 1):
         path = f"{basename}_{i}.{fmt}"
-        with ticks_once(fig):
+        with ticks_once(fig), fonts_once():
             fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
         out.append(path)
     return out
