@@ -310,11 +310,16 @@ class Occbin:
         rows = np.flatnonzero((indicator[1:] != indicator[:-1]).any(axis=1))
         return int(rows[-1]) + 1 if len(rows) else 0
 
-    # Budget (bytes) of the memoised rules per Occbin object.  The memo is only a cache: when the budget is reached no further rule is
-    # stored and the rest of the recursion is computed as before (bit for bit the same values).  Ordinary runs need at most ~2,600 nodes
-    # (about 15 MB; NKM estimation); 384 MiB is ~27 times that and bounds the pathological case (232,740 nodes, 1.3 GB, at extreme
-    # parameter vectors).  Set to 0 to switch the memo off.
-    rule_memo_bytes = _memo_default = 384 * 2 ** 20
+    # Limit (bytes) of the memoised rules of one Occbin object: half for the store below, half for that of the compiled solver
+    # (occbin_kernel.Core).  Both are only stores: a full one is emptied and fills again, and the rules are computed again bit for bit.
+    # Ordinary runs need a few MB; extreme parameter vectors made hundreds of thousands of rules.  0 switches the memo off
+    # (and the compiled solver with it).
+    rule_memo_bytes = _memo_default = 64 * 2 ** 20
+
+    def _empty_rules(self):
+        self._rule_trie = {}                          # (parent node, regime code) -> node
+        self._rule_node = [(self.P, None, np.zeros(self.n))]       # node -> rule; node 0 is the reference rule
+        self._rule_bytes = 0                          # bytes held by the memoised rules (nodes beyond node 0)
 
     def rules(self, indicator: np.ndarray, Tmax: int | None = None):
         """Time-varying rules y_t = T_t y_{t-1} + R_t u_t + C_t for t = 1..Tmax (list of tuples).
@@ -329,10 +334,8 @@ class Occbin:
             return []
         k = self.k
         if "_rule_trie" not in self.__dict__:
-            self._rule_trie = {}                      # (parent node, regime code) -> node
-            self._rule_node = [(self.P, None, np.zeros(self.n))]   # node -> rule; node 0 is the reference rule
             self._rule_weights = 1 << np.arange(k)
-            self._rule_bytes = 0                      # bytes held by the memoised rules (nodes beyond node 0)
+            self._empty_rules()
         trie, nodes = self._rule_trie, self._rule_node
         codes = (indicator[:Tmax] @ self._rule_weights).tolist()
         # Dynare takes the regime of the last binding period from the guess for two constraints (10, 11, else 01)
@@ -349,11 +352,14 @@ class Occbin:
                 n = self.n
                 sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
-                if node is not None and self._rule_bytes + sum(a.nbytes for a in rule) <= self.rule_memo_bytes:
+                size = sum(a.nbytes for a in rule)
+                if node is not None and self._rule_bytes + size <= self.rule_memo_bytes // 2:
                     nodes.append(rule)
-                    self._rule_bytes += sum(a.nbytes for a in rule)
+                    self._rule_bytes += size
                     child = trie[(node, codes[i])] = len(nodes) - 1
-                else:                                  # budget reached: compute as the code before the memo did, store nothing
+                else:                                  # the store is full: empty it for the calls to come, store nothing more in this one
+                    if node is not None:
+                        self._empty_rules()
                     node, out[i] = None, rule
                     continue
             node = child
