@@ -97,7 +97,7 @@ from ._lazy import optimize
 from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
-from . import _parallel
+from . import _parallel, heteroskedastic
 from . import options as _opt
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
 from .declared import is_skew
@@ -2828,6 +2828,9 @@ class Estimation:
         exact = _rl.exact()
         QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T      # kalman_filter.m: R*Q*transpose(R)
         QQf = self._heteroskedastic_QQ(R, Q, QQ)          # QQ, or its (mm, mm, nobs + 1) path
+        first, replicate = None, bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        if QQf.ndim == 3:                                 # the variances of period 1 in the first prediction
+            first = heteroskedastic.first_period_change(R, Q, heteroskedastic.qvec(Q, *(x[:, :1] for x in self._het_arrays))[:, :, 0])
         mm = T.shape[0]
         a = np.zeros(mm)
         a0 = self._filter_initial_state(ys, params)
@@ -2939,6 +2942,7 @@ class Estimation:
         else:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)
+            Pstar = heteroskedastic.first_prediction(Pstar, first, replicate, self.model, Pinf)
             singular = False
 
             def dp_left(dlik_):
@@ -2971,6 +2975,8 @@ class Estimation:
             dp = len(dlik)
         if not np.isfinite(P).all():
             raise _Rejected("initial state covariance is not finite", 45)
+        if first is not None and o["lik_init"] != 3:
+            P = heteroskedastic.first_prediction(P, first, replicate, self.model)
         di = None if self._data_index is None else self._data_index[dp:]
         nmm = max(self._no_more_missing - dp, 0)
         lik = None
@@ -3208,7 +3214,16 @@ class Estimation:
             raise EstimationError("With conditional_likelihood the number of innovations must be equal to the number of "
                                   "observed varilables!")
         A = R[z, :]
-        if _rl.exact():
+        Qv = None
+        if self.options["heteroskedastic_filter"]:
+            self._heteroskedastic_QQ(R, Q)                                  # (reads the blocks)
+            try:
+                Qv = heteroskedastic.densities_by_period(Q, heteroskedastic.qvec(Q, *self._het_arrays),
+                                                         bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model,
+                                                         self.model.exo_names, pre, np.ones((Y.shape[1], rr), bool))
+            except ValueError as exc:
+                raise EstimationError(str(exc)) from None
+        if _rl.exact() and Qv is None:
             return self._conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik)
         sign, logabs = np.linalg.slogdet(A)
         if sign == 0 or not np.isfinite(logabs):
@@ -3221,12 +3236,25 @@ class Estimation:
         S = np.zeros(T.shape[0])
         llik = np.zeros(Y.shape[1])
         from . import _ckernel
-        if _ckernel.lib() is not None:               # compiled loop, bit for bit with the one below
+        if Qv is not None:                           # each period's shocks with their own covariance matrix
+            const, made = const - np.sum(np.log(np.diag(iQc))), {}
+            for t in range(Y.shape[1]):
+                key = Qv[:, :, t].tobytes()
+                if key not in made and t >= pre:
+                    try:
+                        made[key] = np.linalg.cholesky(np.linalg.inv(Qv[:, :, t])).T
+                    except np.linalg.LinAlgError:
+                        raise _Rejected("a period's covariance matrix of the shocks is not positive definite (info 43)", 43) from None
+        elif _ckernel.lib() is not None:             # compiled loop, bit for bit with the one below
             llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, Lq, const, pre)
-        for t in (range(Y.shape[1]) if _ckernel.lib() is None else ()):
+        for t in (range(Y.shape[1]) if _ckernel.lib() is None or Qv is not None else ()):
             eps = Ytild[:, t] - Ttild @ S
             S = T @ S + R @ eps
-            if t >= pre:
+            if t >= pre and Qv is not None:
+                C = made[Qv[:, :, t].tobytes()]
+                u = C @ eps
+                llik[t] = const + np.sum(np.log(np.diag(C))) - 0.5 * (u @ u)
+            elif t >= pre:
                 u = iQc @ eps
                 llik[t] = const - 0.5 * (u @ u)
         LIK = -float(np.sum(llik))
@@ -3365,7 +3393,6 @@ class Estimation:
         (pydyn.heteroskedastic)."""
         if not self.options["heteroskedastic_filter"]:
             return R @ Q @ R.T if QQ is None else QQ
-        from . import heteroskedastic
         key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
         if getattr(self, "_het_key", None) != key:
             self._het_arrays = heteroskedastic.q_arrays(self.model, *key)

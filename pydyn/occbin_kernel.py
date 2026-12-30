@@ -3,7 +3,7 @@
 """Python side of ``_ckernels/occbin.c``: OccBin's piecewise-linear solver and its two filters, compiled.
 
 ``core(ob)`` gives the :class:`Core` of an :class:`pydyn.occbin.Occbin`, or None when the Python code has to run (no compiler, more than
-three constraints, a condition with functions of the endogenous variables, a changed memo budget).  The Python code in ``occbin.py`` and
+three constraints, a condition with functions of the endogenous variables, ``rule_memo_bytes = 0``).  The Python code in ``occbin.py`` and
 ``occbin_filter.py`` is the definition.  In Octave mode and with ``PYDYN_REGROUP=0`` the results are its results bit for bit; otherwise
 (``reflapack.regroup()``) the sums over the endogenous variables leave out the columns of the decision rule that are zero, and the
 constraints beyond the last binding period come from one matrix product: last digits differ (tests/test_occbin_kernel.py)."""
@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import ctypes
 import os
+import weakref
 
 import numpy as np
 
@@ -46,7 +47,7 @@ def _library():
             L.pydyn_occ_set.argtypes = [_vp] * 2
             L.pydyn_occ_set(ctypes.cast(B.scipy_dgesv_64_, _vp), ctypes.cast(B.scipy_dgetrf_64_, _vp))
             L.pydyn_occ_new.restype = _vp
-            L.pydyn_occ_new.argtypes = [_i] * 5 + [_vp, _i] + [_vp] * 7 + [_q, _vp]
+            L.pydyn_occ_new.argtypes = [_i] * 5 + [_vp, _i, _vp, _i] + [_vp] * 7 + [_q, _vp]
             L.pydyn_occ_free.restype = None
             L.pydyn_occ_free.argtypes = [_vp]
             L.pydyn_occ_regime.restype = _i
@@ -60,6 +61,11 @@ def _library():
             L.pydyn_occ_len.argtypes = [_vp, _i]
             L.pydyn_occ_get.restype = None
             L.pydyn_occ_get.argtypes = [_vp, _i, _vp, _vp, _vp]
+            L.pydyn_occ_ensure.restype = _i
+            L.pydyn_occ_ensure.argtypes = [_vp, _i]
+            L.pydyn_occ_limit.restype = L.pydyn_occ_store.restype = None
+            L.pydyn_occ_limit.argtypes = [_vp, _q]
+            L.pydyn_occ_store.argtypes = [_vp, _vp]
             L.pydyn_occ_find.restype = _i
             L.pydyn_occ_find.argtypes = [_vp, _vp, _i]
             L.pydyn_occ_simulate.restype = _i
@@ -174,21 +180,25 @@ class GiveUp(Exception):
 
 
 class Core:
-    """The compiled solver of one :class:`pydyn.occbin.Occbin`: rules and regimes are nodes of its trie (0: the reference regime)."""
+    """The compiled solver of one :class:`pydyn.occbin.Occbin`: rules and regimes are nodes of its trie (0: the reference regime).
+
+    The Occbin object keeps its cores; a core knows its Occbin through a weak reference only, so that both, and the C memory, go with the
+    last reference to the Occbin and not when Python's collector runs.  Whoever keeps a core has to keep the Occbin too."""
 
     def __init__(self, ob, exact, L, prog):
-        self.ob, self.L, self.exact = ob, L, exact
+        self._ob, self.L, self.exact = weakref.ref(ob), L, exact
         cv, code, consts, ops = prog
         n, nx, k = ob.n, ob.n_exo, ob.k
         ns = dict(NAMESPACE, params=ob.params, ss=ob.ys)
         cst = np.array([float(eval(c, ns)) for c in consts], float)            # noqa: S307 - model expression
         lagged = np.asarray(ob.model.lead_lag_incidence)[:, 0] > 0
         self.states = s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
+        leads = np.flatnonzero((np.asarray(ob.model.lead_lag_incidence)[:, 2:] > 0).any(axis=1)).astype(np.int32)
         self._cb, self.program = _numpy_scalar, (code, cst, ops)
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
-        self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
-                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, int(ob.rule_memo_bytes),
+        self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, len(leads), leads.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
+                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, ob.memo_limit,
                                  ctypes.cast(self._cb, _vp))
         self._keep, self._rules, self._regimes, self._nodes = {}, {0: (ob.P, ob.Q, np.zeros(n))}, {0: (((0,), (1,)),) * k}, {}
         self._nodes[self._regimes[0]] = 0
@@ -197,6 +207,35 @@ class Core:
         if getattr(self, "h", None):
             self.L.pydyn_occ_free(self.h)
             self.h = None
+
+    @property
+    def ob(self):
+        ob = self._ob()
+        if ob is None:
+            raise ReferenceError("the Occbin object of this compiled solver is gone")
+        return ob
+
+    def store(self):
+        """The store of the rules: ``nodes``, ``trims`` (times it was emptied), ``bytes`` now and at most."""
+        w = (_q * 4)()
+        self.L.pydyn_occ_store(self.h, w)
+        return dict(nodes=w[0], trims=w[1], bytes=w[2], most=w[3])
+
+    def begin(self):
+        """A new call starts: rules that an earlier one had from Python may go.  ``Occbin.rule_memo_bytes`` is the limit of this store and
+        that of ``Occbin.rules`` together: here what the latter leaves, but it leaves half at least."""
+        ob = self.ob
+        limit, other = ob.memo_limit, ob.__dict__.get("_rule_bytes", 0)
+        if other > limit // 2:
+            ob._empty_rules()
+            other = 0
+        self.L.pydyn_occ_limit(self.h, limit - other)
+
+    def leave(self, limit):
+        """Half of ``limit`` is free for the store of ``Occbin.rules`` afterwards; the bytes held here."""
+        if self.store()["bytes"] > limit // 2:
+            self.L.pydyn_occ_limit(self.h, 0)
+        return self.store()["bytes"]
 
     def need(self, status):
         """What a kernel call asked for with a negative status; afterwards the call is made again."""
@@ -231,6 +270,8 @@ class Core:
         got = self._rules.get(node)
         if got is None:
             ob = self.ob
+            while (st := self.L.pydyn_occ_ensure(self.h, node)) < 0:
+                self.need(st)
             T, R, c = np.empty((ob.n, ob.n)), np.empty((ob.n, ob.n_exo)), np.empty(ob.n)
             self.L.pydyn_occ_get(self.h, node, T.ctypes.data, R.ctypes.data, c.ctypes.data)
             got = self._rules[node] = (T, R, c)
@@ -285,6 +326,7 @@ class Core:
         z = np.empty((n_periods, ob.n))
         shocks, init = np.ascontiguousarray(shocks, float), np.ascontiguousarray(init, float)
         fail = _i(0)
+        self.begin()
         a = [x.ctypes.data for x in (shocks, init, guess, code, ints, per, err, nviol, viol, z)]
         while True:
             st = L.pydyn_occ_simulate(self.h, ctypes.byref(opt), S, a[0], a[1], n_periods, len(guess), a[2], a[3], len(code), a[4],
@@ -318,14 +360,15 @@ class Core:
 def core(ob):
     """The :class:`Core` of ``ob`` for the present mode, or None."""
     exact = not _rl.regroup()
-    if getattr(ob, "_memo_default", None) is None:           # another class than occbin.Occbin
+    if not hasattr(ob, "memo_limit") or ob.memo_limit <= 0:  # another class than occbin.Occbin; no memo
         return None
+    ob = ob.itself                                           # (the solvers that an Occbin keeps have a weak proxy of it)
     kept = ob.__dict__.setdefault("_occ_cores", {})
-    if exact in kept and ob.rule_memo_bytes == ob._memo_default:
+    if exact in kept:
         return kept[exact]
     out = None
     L = _library() if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") != "0" else None
-    if (L is not None and ob.rule_memo_bytes == ob._memo_default and 2 <= ob.n <= 256 and ob.n_exo >= 1
+    if (L is not None and 2 <= ob.n <= 256 and ob.n_exo >= 1
             and all(x.dtype == np.float64 and x.flags.c_contiguous and x.flags.aligned for x in (ob.P, ob.Q)) and np.isfinite(ob.P).all()):
         prog = _programs(ob.model)
         if prog is not None:
@@ -366,6 +409,7 @@ class Pkf:
     def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf, trace=None):
         from .occbin_filter import LOG2PI
         o = ctx.o
+        self.ob = ctx.ob                                 # (the core does not keep it)
         self.core = core(ctx.ob)
         if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]):
             raise GiveUp
@@ -410,6 +454,7 @@ class Pkf:
         """Periods from ``t`` (1-based) on; the period Python has to do (last + 1: none).  ``regimes`` is brought up to date.  ``code``: the
         error code of that period, which is then final."""
         at, code = _i(t), _i(0)
+        self.core.begin()
         self.start = self.next = t
         while (st := self.core.L.pydyn_occ_pkf(self.core.h, ctypes.byref(self.c), t, ctypes.byref(at), ctypes.byref(code))) < 0:
             t = self.next = at.value
@@ -469,6 +514,7 @@ class Particles:
         y = np.ascontiguousarray(yhat.T)
         lik, reg, y11, eta = np.full(N, np.nan), np.zeros(N, np.int32), np.zeros((N, mm)), np.zeros((N, self.nexo))
         info, at = np.full(N, -1, np.int32), _i(0)
+        core.begin()
         while (st := L.pydyn_occ_particles(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), N, y.ctypes.data, lik.ctypes.data, reg.ctypes.data,
                                            y11.ctypes.data, eta.ctypes.data, info.ctypes.data, ctypes.byref(at))) < 0:
             try:
@@ -489,6 +535,7 @@ class Particles:
         x, f = np.empty((n, ns)), np.empty(n)
         a = [np.ascontiguousarray(v, float) for v in (B, mean, iS, UR, UN, lb, ub, W, x0)]
         done, need, used = start, _i(0), _i(0)
+        core.begin()
         last = a[8]
         size = 64 * ns * 8
         while done < n:
@@ -525,6 +572,7 @@ class Ivf:
     """The periods of ``occbin_filter.inversion_filter`` with OccBin's solver, or (``news``) with that of ``obc_filter``."""
 
     def __init__(self, ob, data, obs_idx, err_index, sim, tolf, itmax, out, news=None):
+        self.ob = ob                                     # (the core does not keep it)
         self.core = core(ob)
         T, nobs = data.shape
         if self.core is None or not 1 <= nobs <= 32 or len(err_index) != nobs or len(obs_idx) != nobs:
@@ -538,7 +586,7 @@ class Ivf:
         self.news = None
         if news is not None:
             self._news(news, T)
-        self.stopped = False                             # the memo's budget is reached: Python does the rest
+        self.stopped = False                             # the kernel cannot go on: Python does the rest
 
     def _news(self, solver, T):
         from . import obc_filter as _nf
@@ -586,6 +634,7 @@ class Ivf:
         at, code, start = _i(t), _i(0), t
         state = self.keep[2][3]
         init = np.ascontiguousarray(init, float)
+        self.core.begin()
         while (st := self.core.L.pydyn_occ_ivf(self.core.h, ctypes.byref(self.c), t, init.ctypes.data, ctypes.byref(at), ctypes.byref(code))) < 0:
             t = at.value
             if t > start:

@@ -42,13 +42,27 @@ forecast(periods=8) y p r a;
 shock_decomposition(datafile=q, parameter_set=calibration, forecast_type=unconditional) y p r a;
 ```
 
-The result is `oo_.forecast_shock_decomposition.unconditional`. Two traps, in Dynare as in pydyn:
+The result is `oo_.forecast_shock_decomposition.unconditional`. One trap is left:
 
-1. **The start.** Without `smoother2histval;` the forecast starts from the steady state (or from `histval`), not from the end of
-   the sample. The decomposition puts the gap into "Initial values". pydyn warns (`ForecastDecompositionWarning`).
-   With `observation_trends` even `smoother2histval;` does not help, because it takes the trends into the starting values: use the setting.
-2. **The list.** In the forecast periods the total of a variable that is not in the command's list is zero, and its "Initial values" are minus
-   the sum of its shocks. Name every variable that you want to use later.
+**The start.** Without `smoother2histval;` the forecast starts from the steady state (or from `histval`), not from the end of
+the sample. The decomposition puts the gap into "Initial values". pydyn warns (`ForecastDecompositionWarning`).
+
+Where Dynare 7.2 goes wrong and pydyn does not (each with a `DynareBugWarning`; `replicate_dynare_bugs=True` gives Dynare's numbers):
+
+| | Dynare 7.2 | pydyn |
+|---|---|---|
+| [variables that are not in the list](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-list) | forecast of zero, "Initial values" minus the sum of the shocks | every variable has its own forecast, also if the `forecast` command left it out |
+| [`loglinear`](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-loglinear) | "Initial values" off by log(steady state) - steady state | right |
+| [`observation_trends` with `smoother2histval`](DYNARE_BUGS.md#dynare-bug-smoother2histval-observation-trends) | the forecast starts from the series with its trend | the trend is taken out |
+| [`prefilter` with `smoother2histval`](DYNARE_BUGS.md#dynare-bug-smoother2histval-prefilter) | the observed variables start with the mean of the data | they start around the steady state |
+| [`observation_trends` or `prefilter`, after `estimation(forecast=N)` or `conditional_forecast` with estimated parameters](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-trend) | trend and mean of the data in "Initial values" | taken out |
+| [`forecast_type=conditional` with some shocks controlled](DYNARE_BUGS.md#dynare-bug-conditional-decomposition-all-shocks) | stops | the other shocks are zero |
+| [the red line](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-line) | one period late (unconditional), outside the figure with dates | between the sample and the forecast |
+
+In Dynare, name every variable that you want to use later, and every shock in `controlled_varexo`.
+
+**Units.** A decomposition is in deviations: means and trends are taken out, in the sample and in the forecast. After `estimation(forecast=8)` the forecasts themselves (`oo_.forecast`, `oo_.MeanForecast`) are at
+the level of the data, with the trends and, with `prefilter`, the mean of the data. After `smoother2histval;` the forecasts are in the units of the model, without either.
 
 ## A future that is partly known
 
@@ -84,8 +98,9 @@ conditional_forecast(parameter_set=calibration, controlled_varexo=(ep, ey, ea), 
 shock_decomposition(datafile=q, parameter_set=calibration, forecast_type=conditional) y p r a;
 ```
 
-Both traps apply here too, and pydyn warns about the first. `controlled_varexo` must name **all** shocks of the
-model: otherwise the decomposition stops with an error (Dynare 7.2: `structure has no member 'ea'`). With fewer controlled shocks use the way of the last section.
+The start matters here too, and pydyn warns. With fewer controlled shocks (each needs one constrained variable) the others are zero in the decomposition. A small remainder is then
+left in "Initial values", because the conditional forecast is an average over random draws of these shocks: raise `replic` to make it smaller, or use the way of the last
+section. Dynare 7.2 stops unless `controlled_varexo` names all shocks (`structure has no member 'ea'`).
 
 ## Rows without numbers in Excel and .csv files
 
@@ -96,7 +111,7 @@ observations:
 | | pydyn | Dynare 7.2 |
 |---|---|---|
 | leave the file, `options_.shock_decomp.forecast_periods = N;` | yes | no such setting |
-| save the sheet as `.csv` | yes | under Octave write `NaN` in the empty cells: it reads empty cells as **zeros** |
+| save the sheet as `.csv` | yes | write `NaN` in the empty cells: under Octave it reads empty cells as **zeros** ([more](DYNARE_BUGS.md#dynare-bug-csv-empty-cells-octave)) |
 | add a column of numbers that is filled in every row (`row`: 1, 2, 3, ...) | yes | yes |
 | the text `NaN` in the cells, or `xls_range` | no | no |
 

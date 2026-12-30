@@ -598,7 +598,7 @@ def _start_models(trans, y, r, now, m, Ho, late, eps):
             yield y, c[:p], Zy[:p], Zu[:p], tuple(x[:p] for x in effect), Ho, np.log(eps) + late["blind"], None
 
 
-def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None):
+def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     """``(X, log weights, log of their sum)``: particles for the period before the sample, chosen with the first observations in view, or
     None (a burn-in with the bound, nothing observed, no state variables).
 
@@ -612,7 +612,8 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None):
     states (the data show the rate at the bound, not the one that the rule asks for), so there is one linear model for each length of the
     spell in that period (``_start_rules``).  Their shares are the evidence of each, times a penalty where the solution at the
     model's best point is not the one with that spell.  A share ``defensive`` comes from p(xi) itself, and the weights are p(xi)
-    over the density of the whole mixture (at most 1 / share): exact whatever the shares and the quality of the linear models."""
+    over the density of the whole mixture (at most 1 / share): exact whatever the shares and the quality of the linear models.
+    ``Qs``: the shocks' covariance matrix of every period of the sample, if they differ."""
     seen = np.flatnonzero(np.isfinite(Y).any(axis=0))
     if not hasattr(trans, "start_model") or trans.nburn_obc or not seen.size:
         return None
@@ -629,15 +630,20 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None):
     late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later
     # covariance of all variables in the period before the first data, and the part of it that later shocks add (periods without data)
     cov, added = scale ** 2 * (h.ghx @ trans.P0s @ h.ghx.T + gu @ gu.T), np.zeros((n, n))
-    for _ in range(gap):
-        cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + gu @ gu.T for x in (cov, added))
-    now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + h.SigS
+    Q1, root1, SigS = h.Sigma, root, h.SigS                                       # of the first period with data
+    if Qs is not None:
+        Q1, root1 = Qs[gap], sym_root(Qs[gap])
+        SigS = h.ghus @ Q1 @ h.ghus.T
+    for t in range(gap):
+        g1 = gu if Qs is None else h.ghu @ sym_root(Qs[t])
+        cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + g1 @ g1.T for x in (cov, added))
+    now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + SigS
     comps, X, U = [], [], []
     for yy, c, Zy, Zu, effect, noise, extra, M in _start_models(trans, y, r, now, m, Ho, late, 0.0 if late is None else ahead.eps):
-        V = noise + (Zu @ root) @ (Zu @ root).T
+        V = noise + (Zu @ root1) @ (Zu @ root1).T
         e, S = yy - c, Zy @ cov @ Zy.T + V
         g = np.linalg.solve(S, e)
-        dy, u = cov @ (Zy.T @ g), h.Sigma @ (Zu.T @ g)                            # best point: last period's variables, shocks
+        dy, u = cov @ (Zy.T @ g), Q1 @ (Zu.T @ g)                            # best point: last period's variables, shocks
         comps.append(dict(e=e, Zy=Zy, V=V + Zy @ added @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]) + extra,
                           bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V, M=M))
         prev = np.empty(n)
@@ -735,7 +741,7 @@ _DRAWS = {}
 
 def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, presample=0, obs_rows=None, defensive=0.05,
                            blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000, check=True, guided_start=True,
-                           one_sweep=False, look_ahead=True, periods=True):
+                           one_sweep=False, look_ahead=True, periods=True, Qs=None):
     """The filter of the module's docstring.  ``Y`` (p, T) in deviations, NaN = missing; ``H`` must be positive definite on
     the observed rows.  ``defensive``: share of draws from the shock distribution; ``blind``: share of ancestors chosen without
     looking at the observation; ``dof``, ``scale``: tails and width of the Student components (``dof=np.inf``: Gaussian).
@@ -747,7 +753,10 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     same, with the same likelihood at the end of the window (twisted particle filter).  Inside the window its particles know later data.
     What a period's output needs, log p(y_t | y_1..t-1), filtered means, therefore comes from a second run without psi through the window,
     from the same particles; the period in which the window ends gets the rest, so that the sum is the better estimate.  ``periods=False``
-    skips the second run where the total does not need it: within a window ``lik``, ``filtered`` and ``binding_share`` are then NaN."""
+    skips the second run where the total does not need it: within a window ``lik``, ``filtered`` and ``binding_share`` are then NaN.
+
+    ``Qs``: the shocks' covariance matrix of every period (heteroskedastic_filter).  The shocks are drawn and weighted with that of their
+    period, which also enters the search, the start and the look-ahead; ``Sigma_e`` is then that of the time before the sample."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -756,15 +765,23 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     root = np.linalg.cholesky(np.asarray(Sigma_e, float)) if np.count_nonzero(np.asarray(Sigma_e) - np.diag(np.diag(Sigma_e))) \
         else np.diag(np.sqrt(np.diag(Sigma_e)))
     B = _shock_basis(root)
-    k = B.shape[1]
+    basis = [(0, B)] * T
+    if Qs is not None:                                                            # the same number of columns in every period, zeros at the end
+        made = {}
+        for Q in Qs:
+            made.setdefault(id(Q), (len(made), _shock_basis(sym_root(Q))))
+        k = max(b.shape[1] for _, b in made.values())
+        made = {i: (j, np.hstack([b, np.zeros((b.shape[0], k - b.shape[1]))])) for i, (j, b) in made.items()}
+        basis = [made[id(Q)] for Q in Qs]
+    k = basis[0][1].shape[1] if T else B.shape[1]
     locs = {}
     s = dict(_EN_DEFAULTS, members=N, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
-    ahead = Ahead(trans, Y, H, rows) if look_ahead and guided_start else None
+    ahead = Ahead(trans, Y, H, rows, Qs=Qs) if look_ahead and guided_start else None
 
     def begin(psi):
         """(particles, normalised log weights, log of the sum that they had: it belongs to the likelihood of the first period with data)"""
-        start = _guided_start(trans, draws, Y, H, rows, defensive, psi) if guided_start else None
+        start = _guided_start(trans, draws, Y, H, rows, defensive, psi, Qs) if guided_start else None
         X, lW, log_start = start or (trans.initial(draws), np.full(N, -np.log(N)), 0.0)
         if psi is not None:
             lW = lW + psi.log_psi(-1, X)
@@ -780,6 +797,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         weights contain psi, and only the sum of ``res.lik`` over the window is a likelihood."""
         before = 0.0 if psi is None else psi.log_psi(first - 1, X)                # log psi of the period before
         for t in range(first, last):
+            which, B = basis[t]
             o = np.flatnonzero(np.isfinite(Y[:, t]))
             u0, eta, chi, u1 = _period_draws(seed, t, k, N, dof)
             later = None if psi is None or t < psi.gap else psi.at.get(t)          # (before the first data nothing is resampled)
@@ -789,7 +807,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
                 lw = lW - before
             else:
                 Li = np.linalg.inv(np.linalg.cholesky(H[np.ix_(o, o)]))
-                key = tuple(o) if later is None else ("ahead", *o)
+                key = (which, *o) if later is None else (which, "ahead", *o)
                 loc = locs.get(key)
                 if loc is None:
                     loc = locs[key] = _Local(trans, rows[o], B)
@@ -966,7 +984,7 @@ def run(est, theta, periods=True):
     """The filter at ``theta`` for ``OccbinEstimation(obc_filter='particle')``: a :class:`ParticleResult` with ``LIK`` (minus
     the log likelihood after the presample), ``lik`` (minus the log density per period), ``transition``, ``occbin``, ``data``.
     ``periods=False``: only ``LIK`` is needed (see ``regime_particle_filter``)."""
-    from .enkf_estimation import occbin_problem
+    from .enkf_estimation import occbin_problem, shock_path
     from .estimation import EstimationError, _Rejected
     s = est.pf_options
     trans, Y, H, Q, ob = occbin_problem(est, theta)
@@ -976,14 +994,14 @@ def run(est, theta, periods=True):
     except np.linalg.LinAlgError:
         raise EstimationError("obc_filter='particle' needs measurement error on every observed series (a positive definite "
                               "covariance matrix); obc_filter='enkf' does not") from None
-    limit = int(np.floor(s["max_failures"] * s["particles"] + 1e-9))
+    limit, Qs = int(np.floor(s["max_failures"] * s["particles"] + 1e-9)), shock_path(est, Q)
     M, results, failure = s["filters"], [], None
     for seed in filter_seeds(s["seed"], M):
         try:
             r = regime_particle_filter(trans, Y, H, Q, s["particles"], seed, obs_rows=trans.obs_rows_of(est._obs_decl),
                                        presample=int(est.options["presample"]), defensive=s["defensive"], blind=s["blind"],
                                        dof=s["dof"], scale=s["scale"], iterations=s["iterations"], check=False,
-                                       guided_start=s["guided_start"], look_ahead=s["look_ahead"], periods=periods)
+                                       guided_start=s["guided_start"], look_ahead=s["look_ahead"], periods=periods, Qs=Qs)
         except OBCError as exc:
             raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
         worst = max(r.failed_periods, key=lambda a: a[1], default=(0, 0))

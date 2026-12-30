@@ -113,7 +113,7 @@ def continued(smoothed, shocks, G, periods):
 def warn_other_start(gap, names, sample_end, histval, periods, kind="unconditional", trends=False):
     """Say that the forecast that ``shock_decomposition(forecast_type=<kind>)`` decomposes does not start from the last
     smoothed state.  ``gap``: the largest difference of each variable; ``histval``: M_.endo_histval is set; ``periods``: the length of the forecast;
-    ``trends``: the smoothed observed variables hold an observation trend, which smoother2histval takes over."""
+    ``trends``: the smoothed observed variables hold an observation trend or a prefilter mean, which smoother2histval takes over."""
     from .dynare_bugs import warn_outer
     k = int(np.argmax(gap))
     plain = kind == "unconditional"
@@ -128,7 +128,7 @@ def warn_other_start(gap, names, sample_end, histval, periods, kind="uncondition
     else:
         text += f"Without starting values, the {command} command starts from the steady state. "
     if trends:
-        text += ("smoother2histval does not help in this model: it takes the smoothed variables with their observation trends "
+        text += ("smoother2histval does not help in this model: it takes the smoothed variables with their observation trends and the mean of prefiltered data "
                  "as starting values. ")
     else:
         text += ("To decompose the forecast that continues the sample, write `smoother2histval;` between calib_smoother and "

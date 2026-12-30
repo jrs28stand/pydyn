@@ -68,6 +68,11 @@ def test_run_matches_dynare(tmp_path):
     o = loadmat(DATA / "d1" / "octave.mat", squeeze_me=True, struct_as_record=False)["oo_"]
     np.testing.assert_array_equal(r.oo_["lprob"], o.lprob)
     np.testing.assert_array_equal(np.ravel(r.oo_["posterior"]["metropolis"]["mean"]), o.posterior.metropolis.mean)
+    # the wrong divisor touches that field only: oo_.posterior_mean and the smoother and forecast at it are right in Dynare too
+    means = a["chains"][-31:].mean(axis=(0, 1))
+    k = np.argmin(np.abs(means - o.posterior_mean.parameters.kappa))
+    np.testing.assert_allclose(o.posterior_mean.parameters.kappa, means[k], rtol=1e-12)
+    np.testing.assert_allclose(o.posterior.metropolis.mean, means * 248 / 3, rtol=1e-12)
     for field in ("posterior_mean", "posterior_median", "posterior_variance", "posterior_mode"):
         got, want = r.oo_[field], getattr(o, field)
         np.testing.assert_allclose(float(got["parameters"]["kappa"]), want.parameters.kappa, rtol=1e-13)

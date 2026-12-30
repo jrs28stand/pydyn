@@ -215,8 +215,8 @@ Each period has its own covariance matrix of the shocks, from the `heteroskedast
 - `scales` multiplies the standard deviation of a shock. `values` replaces it. With correlated shocks the correlations are kept. A value of 0 switches a shock off.
 - The same shock cannot have a scale and a value in the same period. pydyn stops, as Dynare does.
 - Measurement errors keep one covariance matrix. The block accepts structural shocks only, in Dynare too.
-- The first period counts. Dynare's Kalman filter ignores a changed variance in the very first period: its first prediction uses the normal variances.
-  So a linear model with a change in the first period gives another likelihood here than with the Kalman filter.
+- The first period counts, as in pydyn's Kalman filter. Dynare's ignores a changed variance in the very first period: its first prediction uses the
+  normal variances ([`heteroskedastic-first-period`](DYNARE_BUGS.md#dynare-bug-heteroskedastic-first-period)).
 - The state before the first period always has the distribution that belongs to the normal variances.
 - IRFs, theoretical moments and the endogenous prior use the normal variances, as in the linear case.
 

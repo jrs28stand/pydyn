@@ -1938,8 +1938,9 @@ function) always used the parameters in full.
 ## DIME: posterior mean and variance divided by the number of parameters (`dime-posterior-mean-divisor`)
 
 `GetPosteriorMeanVariance.m` transposes the draws to parameters x draws and then divides by `size(chains,1)`, the number of parameters:
-`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`), and the smoother and forecast at the posterior mean run at those values. pydyn divides by the number of
-draws; `replicate_dynare_bugs=True` reproduces Dynare.
+`oo_.posterior.metropolis.mean` and `.Variance` are multiplied by draws/parameters (by 248/3 in `tests/data/dime/d1`). Nothing in Dynare reads
+these two fields again: `oo_.posterior_mean`, the table, and the smoother and forecast at the posterior mean come from
+`GetPosteriorParametersStatistics.m` and are right. pydyn divides by the number of draws; `replicate_dynare_bugs=True` reproduces Dynare.
 
 <a id="dynare-bug-dime-initial-log-posterior"></a>
 ## DIME: the chains start with the log likelihood as log posterior (`dime-initial-log-posterior`)
@@ -2020,7 +2021,8 @@ the number; `replicate_dynare_bugs=True` reproduces Dynare.
 Every command that reads the estimation results replaces `oo_.ms` by `A0`, `Aplus`, `Zeta`, `Q`: the log densities of
 `ms_compute_mdd` are gone after the next command, and `maxparams`, which Dynare's own code builds, never arrives. pydyn keeps both;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning comes only when a stored log density would be lost. Keeping `maxparams`
-gives no warning, although Dynare's `oo_.ms` has no such field.
+gives no warning, although Dynare's `oo_.ms` has no such field. A new `ms_estimation` drops the log densities in both modes, without a
+warning: they belong to the earlier estimation (ruled by Jacob on 30 December 2026).
 
 <a id="dynare-bug-ms-mean-center-ignored"></a>
 ## `ms_compute_mdd(use_mean_center)` ignored (`ms-mean-center-ignored`)
@@ -2239,6 +2241,76 @@ this changes the numbers: with data from 1990Q3 a "year" is the third quarter to
 `shock_decomposition` stops), for a `type` with data that are not quarterly, and where `plot_init_date` and `plot_end_date` are written in these numbers.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
+<a id="dynare-bug-forecast-decomposition-list"></a>
+## Variables that are not in the list of `shock_decomposition(forecast_type=...)` (`forecast-decomposition-list`)
+
+`shock_decomposition.m` (lines 158 to 166) fills the forecast periods for the variables of the command's list only. For the others the total is 0 and "Initial values" is minus
+the sum of the shocks: in the model of `tests/data/q2a/r0.mod`, `... forecast_type=unconditional) r;` gives `y` 0 in the first forecast period instead of -0.0192 (Octave). The
+auxiliary variables are never in a list. pydyn gives every variable its own forecast: the one in `oo_`, or, for a variable that the forecast command left out,
+the path of the same run from the same starting state. A variable that is in this list but not in that of the forecast command is computed too (Dynare stops). If the forecast in `oo_` does not
+come from this run, or was changed, such variables are NaN and a `ForecastDecompositionWarning` says so. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-forecast-decomposition-loglinear"></a>
+## `forecast_type` with `loglinear` (`forecast-decomposition-loglinear`)
+
+The forecast is in logs, but `shock_decomposition.m` (lines 160 and 165) subtracts `dr.ys` in levels, so the total is off by log(ys) - ys, and "Initial values" with it. Checked in
+Octave with a log-linear model and the same model written in logs: smoothed variables, forecast and contributions of the shocks agree, and the initial values of `y` (steady state 4) are
+-2.6137 = log(4) - 4 instead of 0.0000, for `unconditional` and `conditional`, and after `estimation(loglinear, forecast=8)`. pydyn subtracts the log of the steady state.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-forecast-decomposition-trend"></a>
+## Trends and data means in the forecasts of an estimation (`forecast-decomposition-trend`)
+
+After `estimation(forecast=N)`, `oo_.forecast` (after a Metropolis `oo_.MeanForecast`) gives the observed variables at the level of the data: with their `observation_trends` and, with
+`prefilter`, with the mean of the data. `conditional_forecast` with estimated parameters adds the trends too. The smoothed variables of a decomposition are deviations without either, but
+`shock_decomposition.m` subtracts only the steady state from the forecast, so "Initial values" jumps where the forecast starts. Octave, first forecast period of `y`: 0.0410 with a trend of 0.001
+and 40 observations (0.0000 in the period before), the same for the conditional forecast; -0.0042, the mean of the data, with `prefilter`; 0.0134 with both and `first_obs=5`. pydyn takes trend and mean out,
+so that the sample and the forecast are both deviations; the result is that of `forecast_periods`. With `prefilter` the trend that is taken out is the one without its mean over the sample.
+A forecast in `oo_` that is not the one of this run, or was changed, is used as it is. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-conditional-decomposition-all-shocks"></a>
+## `forecast_type=conditional` with some of the shocks controlled (`conditional-decomposition-all-shocks`)
+
+`conditional_forecast` stores the paths of the controlled shocks only, and `shock_decomposition.m` (line 168) reads those of all shocks: it stops (`structure has no member 'ea'` in
+Octave). pydyn runs, with the other shocks at zero. The conditional forecast is an average over random draws of these shocks; their average is not exactly zero, and
+what is left (it falls with the square root of `replic`) is in "Initial values". `replicate_dynare_bugs=True` stops as Dynare does. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-forecast-decomposition-line"></a>
+## The red line where the forecast starts (`forecast-decomposition-line`)
+
+`graph_decomp.m` (line 200) and `graph_decomp_detail.m` (line 246) draw it at `gend - forecast_length + 1.5`, a number of periods. `forecast_length` counts the initial period for a conditional
+forecast but not for an unconditional one. With 40 observations and 8 forecast periods (Octave): conditional, length 9, line at 40.5, between the sample and the forecast; unconditional, length 8,
+line at 41.5, after the first forecast period. On an axis of dates (1990 to 2002) a line at 41.5 is outside the figure. pydyn draws it between the last period of the
+sample and the first of the forecast, for both types and on the calendar, also with `type=qoq`, `yoy` and `aoa`. `replicate_dynare_bugs=True` keeps Dynare's place. Ruled by Jacob on
+30 December 2026.
+
+<a id="dynare-bug-smoother2histval-observation-trends"></a>
+## `smoother2histval` with `observation_trends` (`smoother2histval-observation-trends`)
+
+`oo_.SmoothedVariables` holds the observed variables with their trends, and `smoother2histval.m` copies them into the starting values of the model's variables, which have no trend. The trend
+reached at the end of the sample becomes a deviation from the steady state that dies out. In a test (Octave; trends of 0.04 and 0.08 at the last observation) the first forecast of
+`y` and `p` is -0.0333 and -0.0167 instead of -0.0533 and -0.0707. After an estimation, Dynare's own forecast takes the trend out first ("subtract trend, which is not subtracted by
+simult_", `+forecasts/run.m`, line 130), and so does `conditional_forecast` with estimated parameters. pydyn takes it out here too, also with `outfile`; the forecast is then that of the model's
+variables, without the trend. The manual says only that the smoothed values are used, so `replicate_dynare_bugs=True` is there for those who want the values as they are stored. Ruled by Jacob
+on 30 December 2026.
+
+<a id="dynare-bug-smoother2histval-prefilter"></a>
+## `smoother2histval` with `prefilter` (`smoother2histval-prefilter`)
+
+With `prefilter` the smoother works on data without their mean, and `oo_.SmoothedVariables` gets the mean back for the observed variables only. `smoother2histval.m` copies these values into the starting
+values of the model, where the observed variables have their steady state (zero) and the other variables are around theirs. In a test (Octave) `y` starts at -0.0216, of which -0.0042 is the mean
+of the data. Dynare's own forecast after an estimation takes the mean out and puts the steady state in ("takes care of prefiltering", `+forecasts/run.m`, lines 119 to 127). pydyn does the same here, also with
+`outfile` and in logs under `loglinear`. **Forecasts from these starting values are in the units of the model, without the mean of the data; `estimation(forecast=...)` gives them
+at the level of the data.** `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-csv-empty-cells-octave"></a>
+## Empty cells of a .csv file under Octave (`csv-empty-cells-octave`)
+
+`load_csv_file_data.m` reads the numbers with `csvread` under Octave, which gives 0 for an empty cell, without a message: missing observations become observations of zero. A file whose last four
+rows are empty gives a smoothed `y` of 0 there instead of -0.0192, -0.0163, -0.0135 and -0.0110. Under MATLAB the function takes another way (`importdata`), so this fault is not there; what `importdata` makes of empty cells is not in its
+documentation and has not been tested here. pydyn reads empty cells as missing in every mode, so there is nothing to switch and no warning. For Dynare, write `NaN` in the empty
+cells. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-initval-decomposition-label"></a>
 ## The last band of the initial-condition decomposition (`initval-decomposition-label`)
 
@@ -2263,6 +2335,62 @@ For a tag that both series have, `horzcat.m` concatenates the values of `a` with
 ## Tags after `merge` (`dseries-merge-tags`)
 
 `merge.m` (also `ds.x = series`) picks the tag of each series by the position of the name in the sorted union of the names. So a tag gets another tag's values unless both series created their tags in the same, alphabetical order, and Dynare stops if the position does not exist. pydyn takes each tag by its name. `replicate_dynare_bugs=True` does as Dynare does.
+
+<a id="dynare-bug-heteroskedastic-first-period"></a>
+## Changed shock variances in the first period (`heteroskedastic-first-period`)
+
+`heteroskedastic_shocks` may list period 1, and the smoothed shocks of period 1 are computed with the changed variances
+(`missing_DiffuseKalmanSmootherH1_Z.m`, line 367). But the covariance of the first prediction, which holds those shocks, is made from the
+ordinary ones (`dsge_likelihood.m`, line 255; `DsgeSmoother.m`, line 204). So the likelihood ignores the setting, and the smoothed shock is
+far too large or too small. pydyn adds `R (Q1 - Q) R'` to that covariance; the state before the sample keeps the unconditional one.
+
+Example: `x = 0.9 x(-1) + e`, `y = x + u`, standard deviations 1 and 0.5, ten observations that start 6, 5, 5.2, that of `e` times 25 in
+period 1 (`scales 25`). The exact smoothed `e` is 5.910; Dynare's is 679.2 (`tests/test_het_first_period.py`, which compares with the joint normal density).
+
+The correction is in the likelihood and in the smoother, for the multivariate and the univariate filters and every `lik_init`:
+
+* `lik_init=2`, `4`, `5`: the initial covariance (`Harvey_scale_factor`, the Riccati solution) stands for the first prediction with ordinary
+  variances, so the same term is added. With `Harvey_scale_factor=0` (a known initial state, also an estimated one) Dynare's smoother uses the
+  variances of period 1 already and only its likelihood does not.
+* `lik_init=3`: Dynare's smoother is right while there is a diffuse phase; the likelihood is corrected.
+* `filter_initial_state` gives the mean of the state before the sample, so the shocks of period 1 come on top, as without it.
+* OccBin: the piecewise filter adds the shocks of period 1 itself and is right. The linear smoother that comes first, the likelihood with
+  `likelihood_first_period_occbin_update` above 1, and the bound of the likelihood that stops an evaluation early are corrected.
+* The nonlinear filters, the ensemble filter and the online sampler (pydyn's extension of `heteroskedastic_filter`) draw the state before the
+  sample and then the shocks of period 1 with their own variances: nothing to correct. The skewed filter refuses the option.
+* pydyn's ensemble and particle filters for the bound draw and weight the shocks of every period with its own variances, period 1 included.
+  `conditional_likelihood` and OccBin's inversion filter: [`heteroskedastic-filter-ignored`](#dynare-bug-heteroskedastic-filter-ignored).
+
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the variances of period 1 change the first prediction. Ruled by Jacob on
+30 December 2026.
+
+<a id="dynare-bug-heteroskedastic-filter-ignored"></a>
+## Likelihoods that ignore `heteroskedastic_filter` (`heteroskedastic-filter-ignored`)
+
+With `conditional_likelihood` (`dsge_conditional_likelihood_1.m`) and with OccBin's inversion filter (`+occbin/IVF_posterior.m`) Dynare solves
+for the shocks of each period and evaluates their density with `M_.Sigma_e`, whatever `heteroskedastic_shocks` says, and gives no message.
+pydyn takes each period's variances. The shocks themselves, and so the inversion filter's smoothed values, do not depend on them.
+
+Both likelihoods need one shock with a variance for each observed series. pydyn stops with a message where `heteroskedastic_shocks` switches
+such a shock off in a period whose data need it (from the end of the `presample` on). It also stops if a shock without a variance in the
+`shocks` block gets one in some periods, because the inversion filter would not use it. `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when a period after the `presample` has other variances. Ruled by Jacob on 30 December 2026.
+
+`dsge_var` ignores the option as well (`dsge_var_likelihood.m`, from the source): its moments are the unconditional ones of the model, which do not exist with variances
+that change by date. pydyn refuses the combination; `replicate_dynare_bugs=True` ignores the option as Dynare does.
+
+<a id="dynare-bug-redux-filter-initial-state"></a>
+## `smoother_redux` forgets the initial state (`redux-filter-initial-state`)
+
+With `smoother_redux`, Dynare rebuilds the variables that are neither states nor observed. For one that depends on lagged states, period 1 needs
+the state before the sample. The updated values take `P T' r` for it, without the value set by `filter_initial_state`
+(`missing_DiffuseKalmanSmootherH1_Z.m`, line 326; `missing_DiffuseKalmanSmootherH3_Z.m`, line 527), and the smoothed ones start from `T a`
+instead of `a` (lines 98 and 384; 661 in the univariate smoother). With a known initial state (`lik_init=2`, `Harvey_scale_factor=0`) the
+updated values also take the covariance of the first prediction for that of the initial state, which is zero.
+
+Example: `q = e`, `x = 0.9 x(-1) + e + 0.5 q(-1)`, `z = q(-1) + 0.2 x(-1)`, `y = x + u`, `q(0) = 3`: `z` in period 1 is 4.409 smoothed and
+4.376 updated; Dynare has 1.709 and 1.376. pydyn gives the numbers of the ordinary smoother; `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires when period 1 of such a variable differs. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-dseries-insert-at-end-stops"></a>
 ## `insert` after the last variable (`dseries-insert-at-end-stops`) - noted, no switch

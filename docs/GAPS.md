@@ -43,7 +43,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
 | Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
 | OccBin | Posterior forecasts (`forecast` with estimation by MCMC) of an OccBin model are refused | (c), not sized |
-| OccBin | The particle filter with `heteroskedastic_filter` (pydyn draws its particles with constant shock variances) | (c) 3 h |
+| OccBin | Dynare's particle filter (`options_.occbin.filter.particle.status`) with `heteroskedastic_filter`: refused; pydyn's own, `obc_filter='particle'`, takes it (this port draws its particles with constant shock variances) | (c) 3 h |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
 | Forecasts | `varexo_det` forecasts at order 3 or with pruning | (a) |

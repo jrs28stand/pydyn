@@ -27,7 +27,7 @@ class Ahead:
     ``at[t]``: dict of period t (from -1, the start), absent where nothing is pending (psi = 1).  ``windows``: ``[(a, b)]``, psi is not 1
     after the periods a - 1 (only if a = 0) to b - 1, and the last pending value arrives in b."""
 
-    def __init__(self, trans, Y, H, rows, eps=SHARE):
+    def __init__(self, trans, Y, H, rows, eps=SHARE, Qs=None):
         self.eps, self.at, self.windows, self.gap = float(eps), {}, [], 0
         seen = np.isfinite(Y)
         some = np.flatnonzero(seen.any(axis=0))
@@ -53,7 +53,7 @@ class Ahead:
         inv = np.empty(n, int)
         inv[h.ov] = np.arange(n)
         self.P = trans.P0s
-        model = h.ghx[inv[r]], h.ghu[inv[r]], h.ghxs, h.ghus, h.Sigma
+        model = h.ghx[inv[r]], h.ghu[inv[r]], h.ghxs, h.ghus, [h.Sigma] * Y.shape[1] if Qs is None else Qs
         D = Y - m[r][:, None]
         t = Y.shape[1] - 2
         while t >= gap:                                                           # periods with the same pending series, from the last on
@@ -77,14 +77,14 @@ class Ahead:
 
     def _stretch(self, D, H, seen, want, low, high, model):
         """psi for the periods ``low`` to ``high``, after which the series ``want`` are pending."""
-        Z, Zu, F, G, Q = model
+        Z, Zu, F, G, Qs = model                                                   # Qs: the shocks' covariance matrix of each period
         n, ns = len(want), F.shape[0]
         arrive = np.array([high + 1 + int(np.argmax(seen[i, high + 1:])) if want[i] else -1 for i in range(n)])
         C, V, y, late = np.zeros((0, ns)), np.zeros((0, 0)), np.zeros(0), np.zeros(0, bool)
         for t in range(arrive.max() - 1, low - 1, -1):
             new = np.flatnonzero((arrive == t + 1) | (seen[:, t + 1] & ~want))
             q, R = len(y), np.vstack([C @ G, Zu[new]])
-            Vn = R @ Q @ R.T
+            Vn = R @ Qs[t + 1] @ R.T
             Vn[:q, :q] += V
             Vn[q:, q:] += H[np.ix_(new, new)]
             C, V, y, late = np.vstack([C @ F, Z[new]]), (Vn + Vn.T) / 2, np.concatenate([y, D[new, t + 1]]), np.concatenate([late, want[new]])

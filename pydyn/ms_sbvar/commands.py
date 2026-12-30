@@ -145,8 +145,9 @@ class Toolbox:
     def clean_folder(self, tag, name):
         self.delete(f"{tag}/{name}", f"{tag}/Output/{name}")
 
-    def estimation_file(self, tag, folder=None):
-        """``set_ms_estimation_file.m``: the results of the estimation ``tag`` into ``oo_.ms``."""
+    def estimation_file(self, tag, folder=None, new=False):
+        """``set_ms_estimation_file.m``: the results of the estimation ``tag`` into ``oo_.ms``.  ``new``: just estimated, so that the log
+        densities stored there are of an earlier estimation and go, as in Dynare."""
         R, folder = _R(), folder or self.base
         free, mat = f"est_free_{tag}.out", f"{tag}.mat"
         self.put("free_param_file", free)
@@ -161,10 +162,12 @@ class Toolbox:
         fields = {k: ret(np.array(d[k], float)) for k in ("A0", "Aplus", "Zeta", "Q")}
         ms = self.s.oo_["ms"] if "ms" in self.s.oo_ else {}
         replicate = self.rep
-        if "mueller_log_mdd" in ms or "bridged_log_mdd" in ms:       # Dynare would lose a stored log density
+        if not new and ("mueller_log_mdd" in ms or "bridged_log_mdd" in ms):       # Dynare would lose a stored log density
             replicate = dynare_bug("ms-oo-replaced", self.rep, self.s.model)
         if replicate:
             self.s.set_oo("ms", R.rstruct("oo_.ms", **fields))       # also drops maxparams
+        elif new:
+            self.s.set_oo("ms", R.rstruct("oo_.ms", maxparams=R.col(params), **fields))
         else:
             for k, v in {"maxparams": R.col(params), **fields}.items():
                 self.s.set_oo("ms." + k, v)
@@ -430,7 +433,7 @@ class Toolbox:
             ("random_max", "max_number_of_stages"), ("random_tol_obj", "random_function_convergence_criterion"),
             ("random_tol_parms", "random_parameter_convergence_criterion"))]
         self.command("estimate", ft, fto, o, self.inputs(ft), keep=(f"est_final_{fto}.out", f"est_free_{fto}.out", f"{fto}.mat"))
-        self.estimation_file(fto)
+        self.estimation_file(fto, new=True)
 
     def create_init(self, ft, fto):
         """``ms_sbvar_setup.m``: ``{name: text}`` of the three initialisation files.  The search for the constant-parameter mode runs in Octave's

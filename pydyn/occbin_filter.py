@@ -774,9 +774,10 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     return InversionFilterResult(errs, resids, Emat, stateval, regimes)
 
 
-def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, err_index, presample=0):
+def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, err_index, presample=0, Qvec=None):
     """IVF_posterior.m: (minus log likelihood, per-period contributions 0.5*likei) of an inversion
-    filter run, or raises ValueError with Dynare's code (301 inf, 302 NaN, 303 residuals)."""
+    filter run, or raises ValueError with Dynare's code (301 inf, 302 NaN, 303 residuals).  ``Qvec`` (n_exo, n_exo, >= T): the shocks'
+    covariance matrix of every period (heteroskedastic_filter; the shocks themselves do not depend on it)."""
     data = np.atleast_2d(np.asarray(data, float))
     err_index = np.asarray(err_index, int)
     obs_idx = np.asarray(obs_idx, int)
@@ -785,7 +786,7 @@ def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, 
     T = e.shape[0]
     likei = np.full(T, np.nan)
     with np.errstate(all="ignore"):
-        if not np.isnan(data).any():
+        if Qvec is None and not np.isnan(data).any():
             ldc = np.log(np.linalg.det(COV))
             iC = np.linalg.inv(COV)
             q = ((e[:, None, :] @ iC) @ e[:, :, None])[:, 0, 0]          # e[t] @ iC @ e[t]
@@ -794,6 +795,8 @@ def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, 
         else:
             for t in range(T):
                 inan = ~np.isnan(data[t])
+                if Qvec is not None:
+                    COV = Qvec[:, :, t][np.ix_(err_index, err_index)]
                 C = COV[np.ix_(inan, inan)]
                 G = ivf.Emat[t][np.ix_(obs_idx[inan], np.flatnonzero(inan))]
                 likei[t] = (np.log(np.linalg.det(C)) + 2 * np.log(abs(np.linalg.det(G)))
@@ -1422,6 +1425,15 @@ def _seqsum_half(x, presample):
     return acc
 
 
+def _first_prediction(ctx, P):
+    """``P`` with the shock variances of period 1 (heteroskedastic_filter; Dynare bug heteroskedastic-first-period)."""
+    if ctx.Qv is None:
+        return P
+    from .heteroskedastic import first_period_change, first_prediction
+    return first_prediction(P, first_period_change(ctx.R0, ctx.Q, ctx.Qt(0)),
+                            getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)
+
+
 def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing):
     """``max_data_density`` (subfunction of missing_observations_kalman_filter.m): for each period, the log determinant term of the
     likelihood with the base-regime filter covariances (the density at its maximum), from the initial covariance ``P0``
@@ -1440,9 +1452,11 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
     last = len(data_index)
     lik = np.zeros(last)
     P = np.tril(P0) + np.tril(P0, -1).T                  # missing_observations_kalman_filter.m: P = tril(P) + tril(P,-1)'
-    QQ = mt(mt(R, Q), R, tb=True)                        # heteroskedastic_filter: Q is the first period's, as Dynare
+    QQ = mt(mt(R, ctx.Qt(0)), R, tb=True)                # heteroskedastic_filter: the first period's, as Dynare
     if lik_init == 2 and harvey == 0 and fpou == 1:
         P = mt(mt(T, P), T, tb=True) + QQ
+    elif fpou == 1:                                      # (else _pkf_forward has corrected it)
+        P = _first_prediction(ctx, P)
     oldK = None
     notsteady = True
     log_dF = 0.0
@@ -1554,6 +1568,8 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     todo = 1                                  # the period this code does next (compiled: the kernel did those before it)
     # options_.likelihood_base_value (rejection_objective_function.m): an upper bound of the likelihood, updated with each period's
     # term, stops the filter once it falls below the base value
+    if not univariate and fpou > 1 and d == 0:            # P: the covariance of the first prediction (with fpou = 1 of the state before it)
+        P = _first_prediction(ctx, P)
     likUB = None if base_value is None else _max_data_density(ctx, P, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing)
 
     def rejected(upto):
@@ -1917,6 +1933,8 @@ def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False
             an = TT[0] @ an + CC[0]
             if not prediction:
                 Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ ctx.Qt(0) @ RR[0].T
+            else:
+                Pn = _first_prediction(ctx, Pn)
             from . import occbin_kernel as _ok
             out = None if ctx.Qv is not None else _ok.univariate_forward(ctx, Y, an, Pn, data_index, TT, RR, CC)
             if out is not None:

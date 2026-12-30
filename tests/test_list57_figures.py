@@ -30,7 +30,7 @@ def run(tmp_path, body, rep=False, realtime=True, nograph=True):
     (Q + "plot_shock_decomposition(type=aoa, realtime=1) y;\n", True, "q2a-without-name-stops", "gtxt"),
     (Q + NAME + "options_.plot_shock_decomp.q2a.aux.y='p';\noptions_.plot_shock_decomp.q2a.aux.type=1;\n"
      "options_.plot_shock_decomp.q2a.aux.islog=0;\noptions_.plot_shock_decomp.q2a.aux.GYTREND0=0;\n"
-     "options_.plot_shock_decomp.q2a.type=5;\nplot_shock_decomposition(type=aoa) y;\n", False,
+     "options_.plot_shock_decomp.q2a.type=7;\nplot_shock_decomposition(type=aoa) y;\n", False,
      "q2a-aux-without-realtime-stops", "without realtime"),
     (Q + NAME + "squeeze_shock_decomposition y;\n", False, "q2a-entry-without-aux-stops", "no field aux"),
 ])
@@ -39,6 +39,34 @@ def test_dynare_stops_and_pydyn_runs(tmp_path, body, realtime, bug, stops):
     assert ids == [bug]
     with pytest.raises(pydyn.results.ResultsError, match=stops):
         run(tmp_path, body, rep=True, realtime=realtime)
+
+
+def test_auxiliary_variable_without_realtime(tmp_path):
+    """q2a type 7, the product of y and p summed over the year (both have a steady state of zero): the product of the quarterly decompositions,
+    with what the sum of the products misses shared equally, and the growth rate of these levels."""
+    from pydyn import q2a
+    from pydyn.matlab import Struct
+    res, _, _ = run(tmp_path, "options_.initial_date=dates('2000Q1');\n", realtime=False)
+    aux = Struct()
+    aux.update(y="p", type=np.array([[1.0]]), islog=np.array([[0.0]]), GYTREND0=np.array([[0.0]]))
+    entry = Struct()
+    entry.update(qname="y", name="yy", type=np.array([[7.0]]), plot=np.array([[0.0]]), aux=aux)
+    res.options_["plot_shock_decomp"]["q2a"] = entry
+    res.set_options("plot_shock_decomp.type", "aoa")
+    rows = [str(s) for s in res.M_["endo_names"].items]
+    ss = np.ravel(res.oo_["steady_state"]).astype(float)
+    assert ss[rows.index("y")] == 0 and ss[rows.index("p")] == 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        level, growth = q2a.plot_data(res, [rows.index("y") + 1], rows, ss, crop=False)["z"]
+    zz = np.asarray(res.oo_["shock_decomposition"], float)
+    product = zz[rows.index("y")] * zz[rows.index("p")]                      # (shocks, initial values, total) x quarters
+    years = product[:, :product.shape[1] // 4 * 4].reshape(product.shape[0], -1, 4).sum(axis=2)
+    years[:-1] += (years[-1] - years[:-1].sum(axis=0)) / (len(years) - 1)
+    n = level.shape[1]
+    assert n >= 5 and np.abs(level).min(axis=1).max() > 0 and np.isfinite(level).all()
+    np.testing.assert_allclose(level, years[:, -n:], rtol=1e-9)
+    np.testing.assert_allclose(growth[-1, 1:], years[-1, -n + 1:] / years[-1, -n:-1] - 1, rtol=1e-8)
 
 
 @pytest.mark.parametrize("dates, stops, note, drawn", [

@@ -15,7 +15,7 @@ import numpy as np
 from . import obc_kernel as _ok
 
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
-_INTS = ("N", "T", "p", "ns", "nx", "nt", "order", "nq", "ngt", "nxx", "nws", "nc", "nb", "len", "orth", "n", "dim", "npc")
+_INTS = ("N", "T", "p", "ns", "nx", "nt", "order", "nq", "ngt", "nxx", "nws", "nc", "nb", "len", "orth", "n", "dim", "npc", "manyq")
 _IN = ("Z", "rootQ", "H", "Y", "B", "Qd", "c2", "Fs", "qa", "qb", "gt", "xa", "xb", "G", "Gt", "q0", "Gf", "q0f", "V0t", "jb", "row0")
 _OUT = ("s", "x1", "U", "Uz", "lik", "share", "stats", "open", "wopen", "fopen", "failed", "flags")
 _COUNT = ("nopen", "t", "phase", "spare", "where")
@@ -176,12 +176,12 @@ def _complete_search(trans, d, i, beyond, error):
 
 def _message(trans, last):
     """The text of the last member's error; ``last``: the error, or the member's state."""
-    from .obc import OBCError
+    from .obc import OBCError, text_only
     if isinstance(last, tuple):
         try:
             _complete_search(trans, last[0], 0, last[1], True)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            last = exc
+            last = text_only(exc)
     if isinstance(last, OBCError):
         trans.h.annotate_horizon(last)
     return str(last)
@@ -205,7 +205,7 @@ def _rules(trans, obs):
 def _settle(trans, c, d, limit, last):
     """The complete search for the members that a period left open: those without a solution (it stops after more than ``limit``), and ``last`` or how to get
     the last error (see ``_message``)."""
-    from .obc import OBCError
+    from .obc import OBCError, text_only
     bad = []
     for j in range(c.nopen):
         i = int(d["open"][j])
@@ -214,7 +214,7 @@ def _settle(trans, c, d, limit, last):
         try:
             got = _complete_search(trans, d, i, beyond, False)
         except (OBCError, np.linalg.LinAlgError) as exc:
-            err = exc
+            err = text_only(exc)
         if got is not None:
             d["wopen"][j], d["fopen"][j] = got
         else:
@@ -261,13 +261,13 @@ def step(trans, X, U):
     failed = d["failed"] != 0
     if failed.any():
         X[:, failed] = 0.0
-        return X, failed, d["flags"] != 0, lambda: _message(trans, last)
+        return X, failed, d["flags"] != 0, lambda trans: _message(trans, last)          # (kept by the transition: not to hold it)
     return X, None, d["flags"] != 0, ""
 
 
 def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     """The filter: a dict of ``lik`` (T,), ``share`` (T, n_c), ``stats`` (T, 2), ``failed`` [(period, members)], ``last_error`` and, with
-    ``everything``, ``predicted``, ``filtered`` (T, dim), with ``store`` also the smoother's arrays; None: the Python code has to run."""
+    ``everything``, ``predicted``, ``filtered`` (T, dim), with ``store`` also the smoother's arrays; None: the Python code has to run.  ``rootQ`` (n_exo, n_exo), or (T, n_exo, n_exo): one for each period."""
     from .enkf import EnKFError
     h = trans.h
     L = library()
@@ -282,7 +282,7 @@ def run(trans, Y, H, rootQ, s, draws, obs, everything, store):
     if not np.isfinite(X).all():
         return None
     n, dim, nws, nc = trans.n, trans.dim, h.nws, h.n_c
-    c = _Filter(N=N, T=T, p=p, orth=int(s["orthogonal"]), dim=dim if everything else 0, **rules.dims)
+    c = _Filter(N=N, T=T, p=p, orth=int(s["orthogonal"]), dim=dim if everything else 0, manyq=int(np.ndim(rootQ) == 3), **rules.dims)
     d = dict(rules.maps, Z=_stacked(draws, T, nx, p), rootQ=_dbl(rootQ), H=_dbl(H), Y=_dbl(Y.T), s=X[dim - n:][rules.sv], x1=X[h.ist], U=np.zeros((nx, N)),
              Uz=np.zeros((ns, N)), lik=np.zeros(T), share=np.zeros((T, nc)), stats=np.full((T, 2), np.nan), open=np.zeros(N, np.int32),
              wopen=np.zeros((N, nws)), fopen=np.zeros((N, nc), np.uint8), failed=np.zeros(N, np.uint8))
