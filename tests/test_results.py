@@ -167,7 +167,9 @@ OCTAVE_CASES = {"cf_mh"}
 REPLICATE_CASES = {"est_fc_trend", "est_fc_mode", "est_fc_nkm", "est_fc_mhj",
                    "est_fc_nkp", "est_fc_mhs",     # estimated_params bounds in the MCMC (mcmc-estimated-params-bounds)
                    # oo_.posterior.metropolis.Variance of several chains (mh-posterior-variance-parts)
-                   "est_fc_mhx", "est_birf", "est_conv"}
+                   "est_fc_mhx", "est_birf", "est_conv",
+                   # the forecasts of the variables that are not listed (forecast-decomposition-list)
+                   "sd_fc_cal", "sd_fc_pm", "sd_fc_pmm", "sd_fc_ml"}
 
 
 @pytest.fixture(scope="module")

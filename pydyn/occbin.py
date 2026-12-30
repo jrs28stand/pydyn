@@ -314,7 +314,7 @@ class Occbin:
     # Limit (bytes) of the memoised rules of one Occbin object: the store below and that of the compiled solver (occbin_kernel.Core)
     # together.  Both are only stores: a full one is emptied and fills again, and a rule computed again has the same bits.  Ordinary runs
     # need a few MB; extreme parameter vectors make tens of thousands of rules in one likelihood.  None: 128 MB, in Octave
-    # mode 256 MB (there every period of a path needs the full matrices).  0 switches the memo off (and the compiled solver with it).
+    # mode 384 MB (there every period of a path needs the full matrices).  0 switches the memo off (and the compiled solver with it).
     rule_memo_bytes = None
 
     @property
@@ -327,7 +327,7 @@ class Occbin:
         """``rule_memo_bytes``, or its default for the present mode."""
         if self.rule_memo_bytes is None:
             from . import reflapack
-            return (128 if reflapack.regroup() else 256) * 2 ** 20
+            return (128 if reflapack.regroup() else 384) * 2 ** 20
         return int(self.rule_memo_bytes)
 
     def _empty_rules(self):

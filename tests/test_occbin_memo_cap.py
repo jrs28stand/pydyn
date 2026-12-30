@@ -89,6 +89,6 @@ def test_inversion_filter_identical_with_small_budget(tmp_path, cap_restore):
 def test_default_limit(tmp_path, monkeypatch):
     """Ordinary runs need at most ~15 MB (2,600 nodes)."""
     ob = Occbin(_model(tmp_path, "obc_zlb2.mod"))
-    assert ob.memo_limit == 256 * 2 ** 20                                                # Octave mode
+    assert ob.memo_limit == 384 * 2 ** 20                                                # Octave mode
     monkeypatch.setenv("PYDYN_REGROUP", "1")
     assert ob.memo_limit == 128 * 2 ** 20
