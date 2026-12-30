@@ -66,14 +66,14 @@ with the ordinary likelihood (1.0 ms).
 
 | Option | Before | After | How |
 |---|---|---|---|
-| `kalman_algo=5`, three skewed shocks | 1,560 ms per likelihood | 130 | in the space of the states: `docs/SKEWED_SHOCKS.md`, "Accuracy and speed" |
-| the same, all seven skewed | 47 s | 0.24 s | |
-| its smoother, 80 quarters | 11.4 s | 0.4 s | one gradient for each set of dimensions kept, through the states |
-| `fast_kalman_filter` | 8.4 ms | 1.9 | compiled (it was the slowest of the normal filters; the ordinary filter is still faster) |
-| `heteroskedastic_filter` | 8.0 ms | 1.45 | one product for each set of variances; smoother compiled, 25 -> 8 ms |
-| online sampler, order 1 | 1.1 ms per solution | 0.45 | the solver of the estimation, only the rows that are read |
+| `kalman_algo=5`, three skewed shocks | 1,400 ms per likelihood | 110 | in the space of the states: `docs/SKEWED_SHOCKS.md`, "Accuracy and speed" |
+| the same, all seven skewed | 37 s | 0.17 s | |
+| its smoother, 80 quarters | 10.2 s | 0.34 s | one gradient for each set of dimensions kept, through the states |
+| `fast_kalman_filter` | 6.5 ms | 1.7 | compiled (it was the slowest of the normal filters; the ordinary filter is still faster) |
+| `heteroskedastic_filter` | 7.4 ms | 1.4 | one product for each set of variances; smoother compiled, 24 -> 5 ms |
+| online sampler, order 1 | 3.7 s (1,000 particles, 3 periods) | 2.4 | the solver of the estimation, only the rows that are read |
 | slice sampler | | -10 to -13 % evaluations | the value at the current point is kept (same draws) |
-| ensemble filter, order 2, 1,000 members | 440 ms | 270 | only the states and the observed variables are carried |
+| ensemble filter, order 2, 400 / 1,000 members | 370 / 770 ms | 190 / 400 | only the states and the observed variables are carried |
 | `smoothed_state_uncertainty`, `filter_covariance` | five copies of all draws | one, on disk above 1 GB | 2.9 MB per draw here: the default 1,200 draws needed about 17 GB |
 
 `dime_mcmc`, `hssmc` and `online` (order 1) evaluate the points of a step in forked processes: automatic from 5,000 evaluations, `parallel_workers=1` for none. The draws
