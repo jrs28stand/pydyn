@@ -26,7 +26,10 @@ def test_every_message_is_octaves():
     n = 0
     for info, flag, msg in _cases():
         opt = {"linear": flag & 1, "qz_zero_threshold": 1e-3 if flag & 2 else 1e-6}
-        assert get_error_message(info, opt, ["alpha", "beta", "gamma"]) == msg, info
+        if info[0] == 314:                                # pydyn's own code (occbin max_rule_size); Dynare has none with this number
+            assert "explode" in get_error_message(info, opt) and "shouldn't happen" in msg
+        else:
+            assert get_error_message(info, opt, ["alpha", "beta", "gamma"]) == msg, info
         n += 1
     assert n == 458
 

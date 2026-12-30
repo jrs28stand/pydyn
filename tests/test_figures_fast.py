@@ -283,12 +283,12 @@ def test_plot_runs():
     assert (np.abs(a - b).max(axis=2) > 0).mean() < 2e-3
 
 
-def test_bars_of_matlab_lines():
+def test_bars_of_matlab_lines(monkeypatch):
     """bar(...) of the .mod file's own MATLAB code: many bars are one collection, few are single patches; the same picture."""
     from pydyn import matlab, mlgfx, mlgfx_render
     out = []
     for together in (True, False):
-        matlab.Interpreter.graphics_enabled = True
+        monkeypatch.setattr(matlab.Interpreter, "graphics_enabled", True)
         run = matlab.Interpreter(None)
         block, funcs = matlab.parse("figure; x=[1:12;12:-1:1]'; bar(1:12,x,'stacked'); legend('a','b'); title('t');")
         run.base.funcs = funcs
