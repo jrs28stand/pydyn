@@ -70,6 +70,8 @@ PLUMBING = {
     # which options the refusal of smoother and forecast names; the block itself is ignored through dynare_bug (initial-state-block-ignored)
     ("nonlinear_options.py", 'self.names = [k for k in on if on[k]] + ["filter_initial_state"] * (self.initial_state and not replicate)'),
     # the same for the endogenous prior at order 1 (EndogenousPriorNote)
+    # whether chains may run in processes: the numbers are the same, only the order of the chains is decided here
+    ("stopped_chains.py", 'if (getattr(est, "global_rng", None) is not None and getattr(est.model, "_replicate_dynare_bugs", False)'),
     # a setting of pydyn (max_rule_size), not a registered bug: owner's ruling of 30 December 2026
     ("occbin.py", 'if np.isinf(self.max_rule_size) or getattr(self.model, "_replicate_dynare_bugs", False):'),
     ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
