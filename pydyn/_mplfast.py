@@ -6,7 +6,7 @@ matplotlib spends about a millisecond on each when every one is an artist of its
 Here the rectangles of a series are one collection, or two paths where they are hatched: the picture is the same.
 
 ``bars``: the replacement of ``Axes.bar`` for a series; ``fills``: of a run of ``Axes.fill`` calls; ``legend``: of ``Axes.legend`` for
-axes with such series; ``ticks_once``: while a figure is laid out and drawn."""
+axes with such series; ``ticks_once`` and ``fonts_once``: while a figure is laid out and drawn."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -149,3 +149,96 @@ def ticks_once(fig):
     finally:
         for axis in done:
             del axis._update_ticks
+
+
+def _drawing_settings():
+    """The rcParams that a layout of text depends on."""
+    from matplotlib import rcParams
+    return repr([(k, v) for k, v in rcParams.items() if k.startswith(("font.", "text.", "mathtext.", "ps.", "pdf."))])
+
+
+_LAYOUTS = {"settings": None, "known": {}}
+
+
+@contextmanager
+def fonts_once():
+    """While it is open, matplotlib looks for the file of a font once per set of properties, and lays out a piece of text once per
+    font, size, resolution and kind of file (it does the first some three thousand times for a page of nine panels, the second eight
+    hundred times for its hundred labels).  The rcParams may not change meanwhile."""
+    from matplotlib import font_manager
+    from matplotlib.text import Text
+    manager, was = font_manager.fontManager, {}
+    for name in ("_find_fonts_by_props", "findfont"):
+        find = getattr(manager, name, None)
+        if find is None or name in vars(manager):                    # another matplotlib, or already open
+            continue
+
+        def once(prop, fontext="ttf", *args, _find=find, _known={}, **kw):
+            try:
+                key = (tuple(vars(prop).values()), fontext, args, tuple(kw.items()))
+                got = _known.get(key)
+            except TypeError:                                          # a name, or properties that cannot be a key
+                return _find(prop, fontext, *args, **kw)
+            if got is None:
+                got = _known[key] = _find(prop, fontext, *args, **kw)
+            return list(got) if type(got) is list else got
+        was[name] = once
+        setattr(manager, name, once)
+    settings = _drawing_settings()
+    if _LAYOUTS["settings"] != settings or len(_LAYOUTS["known"]) > 20000:
+        _LAYOUTS.update(settings=settings, known={})
+    known, lay_out = _LAYOUTS["known"], Text._get_layout
+
+    def layout(self, renderer):
+        text = self._text
+        if type(self) is not Text or not text.isascii() or "$" in text or self._wrap or self._usetex:
+            return lay_out(self, renderer)
+        # (every attribute of a Text that can move or resize it: what is not in the instance yet cannot matter either)
+        look = {k: v for k, v in vars(self).items() if k in _LAYOUT_OF}
+        try:
+            key = (type(renderer), self.figure.dpi, getattr(renderer, "dpi", None), tuple(vars(self._fontproperties).values()),
+                   *look.items())
+            got = known.get(key)
+        except (TypeError, AttributeError):
+            return lay_out(self, renderer)
+        if got is None:
+            got = known[key] = lay_out(self, renderer)
+        return got
+    patched = lay_out.__name__ == "_get_layout"
+    if patched:
+        Text._get_layout = layout
+    try:
+        yield
+    finally:
+        if patched:
+            Text._get_layout = lay_out
+        for name in was:
+            delattr(manager, name)
+
+
+_LAYOUT_OF = {"_text", "_rotation", "_rotation_mode", "_horizontalalignment", "_verticalalignment", "_multialignment", "_linespacing",
+              "_transform_rotates_text", "_parse_math", "_fontfeatures", "_language"}
+
+
+class Page:
+    """A figure whose axes serve for one page after the other: the same grid of panels, each with other lines, areas and titles.  Making
+    the axes, their ticks and spines costs more than all they show."""
+
+    def __init__(self, fig, axes):
+        self.fig, self.axes = fig, axes
+        self.margins = {k: getattr(fig.subplotpars, k) for k in ("left", "right", "bottom", "top", "wspace", "hspace")}
+
+    def blank(self):
+        """The axes as they were when they were made."""
+        self.fig.subplots_adjust(**self.margins)
+        for ax in self.axes:
+            if ax.legend_ is not None:
+                ax.legend_.remove()
+            for artist in list(ax._children):
+                artist.remove()
+            ax.dataLim = type(ax.dataLim).null()
+            ax.ignore_existing_data_limits = True
+            ax.set_xlim(0, 1, auto=True)
+            ax.set_ylim(0, 1, auto=True)
+            ax.set_title("")
+        return self.fig

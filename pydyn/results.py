@@ -2312,4 +2312,5 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
             with reflapack.octave_exact(octave_exact):
                 return res.run()
         finally:
+            res.gfx.release()
             res._palette_sync()

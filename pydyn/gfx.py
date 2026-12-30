@@ -155,6 +155,7 @@ class Gfx:
         self._warned = False
         self._waiting = None               # the figures to be drawn together (see together)
         self._workers = 1
+        self._pages, self._keep_pages = {}, False          # the axes of the last page of each kind (_mplfast.Page)
 
     # ---------------------------------------------------------------- recording
     def figure(self, name=None, **kw):
@@ -318,17 +319,44 @@ class Gfx:
     def _write_files(self, fig, paths, then=lambda path: None):
         """Draws ``fig`` once and saves it as each of ``paths`` (the format is the extension); ``then(path)`` after each."""
         import matplotlib.pyplot as plt
-        from ._mplfast import ticks_once
+        from ._mplfast import fonts_once, ticks_once
         if not paths:
             return
-        mfig = self._render(fig)
-        try:
-            for path in paths:
-                with ticks_once(mfig):
-                    mfig.savefig(path, format=path.rpartition(".")[2])
-                then(path)
-        finally:
-            plt.close(mfig)
+        with fonts_once():
+            self._keep_pages = True
+            try:
+                mfig = self._render(fig)
+            finally:
+                self._keep_pages = False
+            try:
+                for path in paths:
+                    with ticks_once(mfig):
+                        mfig.savefig(path, format=path.rpartition(".")[2])
+                    then(path)
+            finally:
+                if not any(page.fig is mfig for page in self._pages.values()):
+                    plt.close(mfig)
+
+    #: the calls that leave nothing behind in the axes once their artists are taken away (Page.blank)
+    _PAGE_CALLS = {"subplot", "plot", "area", "title", "legend", "xlim", "ylim", "axis", "set_xlim", "set_ylim"}
+
+    def _kind_of_page(self, fig):
+        """What a figure must share with another to be drawn in its axes (the grid, the panels in it and the size), or None."""
+        if not self._keep_pages or not fig.calls or fig.calls[0][0] != "subplot" or any(c[0] not in self._PAGE_CALLS for c in fig.calls):
+            return None
+        grid = tuple(c[1] for c in fig.calls if c[0] == "subplot")
+        return (fig.size, fig.strip, bool(fig.name), grid) if len(set(grid)) == len(grid) > 1 else None
+
+    def release(self):
+        """Closes the figures whose axes are kept for the next page."""
+        if self._pages:
+            import matplotlib.pyplot as plt
+            for page in self._pages.values():
+                plt.close(page.fig)
+            self._pages.clear()
+
+    def __getstate__(self):
+        return {**self.__dict__, "_pages": {}}
 
     def _written_file(self, path):
         if self.ledger is not None:
@@ -413,7 +441,12 @@ class Gfx:
         import matplotlib
         matplotlib.use("Agg", force=False)
         import matplotlib.pyplot as plt
-        mf = plt.figure(figsize=fig.size)
+        sort = self._kind_of_page(fig)
+        page = None if sort is None else self._pages.get(sort)
+        if page is not None:
+            mf, panels = page.blank(), iter(page.axes)
+        else:
+            mf, panels = plt.figure(figsize=fig.size), None
         if fig.name:
             mf.suptitle(fig.name, fontsize=9)
         ax = None
@@ -422,7 +455,7 @@ class Gfx:
         for kind, a, kw in _fill_runs(fig.calls):
             if kind == "subplot":
                 nr, nc, k = a
-                ax = _long_cycle(mf.add_subplot(nr, nc, k))
+                ax = _long_cycle(mf.add_subplot(nr, nc, k) if panels is None else next(panels))
             elif kind == "axes":
                 ax = _long_cycle(mf.add_axes(list(a[0])))
             elif kind == "axis":
@@ -548,6 +581,9 @@ class Gfx:
                         ax.set_ylim(lim)
                 elif kind == "text":
                     ax.text(a[0], a[1], _text(a[2]), fontsize=7, **_place(kw))
+        if sort is not None and page is None:
+            from ._mplfast import Page
+            self._pages[sort] = Page(mf, list(mf.axes))
         for ax, side, x, y, st in open_ends:
             lo, hi = ax.get_xlim()
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
