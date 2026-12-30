@@ -516,11 +516,12 @@ def _align(a: DSeries, b: DSeries):
     return first, pad(a), pad(b)
 
 
-def _stop_without_common_date(a: DSeries, b: DSeries):
-    """align_.m stops where two series have no date in common (``insert``, ``+``, ``-``, ``*``, ``/``).  With ``replicate_dynare_bugs`` so does
-    pydyn; by default it fills with NaN, as Dynare does in ``[a, b]`` and ``merge``."""
-    if _replicate() and (b.init - a.init >= a.nobs or a.init - b.init >= b.nobs):
-        _fail("dseries::align: 'o' and 'p' dseries object must have at least one common date!")
+def _stop_without_common_date(a: DSeries, b: DSeries, advice=""):
+    """align_.m stops where two series have no date in common (``insert``, ``+``, ``-``, ``*``, ``/``), and so does pydyn (ruling of 30 December
+    2026).  ``[a, b]`` and ``merge`` fill with NaN in both."""
+    if b.init - a.init >= a.nobs or a.init - b.init >= b.nobs:
+        x, y = (f"{s.init} to {s.init + (s.nobs - 1)}" if s.nobs else "no dates" for s in (a, b))
+        _fail(f"dseries::align: 'o' and 'p' dseries object must have at least one common date! The first covers {x}, the second {y}.{advice}")
 
 
 def _combine(a: DSeries, b: DSeries, f):
@@ -865,7 +866,8 @@ def _insert(ds, p, position):
         _fail(f"dseries::insert: Variable(s) {', '.join(common)} already exist in dseries object!")
     if ds.init.freq != p.init.freq:
         _fail("dseries::insert: dseries objects must have common frequencies!")
-    _stop_without_common_date(ds, p)
+    _stop_without_common_date(ds, p, " Use [a, b], which fills the missing periods with NaN and puts the new variables last, or extend one of the "
+                                     "samples first.")
     pos = np.asarray(position, float).ravel()
     if pos.size > p.vobs or np.any(pos != np.floor(pos)) or np.any(pos < 1):
         _fail("dseries::insert: index out of bound")

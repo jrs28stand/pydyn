@@ -2021,7 +2021,8 @@ the number; `replicate_dynare_bugs=True` reproduces Dynare.
 Every command that reads the estimation results replaces `oo_.ms` by `A0`, `Aplus`, `Zeta`, `Q`: the log densities of
 `ms_compute_mdd` are gone after the next command, and `maxparams`, which Dynare's own code builds, never arrives. pydyn keeps both;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning comes only when a stored log density would be lost. Keeping `maxparams`
-gives no warning, although Dynare's `oo_.ms` has no such field.
+gives no warning, although Dynare's `oo_.ms` has no such field. A new `ms_estimation` drops the log densities in both modes, without a
+warning: they belong to the earlier estimation (ruled by Jacob on 30 December 2026).
 
 <a id="dynare-bug-ms-mean-center-ignored"></a>
 ## `ms_compute_mdd(use_mean_center)` ignored (`ms-mean-center-ignored`)
