@@ -2356,6 +2356,7 @@ The correction is in the likelihood and in the smoother, for the multivariate an
   `likelihood_first_period_occbin_update` above 1, and the bound of the likelihood that stops an evaluation early are corrected.
 * The nonlinear filters, the ensemble filter and the online sampler (pydyn's extension of `heteroskedastic_filter`) draw the state before the
   sample and then the shocks of period 1 with their own variances: nothing to correct. The skewed filter refuses the option.
+* `conditional_likelihood`, OccBin's inversion filter, and pydyn's ensemble and particle filters for OccBin do not use the option in any period.
 
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the variances of period 1 change the first prediction. Ruled by Jacob on
 30 December 2026.
