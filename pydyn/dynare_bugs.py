@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import sys
 import warnings
 from typing import NamedTuple
@@ -42,6 +43,24 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("ident-one-parameter-first-row",
+       "identification with one parameter: analysis.m sums a row vector to a single diag_chh, so ind_dREDUCEDFORM, "
+       "norm_dREDUCEDFORM and si_dREDUCEDFORM keep the first row of the reduced form Jacobian only"),
+    _b("ols-constant-rounded",
+       "parse_ols_style_equation.m takes a number that multiplies a series to text with num2str and back: dyn_ols, sur, "
+       "surgibbs, olsgibbs and the pooled estimators use it rounded to five significant digits (other numbers of the "
+       "equation to the six of the preprocessor's JSON output)"),
+    _b("gsa-negative-unstable-roots",
+       "gsa/stability_mapping.m sorts the roots of a draw by value, not by modulus, when they are all real: with a negative "
+       "explosive root an explosive draw is counted as indeterminacy"),
+    _b("var-expectation-parameter-index",
+       "var_expectation/update_parameters.m takes a parameter's index in M_.params as its value and drops the constant that "
+       "multiplies it (and keeps one term where a variable has several): the reduced form weights of an expression with a "
+       "parameter are wrong"),
+    _b("osr-discount-factor-blocks-order-3",
+       "a file with osr has the preprocessor's parameter optimal_policy_discount_factor, NaN until osr runs, and "
+       "k_order_perturbation refuses any NaN parameter: every stoch_simul at order 3 or with k_order_solver before it fails "
+       "(silently under noprint), although no equation of the model has the parameter"),
     _b("planner-objective-order2-wyu-kron",
        "evaluate_planner_objective.m at order 2 builds the cross term Wyu from kron(gu,gy) and kron(Gu,Gy) (u slow) next to "
        "Uy*gyu and Wy*Gyu (ghxu, y slow) and evaluates it on kron(yhat,u): with several shocks and several predetermined "
@@ -357,6 +376,10 @@ _LIST = [
        "Dynare's Fortran MEX files (k_order_simul, k_order_mean, folded_to_unfolded_dr, local_state_space_iteration_3 and _k) never free the "
        "memory of their tensors: every call makes the process larger; noted only, results are not affected (pydyn's build frees it)",
        noted=True),
+    _b("pac-mce-parameters-equations",
+       "pac.mce.parameters stops ('equations' undefined) when an exogenous variable with a parameter weight and a nonzero mean is in "
+       "the optimising part of the PAC equation; noted only: pydyn computes the growth neutrality correction as the sibling loops do, "
+       "in both modes", noted=True),
     _b("pac-evaluate-growth-sign",
        "print_expectations.m prints a negative growth coefficient with its sign and then subtracts it, and drops the sign of a first "
        "coefficient of -1, in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),
@@ -923,6 +946,7 @@ class _State:
     inside many numerical blocks; a DynareBugWarning raised there must still obey the user's filters, not those blocks')."""
     def __init__(self, seen, filters):
         self.seen, self.filters = seen, filters
+        self.passed = set()         # the messages that quiet_numerics has already let out in this run
 
 
 _CURRENT: contextvars.ContextVar = contextvars.ContextVar("pydyn_dynare_bug_run", default=None)
@@ -964,6 +988,58 @@ def message(bug, replicate):
                 f"(the default) leave replicate_dynare_bugs out or set it False{api.replace('=True', '=False')}.{ref}")
     return (f"{head} pydyn uses the corrected behaviour (the default). To reproduce Dynare's output use "
             f"pydyn.dynare(..., replicate_dynare_bugs=True){api}.{ref}")
+
+
+_HOLDING: contextvars.ContextVar = contextvars.ContextVar("pydyn_quiet_numerics", default=False)
+_PASSED_REGISTRY: dict = {}         # Python's once-per-location rule, outside a run
+
+
+@contextlib.contextmanager
+def quiet_numerics():
+    """Silence a block's numerical noise (RuntimeWarnings, singular-matrix messages) without swallowing what is meant for
+    the user: a UserWarning (DynareBugWarning and pydyn's notices are ones) or a ParallelFallbackWarning raised in the block
+    is held and issued when the block ends, under the filters in force then (inside a run: those in force when the run
+    began), once per run and text. Use it instead of ``catch_warnings`` + ``simplefilter("ignore")`` around any work that
+    can reach a user message."""
+    if _HOLDING.get():                  # the block around this one holds the messages and issues them
+        yield
+        return
+    from scipy.optimize import OptimizeWarning
+    from ._parallel import ParallelFallbackWarning
+    from .reflapack import OctaveSingularWarning
+    held, per_line, pid = {}, {}, os.getpid()
+
+    def hold(message, category, filename, lineno, file=None, line=None):
+        if os.getpid() != pid:          # a worker process forked inside the block: nobody would read ``held`` there
+            sys.stderr.write(warnings.formatwarning(message, category, filename, lineno, line))
+            return
+        key = (category, str(message))
+        if key not in held:
+            n = per_line[(filename, lineno)] = per_line.get((filename, lineno), 0) + 1
+            if n <= 20:                 # one text per draw, with numbers in it, must not print for every draw
+                held[key] = (message, filename, lineno)
+
+    token = _HOLDING.set(True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            warnings.filterwarnings("always", category=UserWarning)
+            warnings.filterwarnings("always", category=ParallelFallbackWarning)
+            warnings.filterwarnings("ignore", category=OctaveSingularWarning)
+            warnings.filterwarnings("ignore", category=OptimizeWarning)
+            warnings.showwarning = hold
+            yield
+    finally:
+        _HOLDING.reset(token)
+        state = _CURRENT.get()
+        for (category, text), (message, filename, lineno) in held.items():
+            if state is None:
+                warnings.warn_explicit(message, category, filename, lineno, registry=_PASSED_REGISTRY)
+            elif (category, text) not in state.passed:
+                state.passed.add((category, text))
+                with warnings.catch_warnings():
+                    warnings.filters[:] = state.filters
+                    warnings.warn_explicit(message, category, filename, lineno, registry=None)
 
 
 def warn_outer(text, category, stacklevel=2, key=None):

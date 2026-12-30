@@ -4,7 +4,8 @@ matlab_extra_*: the 376 cases of JDyn's review of pydyn's interpreter; pydyn_ext
 further cases; pydyn_nd_*: N-dimensional arrays; pydyn_rng_*: Octave's rand/randn/randi/randperm/rng (same
 format; every case seeds the generators first); pydyn_blk1_*: Dynare's dates class (Octave with Dynare's dseries code,
 reference/matlab_octave_cases/r_blk1.m), corr and the libm functions.  Each snippet sets ``r``; Octave's ``double(r)`` is stored (char results
-as character codes, failures as 'ERROR: ...').  pydyn must either give Octave's value (an Octave
+as character codes, failures as 'ERROR: ...').  pydyn_int: integer classes, distribution functions, interp1, rcond (Octave with
+the statistics package).  pydyn must either give Octave's value (an Octave
 error must be a MatlabError) or refuse with Unsupported: never a different value, never a raw
 Python exception.
 """
@@ -27,7 +28,8 @@ SETS = {"matlab_extra": ("matlab_extra_cases.txt", "matlab_extra.mat"),
         "pydyn_gfx": ("pydyn_gfx_cases.txt", "pydyn_gfx.mat"),
         "pydyn_char": ("pydyn_char_cases.txt", "pydyn_char.mat"),
         "pydyn_struct": ("pydyn_struct_cases.txt", "pydyn_struct.mat"),
-        "pydyn_rv": ("pydyn_rv_cases.txt", "pydyn_rv.mat")}
+        "pydyn_rv": ("pydyn_rv_cases.txt", "pydyn_rv.mat"),
+        "pydyn_int": ("pydyn_int_cases.txt", "pydyn_int.mat")}
 
 
 def _load(name):
@@ -58,6 +60,10 @@ def _text(x):
 
 def _same(got, want):
     """Octave's double(r) against pydyn's r (char results compared by character code)."""
+    if isinstance(got, M.IntV):
+        got = got.value
+    if type(got) is M.DatesV:                                    # Octave's double(dates): year + (period - 1) / frequency
+        got = got.time.astype(float).reshape(-1, 1) / got.freq - 1 / got.freq
     if getattr(got, "obj_kind", None) == "char matrix":          # pydyn.mlchar.CharMat: by character code, with its shape
         w = np.atleast_2d(np.asarray(want, float))
         return got.a.shape == w.shape and bool(np.all(got.a == w)), f"{got.a!r} vs Octave {want!r}"
@@ -102,7 +108,7 @@ def test_refusals_are_few():
     review, mostly functions pydyn does not provide)."""
     refused = 0
     for name, k in PARAMS:
-        if name in ("pydyn_nd", "pydyn_rng", "pydyn_blk1", "pydyn_struct"):
+        if name in ("pydyn_nd", "pydyn_rng", "pydyn_blk1", "pydyn_struct", "pydyn_int"):
             continue
         try:
             M.run(DATA[name][0][k])
@@ -250,3 +256,16 @@ def test_struct_array_refusals_are_the_documented_ones():
         except M.MatlabError:
             pass
     assert refused <= 2
+
+
+def test_int_refusals():
+    """pydyn_int: the integer matrix product (an Octave error too), disp as a value and sqrt of an integer."""
+    refused = []
+    for k, code in enumerate(DATA["pydyn_int"][0]):
+        try:
+            M.run(code)
+        except M.Unsupported:
+            refused.append(code)
+        except M.MatlabError:
+            pass
+    assert len(refused) <= 4, refused

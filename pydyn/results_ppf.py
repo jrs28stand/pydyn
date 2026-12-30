@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .matlab import Cell, Struct, Unsupported, farr, _F
 from .model import with_skewness
 
@@ -168,8 +169,7 @@ class PriorPosteriorFunctionMixin:
             return None
         self.pull()
         self._estimation_order({}, "estimation")          # dynare_estimation_init: estimation works at order 1
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             # only the priors and the estimated parameters' layout are used: a placeholder sample stands in for the data
             # that the (later) estimation statement reads
             dummy = {v: np.ones(10) for v in self.model.varobs}

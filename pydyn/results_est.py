@@ -21,7 +21,7 @@ import numpy as np
 
 from . import matlab as _ml
 from . import options as _opt
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
 from .samplers import SamplerError as _SamplerError
@@ -172,7 +172,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for v in m.exo_names:
             s[v] = R.col(res.SmoothedShocks[v])
         self.set_oo("SmoothedShocks", s)
-        if getattr(self, "_H_matrix", False) and not res.SmoothedMeasurementErrors:         # M_.H is not the scalar 0
+        # store_smoother_results.m: unless M_.H is the scalar 0 (zeros(1, 1) equals 0; a larger zero matrix does not)
+        zero_h = len(res.varobs) > 1 and getattr(m, "_me_declared", False)
+        if (getattr(self, "_H_matrix", False) or zero_h) and not res.SmoothedMeasurementErrors:
             s = R.rstruct("oo_.SmoothedMeasurementErrors")
             for v in res.varobs:
                 s[v] = R.col(np.zeros(res.nobs))
@@ -284,8 +286,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             params0 = m.params
             if m.estimated_entries():
                 from .estimation import Estimation
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics():
                     e0 = Estimation(m)
                 params0 = e0.calibration(e0.x0)["params"]
             self._estimation_init_steady_from_logged("calib_smoother", params0)
@@ -295,8 +296,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         occ = self._occbin_run_options("calib_smoother")
         kw = self._parameter_set(self.opt("parameter_set", None), "calib_smoother")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **kw, **({} if occ is None else {"occbin": occ}))
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
             raise self._smoother_info_error("calib_smoother", exc) from None
@@ -342,8 +342,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not len(m.Skew_e) or self._opt_scalar("kalman_algo") == 5:      # (dynare_estimation_init.m stops otherwise)
             self.update_csn("estimation")                                  # dynare_estimation_1.m: set_all_parameters
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
             raise self._smoother_info_error("estimation", exc) from None
@@ -567,8 +566,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("dr", self._discretionary_dr(self._discretionary_solution(self._qz())))
             self._set_restrict_fields()
             return
-        sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
-        self.set_oo("dr", self._make_dr(sol, sol.as_dr(), 1, self._qz()))
+        if self.opt_flag("k_order_solver"):             # resol.m: k_order_pert.m at order 1, with its g_0 and g_1
+            _, dr, sol, exc = self._resol(1)
+            if exc is not None:
+                raise self._info_error("resol", exc) from None
+        else:
+            sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
+            dr = sol.as_dr()
+        self.set_oo("dr", self._make_dr(sol, dr, 1, self._qz()))
         self._set_restrict_fields()
 
     # ------------------------------------------------------------------ estimation
@@ -702,6 +707,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         first_obs_nan = fo is None or (np.ndim(fo) == 0 and fo != fo)
         params0 = np.array(self.model.params, float)
         self._resampling_of_statement(st)
+        self._say_sample_options_unused(st)
         try:
             out = self._st_estimation_run(st)
             self._keep_declared_parameters(params0)
@@ -758,6 +764,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                        "write options_.particle.resampling.status.systematic = true; before that command", UserWarning)
             return None
         return "systematic" if re.search(ask, found[mine]) else None
+
+    def _say_sample_options_unused(self, st):
+        """With the ``data`` command makedataset.m takes the sample from that command alone."""
+        given = [k for k in ("first_obs", "nobs") if k in (st.get("options") or {})]
+        if given and self.model.declared.dataset and not self.opt("datafile", None):
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation({', '.join(given)}): no effect with the data command, in Dynare 7.2 or in pydyn: give "
+                       "first_obs, last_obs or nobs in data(...)", UserWarning)
 
     def _keep_declared_parameters(self, params0):
         """dynare_estimation_1.m leaves M_ = set_all_parameters(xparam1, estim_params_, M_): only the estimated parameters change.  Those
@@ -898,8 +912,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 if particle:
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
@@ -1040,10 +1053,23 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         early = mode is None and not smc and not dime and not slice_prior and not particle
         self._est_left["early"] = early or particle
         load_mh = bool(self.opt_flag("load_mh_file")) and not smc and not dime
+        given = st.get("options") or {}
+        asked = [k for k in ("mh_replic", "load_mh_file") if given.get(k) not in (None, False, 0, "0")]
+        if early and asked and not mh_prior_start and est.prior.is_bayesian:
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation({', '.join(asked)}): no Metropolis chain is run, in Dynare 7.2 or in pydyn: with mode_compute=0 "
+                       "and no mode_file the run ends after the smoother. Give mode_file=, or a mode_compute other than 0",
+                       UserWarning)
         if (mh_replic > 0 or smc or dime or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
+            if mh_replic > 0 and mode_file and not (smc or dime or slice_prior) and getattr(mode, "hessian", None) is not None \
+                    and not est.options.get("cova_compute", True) and not load_mh \
+                    and est.options.get("posterior_sampling_method") != "slice" \
+                    and est.options.get("mcmc_jumping_covariance") in (None, "hessian"):
+                from .dynare_bugs import warn_outer
+                warn_outer("estimation: with cova_compute=0 Dynare 7.2 does not start the Metropolis chain (\"MCMC cannot start\"); "
+                           "pydyn takes the Hessian of the mode_file for the proposal and goes on", UserWarning)
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics():
                     mc = self._run_chains(est, mode)
                     if (smc or dime) and self.opt_flag("smc_posterior_mode_estimation"):
                         self._smc_mode_only(est, mc, old_dr, mc_)
@@ -1163,8 +1189,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._partial_dr(old_dr)
             else:
                 try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
+                    with quiet_numerics():
                         res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
                                      **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
@@ -1289,8 +1314,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         cs = self.opt("forecasts.conf_sig", 0.9)
         self._note_linear_forecast("estimation(forecast=...)")
         try:
-            with warnings.catch_warnings(), linear_rules(self.model):
-                warnings.simplefilter("ignore")
+            with quiet_numerics(), linear_rules(self.model):
                 fc = forecast_at(self.model, smoothed=res, horizon=horizon, conf_sig=float(cs), var_list=list(var_list))
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
@@ -1505,8 +1529,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if occ is not None and horizon:
             raise R.ResultsError("estimation: posterior forecasts of an OccBin model are not supported by pydyn.dynare()")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 from .optimal_policy import is_discretionary
                 disc = is_discretionary(m)
                 for b in range(B):
@@ -1607,8 +1630,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not horizon:
             return
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 pf = posterior_forecast(est, params=params, rng=self.rng, horizon=horizon, var_list=list(var_list),
                                         mh_conf_sig=mcs, smoothers=smoothers, keep_draws=True)
         except (SmootherError, NotImplementedError, ValueError) as exc:
@@ -1981,8 +2003,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: {msg}", matlab_message=msg)
         self._particle_init_fval = None
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # the objective (minus the log posterior kernel), as initial_estimation_checks.m keeps it in fval: one
                 # evaluation only (a second one would draw a second nonlinear_filter_initialization=2 simulation)
                 fval, code, _ = est.objective(np.asarray(est.x0, float))
@@ -2009,8 +2030,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         try:
             theta0 = est.x0 if not mode_file else est.mode_file_start(mode_file)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 fval = est.objective(np.asarray(theta0, float))[0]
         except Exception as exc:                     # noqa: BLE001 - a by-product of the checks
             raise R.ResultsError(f"estimation: the likelihood at the initial parameters cannot be computed: {exc}") from None
@@ -2047,8 +2067,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         params = np.asarray(cal["params"], float)
         for k in range(2):        # dynare_estimation_init.m, then check_steady_state_changes_parameters.m
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics():
                     ys, _ = steady_state(m, params=params.copy(), exo=xs)
             except SteadyStateError as exc:
                 if k:                 # check_steady_state_changes_parameters ignores info: oo_.steady_state stays
@@ -2068,8 +2087,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .steady import steady_state
         R = _R()
         m = self.model
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             cal = est.calibration(est.x0 if theta0 is None else theta0, correlation_me=True)
             xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
             ys, _ = steady_state(m, params=np.asarray(cal["params"], float).copy(), exo=xs)
@@ -2091,8 +2109,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("prior", s)
             return
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 est = Estimation(m)
             self._steady_at_init(est)
         except Exception:                       # a by-product here; the smoother does not need it
@@ -2240,8 +2257,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         dsge_var_likelihood.m)."""
         R = _R()
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 est._dsge_var_minus_loglik(np.asarray(theta, float))
         except Exception as exc:
             raise R.ResultsError(f"estimation: the DSGE-VAR likelihood is not defined at the posterior mode ({exc})") from None
@@ -2344,8 +2360,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .options import linear_rules
         self._note_linear_forecast("forecast")
         try:
-            with warnings.catch_warnings(), linear_rules(m):
-                warnings.simplefilter("ignore")
+            with quiet_numerics(), linear_rules(m):
                 fc = forecast(m, list(st.get("symbol_list") or []) or None, periods=periods, order=order,
                               pruning=self.opt_flag("pruning"), rng=self.rng, dr=rules, y0=y0,
                               conf_sig=float(self.opt("forecasts.conf_sig", 0.9)), replic=int(self.opt("forecast_replic", 1000)),
@@ -2400,8 +2415,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"{what}: {msg}", matlab_message=msg)
         from .estimation import Estimation, EstimationError
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 if getattr(self.model, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     est = OccbinEstimation(self.model, occbin=self._occbin_run_options("estimation"),
@@ -2435,8 +2449,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not run:
             return kw
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 res = smooth(self.model, **kw)
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
             raise self._smoother_info_error(kind, exc) from None
@@ -2560,8 +2573,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if ft is not None:
             self._sd_forecast(st, res, ft, ps)
         else:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0),
                                          forecast_periods=ahead)
             z = sd.z
@@ -2745,8 +2757,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               "squeeze_shock_decomposition: set it before the first initial_condition_decomposition")
         res = self._decomposition_smoother(kind)
         self._sd_initial_date = self._decomp_initial_date(res)       # options_.initial_date: the dates of the figures and xls
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             icd = initial_condition_decomposition(self.model, res, forecast_periods=ahead)
         z = icd.z
         if self.opt_flag("initial_condition_decomp.with_epilogue"):
@@ -2801,8 +2812,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             params = kw["estimation"].calibration(kw["theta"])["params"] if "theta" in kw else None
             augment, zss = self._epilogue_augment(params=params)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 qz = self.opt("qz_criterium", None)                   # (check and stoch_simul leave it empty)
                 rt = realtime_shock_decomposition(self.model, epilogue=augment,
                                                   _qz_unset=qz is None or np.size(qz) == 0, **kw)
@@ -3021,8 +3031,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if hv.ndim == 2 and hv.shape[1] > 1:
             hv = hv[:, -1]
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 u0 = None
                 es = self.oo_.get("exo_simul")
                 if isinstance(es, (int, float, np.number)):      # a 1x1 assignment (one shock, one period)
@@ -3120,8 +3129,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if dynare_bug("planner-objective-det-shocks-empty-exo-simul", getattr(m, "_replicate_dynare_bugs", False), m):
                 raise R.ResultsError("evaluate_planner_objective: oo_(1,_): out of bound 0 (dimensions are 0x0)")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # osr.run: options_.osr.maxit / options_.osr.tolf (deprecated, also when a MATLAB line of the .mod file sets
                 # them) become 'MaxIter' / 'TolFun' of optim_opt, written with num2str
                 maxit_, tolf_ = self.opt("osr.maxit"), self.opt("osr.tolf")
@@ -3609,8 +3617,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             p0 = m.params.copy()
             if truth(args[0]):                              # check_flag (task) 1: check.m's solution
                 try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
+                    with quiet_numerics():
                         sol = first_order(m, qz_criterium=self._qz(), aim=False)
                     dr, exc, p = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=sol.steady_state), None, sol.params
                 except (_BlanchardKahnError, _SteadyStateError, LoglinearError) as e_:

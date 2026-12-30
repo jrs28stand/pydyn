@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 from . import gsa as _g
+from .dynare_bugs import dynare_bug
 from .matlab import MatlabError
 
 _BLUE, _RED, _GREEN, _SHADE = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 0.75, 0.0), (0.7, 0.8, 1.0)
@@ -175,7 +176,7 @@ class StabilityMixin:
             if info == 0:
                 stable[j] = True
                 solved = j if solved is None else solved
-                egg_cols[j] = _g.octave_sort(s.eig)[0]
+                egg_cols[j] = self._sorted_roots(s.eig)
                 nd = egg_cols[j].size
                 if prep:
                     T.append(np.hstack([s.G[self.order_var][:, self.state_var], s.H[self.order_var]]))
@@ -187,7 +188,7 @@ class StabilityMixin:
             if eig is None:
                 wrong[j] = True
                 continue
-            egg_cols[j] = e = _g.octave_sort(eig)[0]
+            egg_cols[j] = e = self._sorted_roots(eig)
             nd = e.size
             if np.any(np.isnan(e[:nspred])):
                 wrong[j] = True
@@ -204,6 +205,17 @@ class StabilityMixin:
             egg[:, j] = np.nan if e is None else (e if cplx else np.real(e))
         return {"stable": stable, "wrong": wrong, "indeterm": indeterm, "restriction": restriction, "infox": infox, "egg": egg, "yys": yys,
                 "T": np.stack(T, axis=2) if T else None, "prep": prep}
+
+    def _sorted_roots(self, eig):
+        """The column of ``egg`` for one draw: the roots by modulus, the infinite ones last.  Dynare's ``sort`` orders a vector
+        of real roots by value, so that a negative explosive root comes first and the draw is taken for indeterminacy."""
+        by_value = _g.octave_sort(eig)[0]
+        with np.errstate(invalid="ignore"):
+            out = by_value[np.lexsort((np.angle(by_value), np.abs(by_value)))]
+        if not np.array_equal(out, by_value, equal_nan=True) and dynare_bug(
+                "gsa-negative-unstable-roots", getattr(self.m, "_replicate_dynare_bugs", False), self.m):
+            return by_value
+        return out
 
     def stability_mapping(self):
         """``x0 = stability_mapping(...)``: returns the parameter vector, None where Dynare returns []."""

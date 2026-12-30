@@ -27,7 +27,7 @@ import warnings
 import numpy as np
 
 from .matlab import Struct, _F, farr
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 
 
 def _R():
@@ -352,8 +352,7 @@ class PriorMixin:
                 v = v[np.isfinite(v)]
                 return int(v.max()) if v.size else default
             rows = max(_num("first_obs", 1), 1) - 1 + max(2, _num("nobs", 0))       # makedataset.m reads no data: any first_obs runs
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # the priors do not depend on the data (``prior`` runs without a datafile): a placeholder sample builds the object
                 est = Estimation(m, data=np.zeros((rows, len(m.varobs)))) if m.varobs else Estimation(m)
         except EstimationError as exc:
@@ -361,8 +360,7 @@ class PriorMixin:
                 raise R.ResultsError(f"{command}: {exc}") from None
             # these commands do not run dynare_estimation_init: its check of qz_criterium does not apply, the value is used as set
             qz = self.opt("qz_criterium")
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 est = Estimation(m, data=np.zeros((rows, len(m.varobs))), qz_criterium=None) if m.varobs else Estimation(m, qz_criterium=None)
             est.options["qz_criterium"] = float(qz)
         except NotImplementedError as exc:
@@ -515,8 +513,7 @@ class PriorMixin:
                             irfs[m.exo_names[i]][:, :, it] = y
         if want_moments:
             from .posterior_moments import prior_moments_distribution
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 pm = prior_moments_distribution(est, params=params, var_list=list(m.orig_endo_names), each=one_irf,
                                                 rules=rules) if len(params) else None
             solved = len(params) if one_irf is not None else 0
@@ -682,8 +679,7 @@ class PriorMixin:
         flag = est.options.get(key)
         est.options[key] = None             # the list is options_.varlist (set by the estimation command), not a consider_* choice
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 shared = self.__dict__.pop("_prior_shared", None)
                 rules = None if shared is None else shared.lookup(est)
                 pm = prior_theoretical_moments(

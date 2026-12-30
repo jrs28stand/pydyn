@@ -20,7 +20,7 @@ from .dates import Date as _Date
 from . import extended_path as _ep
 from . import extended_path_stoch as _sep
 from . import matlab as _ml
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -248,8 +248,7 @@ class ExtendedPathMixin:
             raise Unsupported("ep.use_first_order_solution_as_initial_guess with loglinear", "function")
         qz = self._qz()
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 sol = first_order(m, ys=np.asarray(ss, float), params=m.params.copy(), qz_criterium=qz)
         except (BlanchardKahnError, SteadyStateError) as exc:
             code = int(getattr(exc, "info", (0,))[0]) if getattr(exc, "info", None) else 0
@@ -302,8 +301,7 @@ class ExtendedPathMixin:
         if hybrid_order > 2 and not kos:
             raise MatlabError("You need to set k_order_solver for order>2")                 # stochastic_solvers.m
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 kw = dict(ys=np.asarray(live["ss"], float), params=m.params.copy(), Sigma_e=np.asarray(m.Sigma_e, float))
                 if hybrid_order == 2:
                     dr = order2_rules(m, solver="korder" if kos else None, **kw)

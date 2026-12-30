@@ -587,6 +587,16 @@ Measured with a model of 14 equations, 8 states and 5 shocks (`FV2011`, 100 peri
 level and every bit of the results is the same. There is no `replicate_dynare_bugs` switch and no warning. A library built before 24 December
 2026 has to be rebuilt; `tests/test_korder_memory.py` shows whether it was.
 
+<a id="dynare-bug-pac-mce-parameters-equations"></a>
+## `pac.mce.parameters` stops on a parameter-weighted exogenous variable (`pac-mce-parameters-equations`) - noted, Dynare stops
+
+With `pac.bgp.set(<model>, <equation>, x, true)` for an exogenous variable `x` that is multiplied by a parameter inside the optimising part of
+a PAC equation under model consistent expectations, `+pac/+mce/parameters.m` (line 84) reads `equations.(eqtag)`, a variable that does not
+exist there, and stops with `'equations' undefined` (Octave 8.4). The sibling loops of the same file, and `pac.update.parameters`, use
+`pacmodel.<part>.scaling_factor`. pydyn does the same here, in both modes: there is no Dynare result to reproduce, so there is no
+`replicate_dynare_bugs` switch and no warning. The growth neutrality correction is then the one without the flag, less `k*weight` for `x`.
+Found by the second review; same id as in JDyn.
+
 <a id="dynare-bug-pac-evaluate-growth-sign"></a>
 ## PAC evaluator: sign of growth terms (`pac-evaluate-growth-sign`) - noted, not applicable
 
@@ -2722,3 +2732,52 @@ does not change, and the solver stops: `Simulation terminated with periodic solu
 pydyn always gives up the last binding period in which the relax condition holds. In 300 random simulations with `relax rn-r>1e-14` Dynare's rule
 finds no solution in 6, pydyn's in none; where both have one it is the same, and it is that of the search without `curb_retrench`.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`.
+
+<a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
+## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)
+
+For a file with `osr` anywhere the preprocessor adds the parameter `optimal_policy_discount_factor`, which stays NaN until `osr` runs.
+`k_order_perturbation` refuses any NaN parameter, so every `stoch_simul(order=3)` before it (and every command with
+`k_order_solver`) fails: "M_.params contains NaN or Inf", and nothing at all under `noprint`. The parameter is in no equation of the
+model. Octave 8.4 / Dynare 7.2 on a three-equation model with `stoch_simul(order=3,pruning,noprint,irf=5)` followed by `osr;`:
+no `oo_.irfs`. `options_.k_order_solver` then stays 1, so the next `stoch_simul(order=1,periods=200)` fails in the same way and
+leaves no `oo_.endo_simul`. pydyn solves; only this parameter is exempt, any other NaN parameter still stops.
+`replicate_dynare_bugs=True` reproduces Dynare, the later order-1 command included. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-var-expectation-parameter-index"></a>
+## `var_expectation` with a parameter in the expression (`var-expectation-parameter-index`)
+
+`+var_expectation/update_parameters.m` sets `alpha(...) = expr.params(...)`: the index of the parameter in `M_.params` becomes the weight,
+and `expr.constants` (the number that multiplies the parameter, with its sign) is dropped. Octave 8.4 / Dynare 7.2, `w = 0.25` the fifth
+parameter, a VAR with `a=.7 b=.1; c=.2 d=.5`, `beta=.95`: `expression = w*x + 2*y`, horizon 1, gives the weights 3.705, 1.425 (right:
+0.54625, 0.97375); `x - w*y`, horizon 2:4, gives 3.8193, 2.5939 (right: 0.88239, 0.16400). A variable with two terms (`w*y - y`) keeps
+one of them for the same reason. pydyn takes `expr.constants .* M_.params(expr.params)` and adds the terms of a variable;
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-gsa-negative-unstable-roots"></a>
+## Stability mapping with negative unstable roots (`gsa-negative-unstable-roots`)
+
+`+gsa/stability_mapping.m` (lines 295 and 316) takes `egg(:,j) = sort(dr_.eigval)` and calls a draw without a solution indeterminate
+if `abs(egg(nspred+1,j)) <= qz_criterium`. MATLAB and Octave sort a real vector by value, so negative explosive roots come before the
+stable ones. Octave 8.4 / Dynare 7.2 on `x = rho*x(-1)+e` with `rho` uniform on (0.1, 1.9), `y(+1) = -3*y+a+x`,
+`z(+1) = -4*z+b`: every draw with `rho > 1` is explosive, and Dynare counts all of them as indeterminacy. pydyn sorts by modulus
+(infinite roots of either sign last); the columns of `egg` in `<fname>_prior.mat` / `_mc.mat` are in that order too.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-ols-constant-rounded"></a>
+## Constants in an equation to be estimated are rounded (`ols-constant-rounded`)
+
+`parse_ols_style_equation.m` moves a term such as `0.123456789*x` to the left hand side with `str2double(num2str(value))`, and
+`num2str` keeps five significant digits (0.12346). `dyn_ols`, `sur`, `surgibbs`, `olsgibbs`, `pooled_ols` and `pooled_fgls` all read
+their equations with it. The syntax tree of the preprocessor's JSON output already holds every number to six significant digits,
+so a constant term such as `3.14159265` is 3.14159 there. Octave 8.4 / Dynare 7.2, `y = 0.123456789*x + c*u` with `y` built as
+`0.123456789*x + 2*u` and `x` of the order of 1e4: `c` = 1.9575666 (right: 2). pydyn uses the numbers as written; `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on
+30 December 2026.
+
+<a id="dynare-bug-ident-one-parameter-first-row"></a>
+## `identification` with one parameter keeps one row of the reduced form (`ident-one-parameter-first-row`)
+
+In `+identification/analysis.m` `diag_chh = sum(si_dREDUCEDFORM(:,ind1)'.*temp1)'` is meant to sum down the columns. With one
+parameter the product is a row vector and `sum` adds its elements: `diag_chh` is one number, `find(diag_chh)` is 1, and
+`ind_dREDUCEDFORM`, `si_dREDUCEDFORM` (and with it `norm_dREDUCEDFORM` and the normalised sensitivities) keep the first row of the
+reduced form only. pydyn keeps every row; `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.

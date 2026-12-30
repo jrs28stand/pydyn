@@ -17,6 +17,7 @@ import numpy as np
 
 from . import matlab as _ml
 from . import reflapack
+from .dynare_bugs import quiet_numerics
 from .matlab import farr
 
 _BAR = "=" * 80
@@ -112,8 +113,7 @@ def run(res):
     kept = m.params.copy()
     failed = False
     try:
-        with warnings.catch_warnings(), np.errstate(all="ignore"):
-            warnings.simplefilter("ignore")
+        with quiet_numerics(), np.errstate(all="ignore"):
             ys, params = steady_state(m, params=m.params.copy(), guess=np.asarray(res._ss_start(), float).ravel(), exo=x,
                                       solve_algo=int(res.opt("solve_algo", 4)), maxit=int(res.opt("steady.maxit", 50)),
                                       check=not res.opt_flag("steady.nocheck"))
@@ -212,8 +212,7 @@ def run(res):
                 problematic(bad[:, 1], bad[:, 0], kind == "dynamic")
 
     # ------------------------------------------------------------------ static Jacobian, block by block under block
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
+    with quiet_numerics(), np.errstate(all="ignore"):
         static = np.asarray(m.static_jac(ys, x, params))
     n = len(endo)
     blocks = [(np.arange(n), np.arange(n))]
@@ -254,8 +253,7 @@ def run(res):
             "MODEL_DIAGNOSTICS:  is missing. The problem often derives from Walras Law.")
 
     # ------------------------------------------------------------------ dynamic Jacobian
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
+    with quiet_numerics(), np.errstate(all="ignore"):
         yy = np.tile(ys, 3)
         g1 = np.asarray(m.dynamic_jac(yy, x, params, ys))
         hessian = None
