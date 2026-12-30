@@ -711,13 +711,19 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
                                Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
 
 
-def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
+def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1, forecast_periods=None):
     """OccBin shock decomposition at ``theta`` (occbin.shock_decomposition): see
     :func:`pydyn.occbin_filter.occbin_shock_decomposition`."""
     sm = self.occbin_smoother(theta) if smoother_result is None else smoother_result
     ob = self.occbin_at(theta)
     m = self.model
-    return _of.occbin_shock_decomposition(sm, ob.P, ob.Q, m.endo_names, m.exo_names, tinit=tinit)
+    if forecast_periods is None:                   # the setting of the .mod file, which this decomposition refuses
+        from .forecast_decomp import forecast_periods as number
+        from .options import matlab_option
+        ahead = number(matlab_option(m, "shock_decomp.forecast_periods"))
+    else:
+        ahead = forecast_periods
+    return _of.occbin_shock_decomposition(sm, ob.P, ob.Q, m.endo_names, m.exo_names, tinit=tinit, forecast_periods=ahead)
 
 
 def _occbin_smoother_unconditional(self, theta):

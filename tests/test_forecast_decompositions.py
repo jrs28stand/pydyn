@@ -293,13 +293,37 @@ def test_skewed_shocks(tmp_path):
     np.testing.assert_allclose(a.z, b.z, rtol=0, atol=1e-12)
 
 
-def test_occbin_is_refused():
+def test_occbin_is_refused_and_rows_of_nan_work(tmp_path):
+    import shutil
     from types import SimpleNamespace
+    from test_occbin_estimation import REF, OccbinEstimation, ref
     from pydyn.occbin_filter import occbin_shock_decomposition
     with pytest.raises(NotImplementedError, match="rows of NaN"):
         occbin_shock_decomposition(None, None, None, [], [], forecast_periods=4)
     with pytest.raises(NotImplementedError, match="OccBin"):
         smoother.shock_decomposition(SimpleNamespace(), _occbin_result(), init_state=0, forecast_periods=4)
+    text = (REF / "occest_nkm.mod").read_text()
+    solo = text[:text.index("\nestimation(")] if "\nestimation(" in text else text
+    with pytest.raises(ResultsError, match="not supported in a model with occbin_constraints"):
+        run(tmp_path / "r", solo + "\n" + SET + "shock_decomposition(parameter_set=calibration, nograph);\n")
+    shutil.copy(REF / "occest_nkm.mod", tmp_path)
+    (tmp_path / "s.mod").write_text(text + "\n" + SET)
+    theta, data = ref("occest_nkm_smoother")["x0"], np.atleast_2d(ref("occest_nkm_lik")["data"].T).T
+    out = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for name, d in (("occest_nkm", data), ("occest_nkm", np.vstack([data, np.full((N, data.shape[1]), np.nan)])), ("s", data)):
+            m = pydyn.Model(pydyn.run_preprocessor(str(tmp_path / f"{name}.mod")))
+            e = OccbinEstimation(m, data={v: d[:, j] for j, v in enumerate(m.varobs)}, nobs=len(d), first_obs=1)
+            sm = e.occbin_smoother(theta)
+            if name == "s":
+                with pytest.raises(NotImplementedError, match="rows of NaN"):
+                    e.occbin_shock_decomposition(theta, sm)
+            else:
+                out.append(e.occbin_shock_decomposition(theta, sm)["decomp"].z)
+    T = len(data)
+    assert out[1].shape[2] == T + N and np.abs(out[1][:, -1, T:]).max() > 1e-4
+    np.testing.assert_allclose(out[1][:, :, :T], out[0], atol=1e-10)
 
 
 def _occbin_result():

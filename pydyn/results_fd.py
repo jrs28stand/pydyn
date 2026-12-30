@@ -43,9 +43,15 @@ class ForecastDecompMixin:
         from .forecast_decomp import forecast_periods
         s = self.options_.get("shock_decomp")
         try:
-            return forecast_periods(s.get("forecast_periods") if isinstance(s, Struct) else None)
+            ahead = forecast_periods(s.get("forecast_periods") if isinstance(s, Struct) else None)
         except ValueError as exc:
             raise _R().ResultsError(f"{kind}: {exc}") from None
+        if ahead and getattr(self.model, "occbin_constraints", None):
+            raise _R().ResultsError(f"{kind}: options_.shock_decomp.forecast_periods is not supported in a model with occbin_constraints: "
+                                    "these commands are linear, and the regimes after the sample would have to be worked out. In "
+                                    "Python, append rows of NaN to the data and use OccbinEstimation.occbin_smoother and "
+                                    "occbin_shock_decomposition")
+        return ahead
 
     def _sd_forecast_inputs(self, ft):
         """The forecasts shock_decomposition.m looks up before the smoother (errors as in Dynare)."""
