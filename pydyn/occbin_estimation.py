@@ -26,6 +26,7 @@ from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
+from .dynare_bugs import dynare_bug
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
@@ -39,6 +40,10 @@ _LOGLINEAR_REFUSAL = (
                     "with stoch_simul(loglinear) then occbin_solver: a surprise shock of 0.02 gives error_flag 313 where the level model "
                     "solves; with a shock of -0.5 the simulation 'solves' but returns a mixture of level and log quantities (the multiplier "
                     "lb jumps to 85.3 against 0.70 in levels, 0.0082 steady state in levels but -4.81 logged)")
+
+
+class SlowRouteWarning(UserWarning):
+    """A filter runs in Python where compiled code exists: the same result, more slowly."""
 
 
 class OccbinEstimation(Estimation):
@@ -166,6 +171,8 @@ class OccbinEstimation(Estimation):
             self.obc_order = _op.parse_order(native.get("obc_order", 1) if obc_order is None else obc_order)
             if self.obc_order == 3:
                 raise NotImplementedError("obc_order=3 is not available with obc_filter='enkf'")
+            if self.obc_order == 1 and ("obc_enkf_start_periods" in native or "obc_enkf_start_periods" in given):
+                raise ValueError("obc_enkf_start_periods needs obc_order=2: at order 1 the ensemble starts from the exact distribution, without a simulation")
             #: further arguments of pydyn.obc_ho.HigherOrderNews used by the ensemble filter
             self.enkf_news_options = {}
             if native.get("obc_cubature", False):
@@ -387,12 +394,27 @@ class OccbinEstimation(Estimation):
                 self.occbin_options[key] = old
         return scope()
 
-    def _initial_state(self, ctx, lik_init=None):
+    def _block_state(self, ctx, lik_init):
+        """The filter's start from a ``filter_initial_state`` block (states of the filter, deviations), or None without a block.  With
+        first_period_occbin_update = 1 the filter wants the state of period 0: it predicts period 1 itself.  dsge_likelihood.m gives it the prediction
+        already with lik_init = 1 (line 258), so that the state is moved twice; with lik_init = 2 it gives the state of period 0 (line 284)."""
+        dev = self._filter_initial_state(ctx.ob.ys, ctx.ob.params)
+        if dev is None:
+            return None
+        a = dev[ctx.r]
+        moved = _rl.mtimes(ctx.T0, a).ravel() if _rl.exact() else ctx.T0 @ a
+        if int(self.occbin_options["likelihood.first_period_occbin_update"]) != 1:
+            return moved                                  # the linear filter of the first periods starts from the prediction for period 1
+        if lik_init == 1 and not np.array_equal(moved, a) and dynare_bug(
+                "occbin-initial-state-moved-twice", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            return moved
+        return a
+
+    def _initial_state(self, ctx, lik_init=None, theta=None):
         o = self.options
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
         if lik_init == 1:
-            from . import reflapack as _rl
             if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
                 RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
                 P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
@@ -405,7 +427,8 @@ class OccbinEstimation(Estimation):
                     P = ctx.T0 @ P @ ctx.T0.T + ctx.R0 @ ctx.Q @ ctx.R0.T
         else:
             raise NotImplementedError(f"lik_init={o['lik_init']} is not available with OccBin")
-        return np.zeros(mm), P
+        a = self._block_state(ctx, lik_init)
+        return np.zeros(mm) if a is None else a, P
 
     # ------------------------------------------------------------------ filters
     def run_filter(self, theta, periods=True):
@@ -420,20 +443,21 @@ class OccbinEstimation(Estimation):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)", 43)
         if self.obc_filter == "enkf" and not self.inversion_filter:
             from . import enkf_estimation
-            return enkf_estimation.run(self, theta, means=periods)
+            return self._took(enkf_estimation.run(self, theta, means=periods), "ensemble filter")
         if self.obc_filter == "particle" and not self.inversion_filter:
             from . import obc_pf
-            return obc_pf.run(self, theta, periods)
+            return self._took(obc_pf.run(self, theta, periods), "particle filter")
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
-            ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
-                                       solver=solver, check=False, **self._rng_kw())
+            ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options, solver=solver, check=False,
+                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
             ivf.occbin = ob
+            self._took(ivf, "inversion filter")
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
                 extra = f"; news solver: {ivf.failure_info['primary']} ({ivf.failure_info['advice']})" if ivf.failure_info else ""
-                raise _Rejected(f"inversion filter failed in period {ivf.error_period} (info {ivf.error_code}){extra}",
+                raise _Rejected(f"inversion filter failed in period {ivf.error_period} (info {ivf.error_code}){extra}{self._explosion(ob)}",
                                 ivf.error_code, 1000.0)
             Qv = self._ivf_variances(Q)
             try:
@@ -449,7 +473,7 @@ class OccbinEstimation(Estimation):
         o = self.options
         uncond = bool(self._unconditional)
         lik_init = 1 if uncond else o["lik_init"]
-        a, P = self._initial_state(ctx, lik_init)
+        a, P = self._initial_state(ctx, lik_init, theta)
         base_value = self._base_value
         if self._groups["i"] and not uncond:
             # estimate_initial_states_endogenous_prior (dsge_likelihood.m, lik_init = 2): set_Kalman_starting_values.m puts the
@@ -478,15 +502,44 @@ class OccbinEstimation(Estimation):
         res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
+        if filt is _of.piecewise_kalman_filter:
+            self._took(res, "piecewise Kalman filter")
         self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
-                            f"(occbin error {res.error_code}; info 320)", 320, 0.1)
+                            f"(occbin error {res.error_code}; info 320){self._explosion(ctx.ob)}", 320, 0.1)
         if not np.isfinite(res.LIK):
             raise _Rejected("the likelihood is NaN or Inf (info 320)", 320, 0.1)
         if filt is _of.piecewise_kalman_filter and not res.rejected_at:
             self._periodic_counts.add(bool(len(res.periodic_periods)))
         return res
+
+    #: which code the last run of the likelihood filter used: "compiled", "compiled (1 of 120 periods in Python)" or "Python: <why>"
+    last_route = ""
+
+    def _took(self, res, name):
+        """Keep the result's ``route``; say once per model and reason that a filter runs in Python, much more slowly than it could."""
+        self.last_route = route = res.route
+        if route.startswith("Python: ") and not route.startswith(("Python: PYDYN_", "Python: Octave mode", "Python: the compiled kernels", "Python: obc_method")):
+            said = self.model.__dict__.setdefault("_routes_said", set())
+            if (name, route) not in said and len(said) < 5:
+                said.add((name, route))
+                from .dynare_bugs import warn_outer
+                warn_outer(f"The {name} runs in Python and not in the compiled code, which is several times faster. The reason: {route[8:]}. This changes the time only, not "
+                           "the result. (est.last_route says which code ran.)", SlowRouteWarning)
+        return res
+
+    def _explosion(self, ob):
+        """The end of a failure's message where a regime guess had exploding rules; a warning the first time that this rejects a vector."""
+        if ob.last_explosion is None:
+            return ""
+        said = self.model.__dict__.setdefault("_rule_explosion_said", [])
+        if not said:
+            said.append(1)
+            from .dynare_bugs import warn_outer
+            warn_outer(f"A parameter vector is rejected because {ob.explosion_text()}. In an estimation this is one failed evaluation among many; pydyn says it "
+                       "once. The setting is options_.occbin.likelihood.max_rule_size, OccbinEstimation(occbin={'likelihood.max_rule_size': ...}); see docs/OBC_ESTIMATION.md.", UserWarning)
+        return "; " + ob.explosion_text()
 
     def _news_solver(self, ob):
         """The filter's solver at ``ob``: None (OccBin's own) or the news-shock solver."""
@@ -716,7 +769,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         if mapping is None:
             mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
-                                   solver=self._news_solver(ob), check=False, **self._rng_kw())
+                                   solver=self._news_solver(ob), check=False,
+                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
@@ -726,6 +780,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m with OccBin,
         # lik_init = 2, Harvey_scale_factor = 0): the classical smoother starts from the estimated initial states
         a0 = self._init_state_deviation(theta, ob.ys)
+    else:
+        a0 = self._filter_initial_state(ob.ys, ob.params)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
                                Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
@@ -757,7 +813,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True, Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
+                               want_V=True, initial_state=self._filter_initial_state(ob.ys, ob.params), Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

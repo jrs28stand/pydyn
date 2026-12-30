@@ -310,6 +310,19 @@ def _draw_line(ax, kr, col):
     return line
 
 
+def _many_polys(ax, polys, fc, ec, lw, alpha, visible, Polygon):
+    """The bars of a series as one collection: the picture of one patch per bar, without its cost.  Returns a patch for the legend."""
+    from matplotlib.collections import PolyCollection
+    look = dict(linewidth=lw, alpha=alpha)
+    c = PolyCollection([np.column_stack(p) for p in polys], closed=True, facecolors=[fc], edgecolors=[ec], linewidths=lw, alpha=alpha,
+                       joinstyle="miter", capstyle="butt", zorder=1)
+    c.set_visible(visible)
+    ax.add_collection(c, autolim=False)
+    sample = Polygon(np.column_stack(polys[0]), closed=True, facecolor=fc, edgecolor=ec, **look)
+    sample.set_visible(visible)
+    return sample
+
+
 def _draw_polys(ax, kr, col, Polygon):
     fc = _val(kr, "facecolor")
     ec = _val(kr, "edgecolor")
@@ -323,7 +336,13 @@ def _draw_polys(ax, kr, col, Polygon):
     lw = float(np.asarray(_val(kr, "linewidth", 0.5)).ravel()[0]) * _LW
     alpha = _val(kr, "facealpha")
     first = None
-    for xs, ys in kr["polys"]:
+    polys = kr["polys"]
+    if len(polys) > 7 and not kr.get("hatch") and all(np.isfinite(x).all() and np.isfinite(y).all() for x, y in polys):
+        first = _many_polys(ax, polys, "none" if fc == "none" else col(fc),
+                            "none" if ec == "none" else col(ec if ec not in (None, "auto", "flat") else (0.0, 0.0, 0.0)), lw,
+                            None if alpha is None else float(np.asarray(alpha).ravel()[0]), str(_val(kr, "visible", "on")) == "on", Polygon)
+        polys = []
+    for xs, ys in polys:
         poly = Polygon(np.column_stack([xs, ys]), closed=True, facecolor="none" if fc == "none" else col(fc),
                        edgecolor="none" if ec == "none" else col(ec if ec not in (None, "auto", "flat") else (0.0, 0.0, 0.0)), linewidth=lw,
                        alpha=None if alpha is None else float(np.asarray(alpha).ravel()[0]), hatch=kr.get("hatch"))
@@ -361,7 +380,9 @@ def save(fig, path, fmt, dpi=None):
         kw["dpi"] = dpi
     if fmt == "jpg":
         kw["format"] = "jpeg"
-    fig.savefig(str(path), **kw)
+    from ._mplfast import fonts_once, ticks_once
+    with fonts_once(), ticks_once(fig):
+        fig.savefig(str(path), **kw)
 
 
 def close(fig):

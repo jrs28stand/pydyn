@@ -208,10 +208,11 @@ HONOURED_MATLAB_OPTIONS = {
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
        for f in _OBC_FIELDS},
     "occbin.filter.periodic_solution_state": "occbin_estimation",       # pydyn's (bug pkf-cycle-two-states)
+    **{f"occbin.{f}.max_rule_size": "occbin" for f in ("likelihood", "smoother", "simul")},      # pydyn's (occbin.Occbin.rule_limit)
     # the ensemble Kalman filter of a smooth second-order model (pydyn/nonlinear_estimation.py)
     **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
                                                         "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",
-                                                        "enkf_density", "enkf_clip", "enkf_guided_start")},
+                                                        "enkf_density", "enkf_clip", "enkf_guided_start", "enkf_start_periods")},
     # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
     "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
     "endogenous_prior_observations": "estimation", "endogenous_prior_finite_sample": "estimation",       # pydyn/endogenous_prior.py

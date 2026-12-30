@@ -65,6 +65,23 @@ cycles, it goes on, and its result can be off by many log points. pydyn warns, n
 Best avoid them; `filter.periodic_solution = false` rejects such parameter vectors. `filter.periodic_solution_state = 'last_update'` is pydyn's
 alternative, off by default. See [`pkf-cycle-two-states`](DYNARE_BUGS.md#dynare-bug-pkf-cycle-two-states).
 
+**Regime guesses whose decision rules explode (`max_rule_size`, 30 December 2026).** With a pegged interest rate the backward recursion for the rules can grow without limit
+when the guess is long. At some parameter vectors the search extends the spell further and further: 8 seconds and hundreds of megabytes for one evaluation, or a "solution" in which output
+falls by 1e9 percent. The search from such a guess now ends as soon as an entry of a rule passes the limit, as one of the ordinary failures of OccBin's solver (pydyn's code 314).
+
+| Where | Setting | Default |
+|---|---|---|
+| likelihood (piecewise Kalman filter, inversion filter, Dynare's particle filter `ppf`, ensemble filter with `obc_method = 'occbin'`) | `options_.occbin.likelihood.max_rule_size` | 1e10 |
+| smoother | `options_.occbin.smoother.max_rule_size` | 1e10 |
+| simulations, impulse responses, forecasts | `options_.occbin.simul.max_rule_size`, `Occbin.simulate(max_rule_size=...)` | 1e10 |
+
+- The limit holds for the row of each variable, times the largest entry of its ordinary rule where that is above 1. So the units of a variable do not matter.
+- `Inf`: no limit, as in Dynare. With `replicate_dynare_bugs=True` there is none.
+- The filter tries its other guesses. If none works, the parameter vector is rejected: in a mode search or a chain one failed evaluation among many, with one warning per model; in a single
+  call an error that names the variable, the length of the spell and the setting.
+- Measured with and without the limit at 1,000 random parameter vectors (NKM, Smets-Wouters, the latter also with a lift-off threshold; both filters): no value changed.
+- The news methods (`obc_method = 'news'`, the regime-by-regime particle filter) have no such recursion.
+
 ### 1b. Constraints that switch several equations
 `pydyn/obc_filter.py`: `NewsFilterSolver(ob, horizon, check_ahead, selection, milp_time_limit)` returns an `LCPFilterSolver` (one complementary pair per
 constraint, as before) or a `RegimeFilterSolver` (`RegimeOBC`; the choice `Occbin.simulate` makes). For a regime sequence the wedges on the binding

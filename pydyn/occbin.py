@@ -90,6 +90,26 @@ class OccbinLoopError(OccbinError):
     error_flag = 313
 
 
+class OccbinExplosionError(OccbinError):
+    """The decision rules of a regime guess explode: with the constraint in force for long, the backward recursion grows without limit.  An
+    entry is above ``max_rule_size`` (options_.occbin.likelihood / smoother / simul.max_rule_size).  314 is pydyn's own code."""
+    error_flag = 314
+
+
+#: an entry of the rules of a regime guess above this ends the search from that guess (for models with larger rules in ordinary times: Occbin.rule_limit)
+MAX_RULE_SIZE = 1e10
+
+
+def check_rule_size(v, name="max_rule_size") -> float:
+    try:
+        x = float(np.ravel(np.asarray(v, float))[0])
+    except (TypeError, ValueError, IndexError):
+        x = np.nan
+    if not x > 1:
+        raise ValueError(f"{name} must be a number above 1 (Inf: no limit), not {v!r}")
+    return x
+
+
 def _solver_error(flag, period, maxit):
     """The exception of Dynare's error code ``flag`` in shock period ``period``."""
     cls, text = {
@@ -97,7 +117,8 @@ def _solver_error(flag, period, maxit):
                                    "with the smallest error"),
         311: (OccbinMaxitError, f"no convergence in {maxit} iterations (error 311)"),
         312: (OccbinHorizonError, "a constraint binds at the end of the horizon; increase check_ahead_periods (error 312)"),
-        313: (OccbinLoopError, "regime guesses cycle without converging (error 313)")}[flag]
+        313: (OccbinLoopError, "regime guesses cycle without converging (error 313)"),
+        314: (OccbinExplosionError, "the decision rules of a regime guess explode (error 314)")}[flag]
     return cls(f"period {period}: {text}", period=period)
 
 
@@ -179,7 +200,17 @@ class Occbin:
         self.P, self.Q = self.ref.G, self.ref.H
         self.n, self.n_exo = m.n_endo, m.n_exo
         self._regimes: dict[tuple, tuple] = {}
+        mo = getattr(m, "matlab_options", None) or {}      # options_.occbin.simul.max_rule_size = ...; of the .mod file
+        for part in ("occbin", "simul", "max_rule_size"):
+            mo = mo.get(part) if hasattr(mo, "get") else None
+        if mo is not None:
+            self.max_rule_size = check_rule_size(mo, "options_.occbin.simul.max_rule_size")
         self._compile_constraints()
+
+    @property
+    def scale(self):
+        """:attr:`pydyn.perturbation.FirstOrderSolution.scale` of the ordinary rule."""
+        return self.ref.scale
 
     # ---------------------------------------------------------------- regime matrices
     def regime_matrices(self, regime: tuple):
@@ -330,6 +361,67 @@ class Occbin:
             return (128 if reflapack.regroup() else 384) * 2 ** 20
         return int(self.rule_memo_bytes)
 
+    #: see :meth:`rule_limit`; Inf: no limit (Dynare)
+    max_rule_size = MAX_RULE_SIZE
+    #: the last regime guess whose rules exploded: dict(periods, size, variable), else None
+    last_explosion = None
+
+    def set_max_rule_size(self, value):
+        """``max_rule_size`` for the calls that follow."""
+        value = check_rule_size(value)
+        if value != self.max_rule_size:
+            self.max_rule_size = value
+            self.__dict__.pop("_occ_cores", None)
+            if "_rule_trie" in self.__dict__:
+                self._empty_rules()
+
+    @property
+    def rule_limit(self):
+        """The largest entry that the row of each variable may have in the rules (T, R, C) of a regime guess (an array), or None: no limit
+        (``max_rule_size = Inf``, or ``replicate_dynare_bugs``).  It is ``max_rule_size`` times the largest entry of the variable's ordinary rule, where that
+        is above 1: the units of a variable do not matter."""
+        if np.isinf(self.max_rule_size) or getattr(self.model, "_replicate_dynare_bugs", False):
+            return None
+        if "_ordinary" not in self.__dict__:
+            self._ordinary = np.maximum(np.abs(self.P).max(axis=1), np.abs(self.Q).max(axis=1, initial=0.0))
+        return self.max_rule_size * np.maximum(1.0, self._ordinary)
+
+    def solve_rule(self, mats, following, periods):
+        """[T, R, C] of a period in the regime ``mats`` when the rule of the next one is ``following``; ``periods``: how many periods of the
+        guess are left.  :class:`OccbinExplosionError` above ``rule_limit``.  (A step of the recursion multiplies the entries by a
+        moderate number; from ordinary entries straight to huge ones is a singular system, for which ``_regime_solve`` has a solution.)"""
+        C, B, A, J, D = mats
+        T_next, _, C_next = following
+        M, rhs, limit = -(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]), self.rule_limit
+        if limit is None:
+            return _regime_solve(M, rhs)
+        if (np.maximum(np.abs(T_next).max(axis=1), np.abs(C_next)) > 1e-4 * limit).any():
+            try:
+                self._check_size(np.linalg.solve(M, rhs), limit, periods)
+            except np.linalg.LinAlgError:
+                pass
+        sol = _regime_solve(M, rhs)
+        self._check_size(sol, limit, periods)
+        return sol
+
+    def _check_size(self, sol, limit, periods):
+        size = np.abs(sol).max(axis=1)
+        if (size > limit).any():                       # (NaN: no)
+            i = int(np.nanargmax(size / limit))
+            self.last_explosion = dict(periods=int(periods), size=float(size[i]), variable=self.model.endo_names[i], limit=float(limit[i]))
+            self.rule_too_large()
+
+    def rule_too_large(self):
+        raise OccbinExplosionError(self.explosion_text())
+
+    def explosion_text(self) -> str:
+        e = self.last_explosion
+        if e is None:
+            return "the decision rules of a regime guess explode (error 314)"
+        return (f"the decision rules of a regime guess explode (error 314): with the constraint in force for {e['periods']} periods the rule of "
+                f"{e['variable']} has an entry of {e['size']:.1e}, above the limit of {e['limit']:.1e}. The constraint does not let go at these parameters, or "
+                "the model has no stable path back. The limit is the option max_rule_size (Inf: none, as in Dynare)")
+
     def _empty_rules(self):
         self._rule_trie = {}                          # (parent node, regime code) -> node
         self._rule_node = [(self.P, None, np.zeros(self.n))]       # node -> rule; node 0 is the reference rule
@@ -360,11 +452,14 @@ class Occbin:
         for i in range(Tmax - 1, -1, -1):
             child = trie.get((node, codes[i])) if node is not None else None
             if child is None:
-                T_next, _, C_next = nodes[node] if node is not None else rule
                 reg = tuple(bool(codes[i] >> j & 1) for j in range(k))
-                C, B, A, J, D = self.regime_matrices(reg)
                 n = self.n
-                sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
+                try:
+                    sol = self.solve_rule(self.regime_matrices(reg), nodes[node] if node is not None else rule, Tmax - i)
+                except OccbinExplosionError:            # (simulate() gives the error its period)
+                    if node is not None:
+                        trie[(node, codes[i])] = -1
+                    raise
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
                 size = sum(a.nbytes for a in rule)
                 if room is None:                       # what the compiled solvers leave
@@ -379,6 +474,8 @@ class Occbin:
                         self._empty_rules()
                     node, out[i] = None, rule
                     continue
+            if child < 0:                              # known to be too large
+                self.rule_too_large()
             node = child
             out[i] = nodes[node]
         return out
@@ -552,7 +649,7 @@ class Occbin:
     def simulate(self, shocks, periods=100, check_ahead_periods=200, maxit=30, init=None,
                  curb_retrench=False, *, periodic_solution=False, periodic_solution_threshold=1,
                  periodic_solution_strict=True, init_regime=None, init_binding_indicator=None,
-                 max_check_ahead_periods=np.inf, reset_check_ahead_periods_in_new_period=False,
+                 max_check_ahead_periods=np.inf, max_rule_size=None, reset_check_ahead_periods_in_new_period=False,
                  reset_regime_in_new_period=False, exo_pos=None, algo_truncation=1,
                  obc_method="occbin", obc_horizon=40, obc_selection="occbin", obc_formulation="auto",
                  obc_order=1, obc_cubature=False, obc_periods_of_uncertainty=16, obc_qmc_level=11, obc_cubature_regions="all",
@@ -574,6 +671,10 @@ class Occbin:
         0/1 array: the initial guess for the first shock period.
 
         Failures raise OccbinError whose ``error_flag`` is Dynare's (310-313); see OccbinError.
+
+        ``max_rule_size`` (pydyn's; default 1e10, or ``options_.occbin.simul.max_rule_size`` of the .mod file): the search ends with
+        :class:`OccbinExplosionError` (314) at a regime guess whose decision rules have a larger entry (:attr:`rule_limit`);
+        ``np.inf``: no limit, as in Dynare.
 
         ``obc_method`` selects the solution method: ``'occbin'`` (default, everything above) or ``'news'`` (``'minnorm'``, JDyn's name, is ``'news'`` with ``obc_selection='min_wedge'``)
         (news shocks: a linear complementarity problem, ``pydyn.obc.NewsOBC``, when every constraint is one
@@ -672,6 +773,8 @@ class Occbin:
                         s.ob = weakref.proxy(self)
             self._set_milp_limit(cache[key], milp_limit)
             return cache[key].simulate(shocks, periods=periods, init=init, exo_pos=exo_pos, selection=obc_selection)
+        if max_rule_size is not None:
+            self.set_max_rule_size(max_rule_size)
         k, n, n_exo, m = self.k, self.n, self.n_exo, self.model
         shocks_in = np.atleast_2d(np.asarray(shocks, float))
         if exo_pos is None:
@@ -753,7 +856,7 @@ class Occbin:
                             bi = np.zeros_like(bi)
                         used = bi.copy()
                         hist[-1] = used
-                    z, rules_cur = self.path(used, y0, shocks[sp], self.tmax(used))
+                    z, rules_cur = self._path_of(sp + 1, used, y0, shocks[sp], self.tmax(used))
                     cur_trc = first_rule(rules_cur)
                     binding, relax, eb, er = self.check(z + self.ys)
                     L = bi.shape[0]
@@ -821,7 +924,7 @@ class Occbin:
                             chosen_periodic, selected = True, best + 1
                             if best < it - 1:
                                 used = bi.copy()
-                                z, rules_cur = self.path(used, y0, shocks[sp], self.tmax(used))
+                                z, rules_cur = self._path_of(sp + 1, used, y0, shocks[sp], self.tmax(used))
                                 cur_trc = first_rule(rules_cur)
                 else:
                     changed = False
@@ -862,6 +965,13 @@ class Occbin:
                             regime_history=history, ys=self.ys, iterations=iters, exo_pos=exo_idx,
                             periodic=periodic_flags, diagnostics=diag, ss=ss_out)
 
+    def _path_of(self, period, *a):
+        """:meth:`path`; its error with the shock period."""
+        try:
+            return self.path(*a)
+        except OccbinExplosionError as exc:
+            raise OccbinExplosionError(f"period {period}: {exc}", period=period) from None
+
     def _simulate_compiled(self, shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, o):
         """The loop of ``simulate`` in ``_ckernels/occbin.c`` (:mod:`pydyn.occbin_kernel`), or None: the Python code runs."""
         from . import occbin_kernel as _ok
@@ -883,6 +993,8 @@ class Occbin:
             flag, period, r = core.simulate(shocks, y0, n_periods, opt, init_regime, bi)
         except (_ok.GiveUp, TypeError, IndexError):
             return None
+        if flag == 314:
+            raise OccbinExplosionError(f"period {period}: {self.explosion_text()}", period=period)
         if flag:
             raise _solver_error(flag, period, maxit)
         S = len(shocks)

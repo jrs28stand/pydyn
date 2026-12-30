@@ -23,6 +23,7 @@ Sandbox: the files are written inside the .mod file's folder, and a file that ex
 wrote it (the SHA-256 record of ``save``); Dynare's own files are read, but never replaced.  See docs/MH_FILES.md."""
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import math
 import os
@@ -332,6 +333,12 @@ def run_session(sess, est, mode, seed, kw, replic, nblck, load_mh_file, mh_recov
     MAX_nruns = int(math.ceil(float(sess.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
     method = est.options["posterior_sampling_method"]
     try:
+        if mh_recover:
+            stopped = _load_stopped(store)
+            if stopped is not None:                    # the chains of pydyn's own processes: go on after the last draw of each
+                return _go_on(sess, store, est, mode, kw, int(replic), int(nblck), stopped, method, use_mh_cov)
+        elif replic:
+            store.delete(_stopped_file(store))         # a new run: what an older one left is of no use any more
         if not load_mh_file and not mh_recover:
             return _new_session(sess, store, est, mode, seed, kw, int(replic), int(nblck), MAX_nruns, method)
         if load_mh_file and not mh_recover:
@@ -339,6 +346,49 @@ def run_session(sess, est, mode, seed, kw, replic, nblck, load_mh_file, mh_recov
         return _recover_session(sess, store, est, mode, seed, kw, int(replic), int(nblck), MAX_nruns, method, use_mh_cov)
     except MHError as exc:
         raise R.ResultsError(f"estimation: {exc}", matlab_message=str(exc)) from None
+
+
+# ------------------------------------------------------------------------------------------------ chains whose process died
+def _stopped_file(store):
+    return store.dir / f"{store.model}_stopped_chains.mat"
+
+
+def _load_stopped(store):
+    from .stopped_chains import StoppedChains
+    f = _stopped_file(store)
+    return StoppedChains.from_arrays(store.load(f)) if f.is_file() else None
+
+
+@contextlib.contextmanager
+def _keeping(est, store, session, MAX_nruns, undo=None):
+    """While the chains of a session run: if one of their processes dies, the draws of all of them go to ``<fname>_stopped_chains.mat`` (pydyn's
+    own file), from which ``mh_recover`` goes on."""
+    def keep(st):
+        if undo is not None:
+            undo()
+        st.extra = {"session": session, "MAX_nruns": MAX_nruns}
+        store.save(_stopped_file(store), st.arrays())
+        return _stopped_file(store).relative_to(store.base).as_posix()
+    est._keep_stopped = keep
+    try:
+        yield
+    finally:
+        del est._keep_stopped
+
+
+def _go_on(sess, store, est, mode, kw, replic, nblck, st, method, use_mh_cov):
+    """``mh_recover`` with the file of :func:`_keeping`: the stopped session again, from the last draw of every chain."""
+    disp = "Estimation::mcmc"
+    for name, got, was in (("mh_replic", replic, st.replic), ("mh_nblocks", nblck, len(st.chains))):
+        if got != was:
+            sess.warnings.append(f"{disp}: You cannot specify a different {name} than in the chain you are trying to recover; I am resetting {name} to {was}")
+    if list(st.names) != list(est.names):
+        raise MHError(f"{disp}: the chains in {_stopped_file(store).name} are for other parameters")
+    kw = dict(kw, recover=st)
+    args = (sess, store, est, mode, st.seed, kw, st.replic, len(st.chains), int(st.extra["MAX_nruns"]), method)
+    mc = _new_session(*args) if st.extra["session"] == "new" else _load_session(*args, use_mh_cov)
+    store.delete(_stopped_file(store))
+    return mc
 
 
 def _record_core(est, d, js, method, nblck, replic, MAX_nruns, starts, lp0, init_states):
@@ -541,7 +591,8 @@ def _new_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, met
     _delete_old(store)
     segs = segments(replic, MAX_nruns, 1, 1)
     bounds = [int(c) for c in np.cumsum([s[2] for s in segs])]
-    mc = est.sample(replic=replic, nblocks=nblck, snapshots=[bounds] * nblck, mode=mode, rng="octave", seed=int(seed), **kw)
+    with _keeping(est, store, "new", MAX_nruns):
+        mc = est.sample(replic=replic, nblocks=nblck, snapshots=[bounds] * nblck, mode=mode, rng="octave", seed=int(seed), **kw)
     nb = mc.draws.shape[0]
     x0, lp0 = np.asarray(mc.x0, float).reshape(nb, npar), np.asarray(mc.initial_log_posterior, float)
     rec = _record_core(est, mc.proposal_chol, mc.jscale_vector, method, nb, replic, MAX_nruns, x0, lp0, mc.init_states)
@@ -687,6 +738,12 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
     record["InitialSeeds"] = [dict(s) for s in record["LastSeeds"]]
     previous = load_chains_from_files(sess, est, store.load_last_record(), store)
     sess_no = md.shape[0] + 1
+    logfile = store.dir / "metropolis.log"
+    log_before = logfile.read_text() if logfile.exists() else ""
+
+    def undo():                                       # the session has not taken place: the files are those of the last one
+        store.delete(store.history_files()[-1])
+        store.append_log(log_before, new=True)
     store.append_log(_log_session_header(nblck, replic, sess_no))
     store.write_history(record)
     segs = segments(replic, MAX_nruns, fline, newfile)
@@ -695,8 +752,9 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
     if fline > 1:
         old = {b: store.load(store.blck(newfile, b)) for b in range(1, nblck + 1)}
     states = _states_of(record, "InitialSeeds")
-    mc = est.sample(replic=replic, nblocks=nblck, load=previous, states=states, snapshots=[bounds] * nblck, mode=mode,
-                    rng="octave", seed=int(seed), **kw)
+    with _keeping(est, store, "load", MAX_nruns, undo):
+        mc = est.sample(replic=replic, nblocks=nblck, load=previous, states=states, snapshots=[bounds] * nblck, mode=mode,
+                        rng="octave", seed=int(seed), **kw)
     d, dp, a, nv = _new_arrays(mc, replic, nblck)
     for j in range(nblck):
         ac, fe = _write_one_chain(store, npar, j + 1, segs, d[j], dp[j], a[j], nv[j], mc.rng_snapshots[j],

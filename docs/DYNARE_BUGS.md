@@ -1644,6 +1644,24 @@ filtered, forecast and moment posteriors, the posterior plots, the densities of 
 from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, deciles and bandwidths do not change.
 `replicate_dynare_bugs=True` (or `pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)`) reproduces Dynare.
 
+<a id="dynare-bug-occbin-initial-state-moved-twice"></a>
+## `filter_initial_state` with an OccBin model (`occbin-initial-state-moved-twice`)
+
+The block gives the state of period 0. With `lik_init = 1`, `dsge_likelihood.m` (line 258) hands the filter the prediction for period 1, `T a`. That is right for the ordinary Kalman filter.
+The piecewise Kalman filter with `first_period_occbin_update = 1` (the default) takes what it gets for the state of period 0 and predicts period 1 itself, so the state moves
+one period too far. With `lik_init = 2` (line 284), with a later `first_period_occbin_update` and in the smoother Dynare is right. Found by JDyn; ruled by the owner on
+30 December 2026.
+
+Example: `x = 0.9 x(-1) + e`, `y = x + u`, `x(0) = 3`, ten observations, a constraint that is never reached. Exact log likelihood -12.6176; Dynare -12.8406, the exact value for a start
+at 2.7 (`tests/test_occbin_initial_state.py`; the numbers of Dynare's estimation and smoother under Octave are reproduced there).
+
+pydyn gives the filter the state of period 0; `replicate_dynare_bugs=True` gives Dynare's number. Dynare's OccBin particle filter (`ppf`) starts from the same state and is corrected with it.
+
+The other filters: Dynare's inversion filter starts at the steady state and ignores the block, without a message. pydyn starts it at the state of the block (in the example without measurement
+error -20.35 against -48.27); with `replicate_dynare_bugs=True` it does as Dynare, with a warning. pydyn's own ensemble and particle filters take the block for the mean of the
+states of period 0, with the unconditional covariance around it; at order 2 the shift belongs to the first-order part. `obc_enkf_burnin` and `obc_pf_burnin` cannot be combined with the block.
+Before 30 December 2026 all of pydyn's OccBin filters and the OccBin smoother ignored the block: repeat such estimates.
+
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
 
@@ -1712,6 +1730,25 @@ change. `replicate_dynare_bugs=True` gives Dynare's numbers. The warning fires o
 
 The finite-sample variances of the endogenous prior (a pydyn feature) already used the complete autocovariances.
 
+
+<a id="dynare-bug-pruned-order3-spectrum"></a>
+## The identification spectrum at order 3 (`pruned-order3-spectrum`)
+
+**What Dynare does.** The spectrum criterion of `identification(order=3)` (`+identification/get_jacobians.m`, `numerical_objective.m`) computes the spectral density of the
+pruned state space as for white innovations. At order 3 they are not: they contain `xf(-1)*u*u`, whose mean given the past is `xf(-1)*Sigma_e` (the cause of
+`pruned-order3-autocovariances` too). `pruned_state_space_system.m` allows for it in the variance and says so in a comment. The integral of the spectrum therefore misses the variance.
+
+| Order 3, Dynare's own functions under Octave | `Var_y` | Integral of the spectrum |
+|---|---|---|
+| `y = exp(x)`, `x` an AR(1) | 0.280896 (exact) | 0.259821 |
+| `as2007`, y | 120.2 | 188.2 |
+| `as2007`, p | 0.775 | 1.074 |
+
+At order 2 the two agree. The verdict rarely changes. In `y = x(-1) + m*x(-1)*e^2 + w` at `m = 0` Dynare's spectrum says that `m` is not identified, while its moments criterion in the
+same run says that everything is; the corrected spectrum agrees with the moments.
+
+**What pydyn does.** The conditional mean goes into the matrices of the state space, after which the innovations are white and the usual formula holds, with the same sizes. The integral
+is the variance and the Fourier coefficients are the autocovariances. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-smc-estimated-params-bounds"></a>
 ## `estimated_params` bounds in `hssmc`, `dsmh` and `dime` (`smc-estimated-params-bounds`)
@@ -2230,6 +2267,13 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 ## `q2a` type 4 of a series that changes sign (`q2a-type-4-complex`)
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
+
+<a id="dynare-bug-detail-plot-short-range-stops"></a>
+## `detail_plot` over a short range (`detail-plot-short-range-stops`)
+
+`graph_decomp_detail.m` (lines 95 to 107) marks whole years on the axis and works out their distance from the first quarters (Januaries) among the plotted periods. With one or none, such
+as the four quarters 2024Q3 to 2025Q2, it stops with "index out of bound". pydyn draws, with one mark at the first quarter, or at the first period if there is none; this does not depend
+on `replicate_dynare_bugs`. Agreed by Jacob on 30 December 2026.
 
 <a id="dynare-bug-plot-decomposition-forgets-dates"></a>
 ## The decomposition figures forget the dates of the data (`plot-decomposition-forgets-dates`)

@@ -32,6 +32,21 @@ the files are those Dynare's own continuation gives.
   estimated parameters, shock standard deviations, correlations and skewness replaced; initial endogenous states and calibrated
   covariances of the shocks are refused) which the test files use on its `pdraws{i,1}`.
 
+## When a chain's process dies
+
+Chains that run in several processes (`parallel_workers`, automatic with two or more chains and cores) can lose one of them: the operating system kills it, usually because
+memory ran out. The run then stops with a message that says so (it used to wait for ever), and the draws of all chains up to that moment are kept.
+
+* `pydyn.dynare()` writes them to `<fname>/metropolis/<fname>_stopped_chains.mat` (pydyn's own file, not one of Dynare's). Run the same file with `mh_recover`
+  in the `estimation` command: every chain goes on after its last draw, and the files at the end are, draw for draw, those of a run without the stop. The file is then deleted. A new run
+  without `mh_recover` deletes it too. Without that file `mh_recover` works as Dynare's, from the files of complete blocks of draws.
+* `Estimation.sample()` raises `pydyn.stopped_chains.ChainsStopped`. The draws are in `est.stopped_chains` (`draws`, `log_posterior`, `accepted`, `done`: one entry per
+  chain) and in a file whose name is in the message: `<save>.stopped.npz` with `save=...`, else `pydyn_stopped_chains_<time>.npz` in the present folder. The same call with
+  `recover=est.stopped_chains` (or the file's name) gives the result of a run without the stop.
+
+To use less memory, run the chains one after the other: `parallel_workers=1`, or the environment variable `PYDYN_PARALLEL=0`. The samplers that evaluate many points at a time (`hssmc`,
+`dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning. The slice sampler runs in one process.
+
 ## Sandbox
 
 Files are written only inside the .mod folder and recorded in pydyn's SHA-256 record (`<fname>/pydyn_written_files.json`).  A file

@@ -51,7 +51,7 @@ DENSITIES = ("gaussian", "importance")
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
                 rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0,
-                guided_start=True)
+                guided_start=True, start_periods=200)
 
 
 class EnKFError(Exception):
@@ -72,6 +72,8 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in known))
         if name == "members":
             out[name] = _op.parse_int(v, key, 2)
+        elif name == "start_periods":
+            out[name] = _op.parse_int(v, key, 1)
         elif name == "update":
             out[name] = _op.parse_string(v, key, UPDATES)
         elif name == "draws":
@@ -393,6 +395,7 @@ class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
     _last_error = ""
+    shift = None
 
     @property
     def last_error(self):
@@ -466,6 +469,7 @@ class _Batched:
 class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
+    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``).
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
     (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
     starting distribution relative to the unconditional one (its mean stays)."""
@@ -544,6 +548,9 @@ class EngineTransition(_Batched):
         if self.initial_scale != 1:                       # (the second-order component is quadratic in the shocks, around its mean)
             m2 = self._second_order().mean2()[1][:, None] if h.order == 2 else 0.0
             y1, y2 = self.initial_scale * y1, m2 + self.initial_scale ** 2 * (y2 - m2)
+        if self.shift is not None:                        # filter_initial_state: the mean of the states of period 0
+            y1 = y1.copy()
+            y1[h.ist] += self.shift[h.ov[h.ist], None]
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))
@@ -562,6 +569,8 @@ class OccbinTransition(_Batched):
     def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0, initial_scale=1.0):
         from .occbin_filter import _Solver
         self.ob, self.sim = ob, sim
+        if "max_rule_size" in sim:
+            ob.set_max_rule_size(sim["max_rule_size"])
         self.solver = _Solver(ob)
         self.n = self.dim = ob.n
         self.n_exo, self.n_c, self.order = ob.n_exo, ob.k, 1
@@ -597,6 +606,9 @@ class OccbinTransition(_Batched):
         X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
         if self.initial_scale != 1:
             X = self.initial_scale * X
+        if self.shift is not None:
+            X = X.copy()
+            X[self.sv] += self.shift[self.sv, None]
         for t in range(self.nburn_obc):
             Xn, failed = self.step(X, root @ draws.burnin(1 + t, self.n_exo))
             X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn
@@ -646,6 +658,7 @@ class EnKFResult:
     binding_share: np.ndarray = None        # (T, n_c) share of members at the bound (forecast)
     last_error: str = ""
     store: dict = None                      # ensembles for the smoother
+    route: str = ""                         # which code ran: "compiled" or "Python: <why>"
 
     @property
     def log_likelihood(self):
@@ -725,9 +738,11 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             and s["density"] == "gaussian" and not s["clip"] > 0 and not s["unbiased"] and not s["rotation"]):
         res = _compiled_filter(trans, Y, H, rootQ if path is None else _roots(path), s, draws, rows, presample, store, means)
         if res is not None:
+            res.route = "compiled"
             if type(res) is _Lean:
                 res._again = lambda: enkf_filter(trans, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=obs_rows, path=path)
             return res
+    why = _why_python(trans, s, same, injected)
     lean = (not means and not store and not injected and s["density"] == "gaussian" and s["update"] == "sqrt" and not s["unbiased"]
             and _rl.regroup() and type(trans) is SecondOrderTransition
             and rows.size > 0 and rows.min() >= 2 * trans.n and all(type(x[0]) is SecondOrderTransition for x in path or ()))
@@ -747,6 +762,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     dim = X.shape[0]
     lik = np.zeros(T)
     res = (_Lean if lean else EnKFResult)(0.0, lik, np.empty((T, dim)), np.empty((T, dim)))
+    res.route = "Python: " + why
     if lean:
         res._again = lambda: enkf_filter(full, Y, H, Sigma_e, s, draws=draws, presample=presample, obs_rows=every, singular_tol=singular_tol, path=kept_path)
     share = np.zeros((T, getattr(trans, "n_c", 0)))
@@ -904,6 +920,23 @@ def _roots(path):
         if id(x) not in made:
             made[id(x)] = sym_root(x[1])
     return np.array([made[id(x)] for x in path])
+
+
+def _why_python(trans, s, same, injected) -> str:
+    """Why ``enkf_filter`` does not run ``enkf_kernel``."""
+    if type(trans) is OccbinTransition:
+        return "obc_method = 'occbin' solves every member separately"
+    if not isinstance(trans, EngineTransition):
+        return "there is no compiled filter for a model without constraints"
+    from .obc_kernel import off
+    if not _rl.regroup():
+        return off()
+    left = [text for text, on in (("enkf_update = 'perturbed'", s["update"] != "sqrt"), (f"enkf_density = '{s['density']}'", s["density"] != "gaussian"),
+                                  (f"enkf_clip = {s['clip']:g}", s["clip"] > 0), ("enkf_unbiased is on", s["unbiased"]), ("enkf_rotation is on", s["rotation"]),
+                                  ("the decision rules change between periods", not same), ("random numbers from outside", bool(injected))) if on]
+    if left:
+        return "obc_" * left[0].startswith("enkf_") + left[0]
+    return getattr(trans, "declined", "") or "the observed series are not among the variables that it follows"
 
 
 def _compiled_filter(trans, Y, H, rootQ, s, draws, rows, presample, store, means):

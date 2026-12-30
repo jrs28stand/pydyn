@@ -148,10 +148,14 @@ class CubatureFailure(OBCError):
 
 
 def reference_rules(model, ob, order, Sigma):
-    """The decision rules of the reference regime at ``order``, from the k-order library.  At order 1 the library is not
-    needed: without it they are those ``ob`` was built with (the same solution up to rounding)."""
+    """The decision rules of the reference regime at ``order``, from the k-order library.  At order 1 they are those ``ob`` was built with
+    (the same solution up to rounding; the filters then have one solution of the model and not two that differ in the last digits, by more for
+    large coefficients); in Octave mode from the library, where it is there."""
+    from . import reflapack
     from .korder import k_order
     try:
+        if order <= 1 and reflapack.regroup():
+            raise FileNotFoundError
         return k_order(model, order=max(order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=Sigma)
     except FileNotFoundError:
         if order > 1:

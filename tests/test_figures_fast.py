@@ -178,3 +178,134 @@ def test_sheets_written_together(tmp_path):
         write_sheets(tmp_path / "c.xlsx", [sheets[0], ("x" * 32, []), sheets[1]])
     write_sheet(tmp_path / "d.xlsx", *sheets[0])
     assert parts("c.xlsx") == parts("d.xlsx")
+
+
+def pages():
+    """Recorded figures that share their axes from one to the next: other lines, limits, colours, a legend, bars, ticks taken away."""
+    rng = np.random.default_rng(5)
+    g = gfx.Gfx()
+    for size in (1.0, 1e-7, 3e5, 1.0):
+        g.figure(f"IRF {size}")
+        for k in range(4):
+            g.subplot(2, 2, k + 1)
+            y = size * rng.normal(size=12).cumsum()
+            if size == 3e5:
+                g.area(np.arange(12), y, BaseValue=0)
+            g.plot(np.arange(1, 13), y, "-k" if k else None)
+            g.plot([1, 12], [0, 0], "-r", linewidth=0.5)
+            if k < 2:
+                g.xlim([1, 12])
+            if size == 1e-7:
+                g.axis([0, 5, -size, size])
+                g.legend(["a", "b"])
+            g.title(["y", "$\\beta$", "pi_obs", ""][k])
+    for n in (3, 30):
+        g.figure("with axes of its own")
+        g.axes([0.1, 0.1, 0.6, 0.8])
+        g.bar(np.arange(n), rng.normal(size=n))
+        g.bar(np.arange(n), rng.normal(size=(n, 3)))
+        g.no_ticks("x")
+        g.ylabel("label" if n == 3 else "")
+        g.text(1, 0.1, "text")
+        g.axes([0.75, 0.1, 0.2, 0.8])
+        g.axis_off()
+        g.fill([0, 0, .2, .2], [0, .5, .5, 0], 4)
+        g.patch([0, 0, .4], [0, .5, .5], [.8, .8, .8])
+    return g
+
+
+def test_pages_drawn_in_the_same_axes(tmp_path, monkeypatch):
+    """The pictures are those of new axes for every figure, whatever the page before held."""
+    from PIL import Image
+    made, before = [], plt.get_fignums()
+    for reuse in (True, False):
+        g = pages()
+        if not reuse:
+            monkeypatch.setattr(gfx.Gfx, "_kind_of_page", lambda self, fig: None)
+        new, real = [], plt.figure
+        with monkeypatch.context() as m:
+            m.setattr(plt, "figure", lambda *a, **k: new.append(1) or real(*a, **k))
+            for k, fig in enumerate(g.figures):
+                g._write_files(fig, [str(tmp_path / f"{reuse}{k}.png")])
+        made.append(len(new))
+        g.release()
+    assert made == [2, 6] and plt.get_fignums() == before
+    for k in range(6):
+        a, b = (np.asarray(Image.open(tmp_path / f"{reuse}{k}.png")) for reuse in (True, False))
+        np.testing.assert_array_equal(a, b, err_msg=str(k))
+
+
+def test_layout_and_fonts_looked_up_once(monkeypatch):
+    """tight_layout and fonts_once: matplotlib's own margins and picture, and nothing left behind."""
+    from matplotlib import font_manager
+    from matplotlib.text import Text
+    before = Text._get_layout
+    got = []
+    for fast in (False, True):
+        fig, axes = plt.subplots(2, 3)
+        fig.suptitle("above")
+        for k, ax in enumerate(axes.ravel()):
+            ax.plot(np.arange(30) * 10.0 ** (3 * k - 6))
+            ax.set_title("a title much longer than its panel" if k == 2 else "$x_t$")
+            ax.set_ylabel("label" if k == 3 else "")
+        if fast:
+            with _mplfast.fonts_once():
+                _mplfast.tight_layout(fig, (0, 0.04, 1, 0.95))
+                with _mplfast.ticks_once(fig):
+                    fig.canvas.draw()
+        else:
+            fig.tight_layout(rect=(0, 0.04, 1, 0.95))
+        p = fig.subplotpars
+        got.append(((p.left, p.right, p.bottom, p.top, p.wspace, p.hspace), pixels(fig)))
+    assert got[0][0] == pytest.approx(got[1][0], abs=1e-12)
+    np.testing.assert_array_equal(got[0][1], got[1][1])
+    assert Text._get_layout is before and "findfont" not in vars(font_manager.fontManager)
+    assert not any("get_tightbbox" in vars(a) for ax in axes.ravel() for a in (ax, ax.xaxis, ax.yaxis))
+
+
+def test_plot_runs():
+    """OccBin's regimes: the points and segments of one colour in a row are one line each, in the same picture."""
+    g = gfx.Gfx()
+    g.figure("r")
+    for t in range(1, 60):
+        for r, c in enumerate("rb" if t > 40 else "b"):
+            g.plot([t], [r + 1.0], "*r" if c == "r" else "ob")
+            g.plot([t, t], [r + 1.0, 2.0], "-" + c)
+    g.xlim([0, 60])
+    assert len(gfx._plot_runs(g._cur.calls)) < 0.6 * len(g._cur.calls)
+    a = pixels(g._render(g._cur))
+    keep = gfx._plot_runs
+    try:
+        gfx._plot_runs = lambda calls: calls
+        b = pixels(g._render(g._cur))
+    finally:
+        gfx._plot_runs = keep
+    assert (np.abs(a - b).max(axis=2) > 0).mean() < 2e-3
+
+
+def test_bars_of_matlab_lines(monkeypatch):
+    """bar(...) of the .mod file's own MATLAB code: many bars are one collection, few are single patches; the same picture."""
+    from pydyn import matlab, mlgfx, mlgfx_render
+    out = []
+    for together in (True, False):
+        monkeypatch.setattr(matlab.Interpreter, "graphics_enabled", True, raising=False)
+        run = matlab.Interpreter(None)
+        block, funcs = matlab.parse("figure; x=[1:12;12:-1:1]'; bar(1:12,x,'stacked'); legend('a','b'); title('t');")
+        run.base.funcs = funcs
+        run.exec_block(block, run.base)
+        keep = mlgfx_render._many_polys
+        if not together:
+            def singly(ax, polys, fc, ec, lw, alpha, visible, Polygon):
+                made = [Polygon(np.column_stack(p), closed=True, facecolor=fc, edgecolor=ec, linewidth=lw, alpha=alpha) for p in polys]
+                for p in made:
+                    ax.add_patch(p)
+                return made[0]
+            mlgfx_render._many_polys = singly
+        try:
+            fig = mlgfx.render_all(run)[1]
+        finally:
+            mlgfx_render._many_polys = keep
+        assert len(fig.axes[0].collections) == (2 if together else 0)
+        fig.canvas.draw()
+        out.append(np.asarray(fig.canvas.buffer_rgba()).copy())
+    np.testing.assert_array_equal(*out)

@@ -290,6 +290,9 @@ _LIST = [
     _b("occbin-inversion-smoother-ml",
        "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
        "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("occbin-initial-state-moved-twice",
+       "filter_initial_state with an OccBin model and lik_init=1: the likelihood moves the initial state one period too far (dsge_likelihood.m hands the piecewise "
+       "Kalman filter the prediction for period 1, which it takes for the state of period 0)"),
     _b("pkf-cycle-two-states",
        "OccBin's piecewise Kalman filter and smoother after a regime search that cycles: the filtered state is that of the solver run made "
        "before the last update, the covariance and likelihood those of the last update; noted only (Dynare's behaviour in both modes, "
@@ -640,6 +643,9 @@ _LIST = [
        "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
        "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
        "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("pruned-order3-spectrum",
+       "identification(order=3): the spectrum criterion takes the innovations of the pruned state space as uncorrelated with the lagged state, so "
+       "that the spectrum does not add up to the variance; the ranks and the list of parameters that are not identified can be wrong"),
     _b("hssmc-final-resampling-log-posterior",
        "hssmc.m resamples the particles after the last stage when that stage did not, but not their log posteriors and likelihoods, which "
        "then belong to other particles: the posterior mode and the log posteriors of subdraws are wrong"),
@@ -794,6 +800,9 @@ _LIST = [
        'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
     _b("q2a-type-4-complex",
        'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("detail-plot-short-range-stops",
+       "plot_shock_decomposition(detail_plot) stops with 'index out of bound' when the plotted periods hold fewer than two first quarters (or "
+       "Januaries): pydyn draws, with one mark on the axis", noted=True),
     _b("plot-decomposition-forgets-dates",
        "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
        "the periods from 1, and type=aoa takes the sample to start in a first quarter"),

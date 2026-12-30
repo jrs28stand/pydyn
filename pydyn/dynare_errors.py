@@ -121,6 +121,8 @@ MESSAGES = {
     311: "OccBin: Simulation did not converge, increase maxit or check_ahead_periods.",
     312: "OccBin: Constraint(s) are binding at the end of the sample.",
     313: "OccBin: Simulation did not converge -- infinite loop of guess regimes",
+    314: ("OccBin: the decision rules of a regime guess explode (pydyn's option max_rule_size): the constraint does not let go at these parameters, or there "
+          "is no stable path back."),
     320: "Piecewise linear Kalman filter: There was a problem in obtaining the likelihood.",
     321: "OccBin: there was a problem in running the smoother. Simulation within smoother failed.",
     322: "OccBin: smoother did not converge.",

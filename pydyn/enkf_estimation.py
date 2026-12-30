@@ -47,6 +47,8 @@ def occbin_problem(est, theta):
     Q, H = est.covariances(theta)
     ob = est.occbin_at(theta)
     order = est.obc_order
+    if order == 2 and name == "enkf":
+        _note_scale(est, ob.scale)
     if est.obc_method == "news":
         if est.obc_selection != "occbin":
             raise EstimationError(f"obc_selection other than 'occbin' is not available with obc_filter='{name}'")
@@ -60,7 +62,7 @@ def occbin_problem(est, theta):
             ob._set_milp_limit(h, 0.0 if limit is None else limit)          # as the inversion filter: fail fast
             if not _stationary(h.ghxs):
                 raise _Rejected(_NO_UNIT_ROOT, 6)
-            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=burnin, initial_scale=scale0)
+            trans = _en.EngineTransition(Engine(h), burnin=given.get("start_periods", BURNIN2), constrained_burnin=burnin, initial_scale=scale0)
         except OBCError as exc:
             raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
         ob_t = h.ob
@@ -74,6 +76,10 @@ def occbin_problem(est, theta):
         trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q,
                                      dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin, initial_scale=scale0)
         ob_t = ob
+    trans.shift = est._filter_initial_state(ob_t.ys, ob_t.params)
+    if trans.shift is not None and burnin:
+        raise EstimationError(f"obc_{'enkf' if name == 'enkf' else 'pf'}_burnin with a filter_initial_state block is not available: the block sets the mean of the state "
+                              "before the sample, which the extra periods would move away from it. Leave one of the two out")
     Y = est._observations(ob_t)
     return trans, Y, H, Q, ob_t
 
@@ -87,6 +93,21 @@ def shock_path(est, Q):
     est._qvec(Q)                                                              # (reads the blocks into est._het_arrays)
     values, scales = est._het_arrays
     return path(np.asarray(Q, float), (values[:, :est.nobs], scales[:, :est.nobs]))
+
+
+def _note_scale(est, scale):
+    """Order 2 with variables in very small units: say once per model that the numbers lose digits, and what to do."""
+    if not scale.large or est.model.__dict__.get("_scale_said"):
+        return
+    est.model._scale_said = True
+    from .dynare_bugs import warn_outer
+    some = list(scale.large.items())
+    shown = ", ".join(f"{k} ({v:.1e})" for k, v in some[:5]) + (f" and {len(some) - 5} more" if len(some) > 5 else "")
+    warn_outer(f"Ensemble filter at order 2: the first-order rules of these variables have coefficients more than 10,000 times those of the median variable: "
+               f"{shown}; median {scale.median:.1e}. The second-order coefficients are larger still, so that rounding can move the likelihood, "
+               "from one computer or random seed to another even by several log points. Give these variables a more usual size: divide each by a "
+               "constant such as its steady state (for example f = f_old/f_scale in the equations of a recursive sum); the model stays the same. "
+               "The sizes are in the attribute scale of a first-order solution, pydyn.first_order(model).scale.", UserWarning)
 
 
 def run(est, theta, store=False, means=True):
@@ -201,7 +222,7 @@ def smooth_problem(est, theta):
     arrays = [np.asarray(dr[k], float) for k in ("ghxx", "ghxu", "ghuu", "ghs2")]
     if not all(np.all(np.isfinite(a)) for a in [ghx, ghu] + arrays):
         raise _Rejected("the decision rule contains NaN or Inf", 6)
-    trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=BURNIN2)
+    trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=est.enkf_options["start_periods"])
     Y = est._data_without_trend(est._solution_at(theta)[2]) - ys[est._obs_decl][:, None]
     return trans, Y, H, Q, ys
 
@@ -219,13 +240,15 @@ def _period_transitions(est, theta, trans, Q):
             tr = trans
             if d is not dr:
                 tr = _en.SecondOrderTransition(*(np.asarray(d[k], float) for k in ("ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2")),
-                                               trans.ist, trans.ov, Qt, est._obs_decl, trans.P0s, burnin=BURNIN2)
+                                               trans.ist, trans.ov, Qt, est._obs_decl, trans.P0s, burnin=trans.nburn)
             made[id(rule)] = (tr, Qt)
     return [made[id(r)] for r in rules]
 
 
 def run_smooth(est, theta, store=False):
     trans, Y, H, Q, ys = smooth_problem(est, theta)
+    from .perturbation import rule_scale
+    _note_scale(est, rule_scale(trans.ghx, trans.ghu, [est.model.endo_names[i] for i in trans.ov]))
     path = _period_transitions(est, theta, trans, Q)
     try:
         res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),

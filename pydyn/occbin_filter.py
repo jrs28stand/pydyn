@@ -44,7 +44,7 @@ import numpy as np
 from . import options as _opt
 from .dynare_bugs import dynare_bug
 from .kalman import _rcond
-from .occbin import Occbin, OccbinError
+from .occbin import Occbin, OccbinError, OccbinExplosionError, check_rule_size
 
 LOG2PI = np.log(2 * np.pi)
 
@@ -126,6 +126,7 @@ DEFAULTS = {
     "likelihood.maxit": 30,
     "likelihood.max_number_of_iterations": 10,
     "likelihood.max_check_ahead_periods": np.inf,
+    "likelihood.max_rule_size": 1e10,                # pydyn's own (Occbin.rule_limit)
     "likelihood.number_of_initial_periods_with_extra_regime_guess": 0,
     "likelihood.periods": 3,
     "likelihood.check_ahead_periods": 200,
@@ -167,6 +168,7 @@ DEFAULTS = {
     "smoother.linear_smoother": True,
     "smoother.maxit": 30,
     "smoother.max_check_ahead_periods": np.inf,
+    "smoother.max_rule_size": 1e10,
     "smoother.max_number_of_iterations": 10,
     "smoother.periods": 3,
     "smoother.check_ahead_periods": 200,
@@ -224,7 +226,7 @@ MANUAL_NAMES = {
     "smoother_piecewise_kalman_filter": None,            # = smoother_inversion_filter false
     "filter_use_relaxation": "filter.use_relaxation",
 }
-for _k in ("periods", "maxit", "check_ahead_periods", "max_check_ahead_periods", "curb_retrench",
+for _k in ("periods", "maxit", "check_ahead_periods", "max_check_ahead_periods", "max_rule_size", "curb_retrench",
            "periodic_solution"):
     MANUAL_NAMES[f"likelihood_{_k}"] = f"likelihood.{_k}"
     MANUAL_NAMES[f"smoother_{_k}"] = f"smoother.{_k}"
@@ -334,6 +336,8 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     for k in ("likelihood.max_check_ahead_periods", "smoother.max_check_ahead_periods"):
         if o[k] is None:
             o[k] = np.inf
+    for k in ("likelihood.max_rule_size", "smoother.max_rule_size"):
+        o[k] = check_rule_size(o[k], "options_.occbin." + k)
     periodic_solution_state(o, model)
     return o
 
@@ -380,6 +384,23 @@ def ivf_shocks(model, variance, mapping, observed):
     return np.array(mapped, int)
 
 
+def period0_state(model, ys, params, what, given=None):
+    """The state of period 0 of a ``filter_initial_state`` block for the inversion filter (deviations, declaration order), or None: the steady
+    state.  IVF_core.m always starts there and ignores the block without a message: so with ``replicate_dynare_bugs``, with a warning."""
+    if model.declared.initial_state is None:
+        return None
+    if given is None:
+        from .perturbation import dr_ordering
+        from .smoother import _initial_state
+        given = _initial_state(model, list(model.endo_names), dr_ordering(model.lead_lag_incidence)[1], ys, params, False)
+    if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):
+        from .dynare_bugs import warn_outer
+        warn_outer(f"filter_initial_state has no effect with {what}, as in Dynare 7.2 (replicate_dynare_bugs=True): the filter starts at the steady "
+                   "state. By default pydyn starts it at the state of the block.", UserWarning)
+        return None
+    return given
+
+
 def smoothed_shock_columns(model, mapping):
     """The columns of the exogenous variables that receive the inversion filter's shocks.  IVF_posterior.m writes them with
     ``innov(diag(M_.Sigma_e)~=0,:)``, i.e. in declaration order, whatever the order of the mapping; pydyn gives each to its own shock."""
@@ -393,7 +414,7 @@ def _sim_kwargs(o: dict, prefix: str) -> dict:
     dsge_likelihood.m, DSGE_smoother.m): simul options with the ``prefix`` ones on top."""
     return dict(periods=int(o[f"{prefix}.periods"]), maxit=int(o[f"{prefix}.maxit"]),
                 check_ahead_periods=int(o[f"{prefix}.check_ahead_periods"]),
-                max_check_ahead_periods=o[f"{prefix}.max_check_ahead_periods"],
+                max_check_ahead_periods=o[f"{prefix}.max_check_ahead_periods"], max_rule_size=o.get(f"{prefix}.max_rule_size", 1e10),
                 curb_retrench=bool(o[f"{prefix}.curb_retrench"]),
                 periodic_solution=bool(o[f"{prefix}.periodic_solution"]),
                 periodic_solution_threshold=int(o["simul.periodic_solution_threshold"]),
@@ -534,6 +555,7 @@ class _Solver:
         """Returns (error_flag, result); result.regime_history as hashable regimes."""
         args = dict(sim)
         args.update(kw)
+        args.pop("max_rule_size", None)          # set on the Occbin object where the filter begins
         try:
             res = self.ob.simulate(shocks, init=init, init_regime=None if init_regime is None else
                                    [list(r) for r in init_regime], exo_pos=exo_pos, **args)
@@ -651,19 +673,22 @@ class InversionFilterResult:
     error_code: int = 0
     error_period: int = 0
     failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
+    route: str = ""                      # which code ran, as PKFResult.route
+    initial_state: np.ndarray = None     # the state of period 0, deviations in declaration order
 
 
-def _compiled_ivf(solver, *args):
-    """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None."""
+def _compiled_ivf(why, solver, *args):
+    """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None and the reason in the list ``why``."""
     from . import occbin_kernel as _ok
     try:
         return _ok.Ivf(*args, news=None if type(solver) is _Solver else solver)
-    except _ok.GiveUp:
+    except _ok.GiveUp as exc:
+        why.append(str(exc) or "the model or the news solver")
         return None
 
 
 def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None, replicate_dynare_bugs=False, stream=None,
-                     run=None, check=True) -> InversionFilterResult:
+                     run=None, check=True, initial_state=None) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
     period through the piecewise-linear solution. ``obs_idx``: declaration indices of the observed
     variables; ``err_index``: exogenous indices of the shocks mapped to them (Dynare's
@@ -687,6 +712,8 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
         ivf_shocks(ob.model, variance, err_index, [ob.model.endo_names[i] for i in obs_idx])
     n = ob.n
     sim = _sim_kwargs(o, "likelihood")
+    if hasattr(ob, "set_max_rule_size"):
+        ob.set_max_rule_size(sim["max_rule_size"])
     solver = _Solver(ob) if solver is None else solver      # e.g. pydyn.obc_filter.NewsFilterSolver(ob)
     tolf, maxit_solve = float(o["solver.solve_tolf"]), int(o["solver.maxit"])
     resids = np.zeros((T, nobs))
@@ -694,7 +721,9 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     Emat = np.zeros((T, n, nobs))
     errs = np.zeros((T, nobs))
     regimes = []
-    init = np.zeros(n)
+    # the state of period 0 (filter_initial_state), deviations in declaration order; IVF_core.m: the steady state
+    init = np.zeros(n) if initial_state is None else np.array(initial_state, float)
+    start0 = init.copy()
     glob = [stream]
 
     class _Draws:
@@ -727,13 +756,19 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
             return out
         return match
 
-    compiled = _compiled_ivf(solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
+    why, by_hand = [], [0]
+
+    def done(*a):
+        route = "Python: " + why[0] if why else "compiled" + (f" ({by_hand[0]} of {T} periods in Python)" if by_hand[0] else "")
+        return InversionFilterResult(*a, **dict(route=route, initial_state=start0))
+
+    compiled = _compiled_ivf(why, solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
     todo = skip = 0
     for t in range(T):
         if compiled is not None and t >= todo:
             nxt, code, at = compiled.run(t, init, regimes)
             if code:
-                return InversionFilterResult(errs, resids, Emat, stateval, regimes, code, at + 1)
+                return done(errs, resids, Emat, stateval, regimes, code, at + 1)
             if nxt >= T:
                 break
             if nxt > t:
@@ -741,9 +776,11 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
             todo = nxt + 1                                     # the kernel goes on after the period done here
             if compiled.stopped:
                 compiled = None
+                why.append(f"from period {nxt + 1} on, numbers that the compiled code does not take")
             skip = nxt
         if t < skip:
             continue
+        by_hand[0] += 1
         inan = ~np.isnan(data[t])
         cur = data[t, inan]
         oi, ep = obs_idx[inan], err_index[inan]
@@ -757,21 +794,21 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
         else:
             x, rc = csolve(lambda e: match(e)[0], x0, lambda e: match(e)[:2], tolf, maxit_solve, _Draws())
         if rc != 0:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
+            return done(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         errs[t, inan] = x
         r_, _, state, E, res = match(x)
         if res is None:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
+            return done(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         resids[t, inan] = r_
         stateval[t] = state
         Emat[t][:, inan] = E
         init = state
         regimes.append(res.regimes[0])
         if np.max(np.abs(x), initial=0.0) > 1e8:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 306, t + 1)
+            return done(errs, resids, Emat, stateval, regimes, 306, t + 1)
         if np.max(np.abs(resids[t]), initial=0.0) > 1e-3:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 303, t + 1)
-    return InversionFilterResult(errs, resids, Emat, stateval, regimes)
+            return done(errs, resids, Emat, stateval, regimes, 303, t + 1)
+    return done(errs, resids, Emat, stateval, regimes)
 
 
 def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, err_index, presample=0, Qvec=None):
@@ -826,6 +863,8 @@ class _PKFContext:
         self.k = ob.k
         self.base = base_regime(ob.k)
         self.sim = _sim_kwargs(options, prefix)
+        if hasattr(ob, "set_max_rule_size"):
+            ob.set_max_rule_size(self.sim["max_rule_size"])
         self.T0 = ob.P[np.ix_(self.r, self.r)]
         self.R0 = ob.Q[self.r, :]
         self.mm = len(self.r)
@@ -1050,7 +1089,11 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     if regimes0 is not None:
         regimes0 = list(regimes0)
         if guess_regime:
-            T2, R2, C2 = ctx.rule(ctx.solver.regime_rule(regimes0[0], ctx.sim))
+            try:
+                T2, R2, C2 = ctx.rule(ctx.solver.regime_rule(regimes0[0], ctx.sim))
+            except OccbinExplosionError:
+                fail.error_flag = 314
+                return fail
             r1 = _shift_regime(regimes0[0])
             regimes0 = [regimes0[0], r1, _shift_regime(r1)]
         else:
@@ -1373,6 +1416,9 @@ class PKFResult:
     #: the periods (from 1) whose accepted regime search cycled (filter.periodic_solution); not in Dynare's oo_
     periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
+    #: which code ran: "compiled", "compiled (3 of 120 periods in Python)" or "Python: <why>"
+    route: str = ""
+
     def quarters_at_bound(self) -> np.ndarray:
         """``(periods, constraints)``: in how many periods, from each period on, the constraint is expected to bind (the
         regime the filter settled on for that period; 0: not expected to bind)."""
@@ -1547,8 +1593,13 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
 
     def fail(code, t):
         out = PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
-        out.ainit, out.Pinit = ainit, Pinit
+        out.ainit, out.Pinit, out.route = ainit, Pinit, route()
         return out
+
+    def route():
+        if why:
+            return "Python: " + why
+        return "compiled" + (f" ({by_hand} of {last} periods in Python)" if by_hand else "")
 
     ainit = Pinit = None
     d = 0
@@ -1575,16 +1626,23 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     def rejected(upto):
         lik_ub = likUB
         out = PKFResult(_seqsum_half(lik_ub, presample), 0.5 * lik_ub, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
-        out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
+        out.ainit, out.Pinit, out.aK, out.rejected_at, out.route = ainit, Pinit, aK, upto, route()
         return out
     compiled = None
-    if fpou == 1 and use_updated and likUB is None and ctx.Qv is None and nk == 1 and not want_PK and not o["filter.guess_regime"]:
+    #: why the Python code runs, and the number of periods it did where the compiled code runs
+    why = ("the forecast steps beyond one period (filter_step_ahead)" if nk != 1 or want_PK else "" if ctx.Qv is None else "heteroskedastic_filter")
+    if fpou != 1:
+        why = f"first_period_occbin_update = {fpou}"
+    elif likUB is not None:
+        why = "the check that rejects a point early (fast_likelihood_evaluation_for_rejection)"
+    by_hand = 0
+    if not why:
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
                                                                        Fi=Fi, Ki=Ki, cyc=cyc), univariate, check_inf, trace)
-        except _ok.GiveUp:
-            pass
+        except _ok.GiveUp as exc:
+            why = str(exc) or "the model"
     for t in range(d + 1, last + 1):          # 1-based as in Dynare
         i = t - 1
         if compiled is not None and t >= compiled.next:
@@ -1592,8 +1650,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 ainit, Pinit = a.copy(), P.copy()
             try:
                 nxt = compiled.run(t)
-            except _ok.GiveUp:
+            except _ok.GiveUp as exc:
                 nxt, compiled = compiled.stop(), None
+                why = str(exc) or f"from period {nxt} on, numbers that the compiled code does not take"
             else:
                 compiled.next = nxt + 1
             if nxt > last:
@@ -1608,6 +1667,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             todo = nxt
         if t < todo:
             continue
+        by_hand += 1
         if likUB is not None and t > 1:
             likUB[t - 2] = lik[t - 2]
             if -_seqsum_half(likUB, presample) < base_value:
@@ -1731,7 +1791,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 try:
                     compiled.done(t)
                 except _ok.GiveUp:            # a regime that is not a node of the trie
-                    compiled = None
+                    compiled, why = None, f"from period {t + 1} on, a regime whose last spell binds"
                     todo = t + 1
     if likUB is not None:
         likUB[last - 1] = lik[last - 1]
@@ -1741,7 +1801,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     lik = 0.5 * lik
     LIK = float(np.sum(lik[presample:]))
     out = PKFResult(LIK, lik, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
-    out.ainit, out.Pinit, out.aK = ainit, Pinit, aK
+    out.ainit, out.Pinit, out.aK, out.route = ainit, Pinit, aK, route()
     if aKk is not None and nk == 1:          # the one-step forecasts (also the compiled periods)
         aKk = aK[None].copy()
     out.aKk, out.PKk, out.Pnext = aKk, PKk, P
@@ -2071,10 +2131,14 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         """The diffuse periods with the given matrices (every call of DsgeSmoother.m runs them again)."""
         return None if lik_init != 3 else _diffuse_forward(ctx, Y, a_init, P_init, Pinf, data_index, TT_, RR_, CC_)
 
+    # the smoothed state of period 0 is centred on the given one; DsgeSmoother.m on the prediction for period 1 (filter-initial-state)
+    centre0 = a_init
+    if not known0 and not np.array_equal(T0 @ a_init, a_init) and dynare_bug("filter-initial-state", getattr(ob.model, "_replicate_dynare_bugs", False), ob.model):
+        centre0 = T0 @ a_init
     ldf = diffuse(TTl, RRl, CCl)
     la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl, prediction=not known0, diffuse=ldf)
     lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                                  a_init if known0 else T0 @ a_init, P_init, want_V, ldf)
+                                                                  centre0, P_init, want_V, ldf)
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V
@@ -2314,14 +2378,14 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
 def inversion_filter_smoother(ivf: InversionFilterResult, ys, err_index, n_exo) -> OccbinSmootherResult:
     """Smoother output of the inversion filter (``smoother_inversion_filter``; Dynare's
     IVF_posterior ``atT``/``innov``): the filtered states and shocks are the smoothed ones, the
-    system is assumed to start at the steady state. ``updated``/``filtered`` are NaN (Dynare
+    system starts at the steady state, or at the state of a ``filter_initial_state`` block. ``updated``/``filtered`` are NaN (Dynare
     does not provide them with the inversion filter)."""
     T, n = ivf.stateval.shape
     shocks = np.zeros((T, n_exo))
     shocks[:, np.asarray(err_index, int)] = ivf.filtered_errs
     nan = np.full((T, n), np.nan)
     return OccbinSmootherResult(smoothed=ivf.stateval.copy(), shocks=shocks, updated=nan, filtered=nan.copy(),
-                                smoothed0=np.zeros(n), regime_history=list(ivf.regime_history),
+                                smoothed0=np.zeros(n) if ivf.initial_state is None else ivf.initial_state.copy(), regime_history=list(ivf.regime_history),
                                 realtime_regime_history=list(ivf.regime_history), error_flag=ivf.error_code,
                                 ys=np.asarray(ys, float))
 

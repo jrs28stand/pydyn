@@ -345,6 +345,10 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | `pydyn.dynare(steady_state_reuse=...)` | skip a steady-state recalculation when parameters do not affect it (documented shortcut behind an option, per Jacob's rule) | as documented |
 | `heteroskedastic_steady_state_gain` | shortcut in the heteroskedastic filter | as documented |
 | `order2_solver='korder'` | Dynare's k-order library instead of the default `dyn_second_order_solver` path at order 2 | `'dynare'` |
+| `second_order(route=...)`, `order2_solver='dynare'` given | the steps of Dynare's m-file at order 2 also for models with 12 or more states | matrix products there (equal up to rounding) |
+| `options_.occbin.likelihood / smoother / simul.max_rule_size` | a regime guess whose decision rules exceed it is a failed evaluation (docs/OBC_ESTIMATION.md) | 1e10; none with `replicate_dynare_bugs` |
+| `obc_enkf_start_periods`, `enkf_start_periods` | length of the simulation of the first ensemble at order 2 (docs/OBC_ENKF.md) | 200 |
+| `sample(recover=...)`, `mh_recover` after a chain's process died | go on from the draws kept (docs/MH_FILES.md) | off |
 | `parallel_workers` | parallel runs | off |
 | `PYDYN_SS_WARMSTART=1` | warm-started Newton from the previous steady state | off |
 | `PYDYN_FIRST_ORDER=full` | QZ of the full 2n pencil (cross-check) | `reduced` (Dynare's algorithm) |

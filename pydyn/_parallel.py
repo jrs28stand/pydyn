@@ -14,6 +14,7 @@ has no fork), elsewhere the jobs run sequentially. ``PYDYN_PARALLEL=0`` forces s
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import time
 
@@ -48,24 +49,96 @@ def portable(exc):
         return RuntimeError(f"{type(exc).__name__}: {exc}")
 
 
-def _run(i):
+class WorkerDied(RuntimeError):
+    """A worker process ended without handing over its result (killed by the system, or a crash in compiled code).
+
+    ``job``: the number of its job, ``exitcode``: as ``multiprocessing.Process.exitcode`` (negative: the signal), ``results``: a dict of the
+    results of the jobs that had finished.  The other workers have been stopped."""
+
+    def __init__(self, job, exitcode, results):
+        self.job, self.exitcode, self.results = job, exitcode, results
+        super().__init__(f"the worker process of job {job + 1} {how_it_ended(exitcode)}")
+
+
+def how_it_ended(exitcode):
+    """What happened to a process that gave no result, and the usual cause, in words."""
+    if exitcode == -signal.SIGKILL:
+        text = ("was killed from outside (signal 9). The usual cause is memory: when the machine runs out of it, the operating system kills the "
+                "largest process")
+        try:
+            import resource
+            most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024.0       # kilobytes on Linux
+            text += f" (the largest worker process so far held {most / 1e9:.1f} GB)" if most >= 1e8 else ""
+        except Exception:                             # noqa: BLE001 - only a hint
+            pass
+        return text
+    if exitcode is not None and exitcode < 0:
+        try:
+            name = signal.Signals(-exitcode).name
+        except ValueError:
+            name = "unknown"
+        return f"was ended by signal {-exitcode} ({name}): a crash in compiled code, or a kill from outside. Too little memory can be behind it too"
+    return f"ended without a result (exit code {exitcode}). Too little memory can be behind it"
+
+
+def _run(i, conn):
     fn, jobs = _JOBS
-    return fn(jobs[i])
+    try:
+        out = True, fn(jobs[i])
+    except Exception as exc:                          # noqa: BLE001 - raised by the parent
+        out = False, portable(exc)
+    conn.send(out)
+    conn.close()
 
 
 def map_forked(fn, jobs, workers):
-    """``[fn(job) for job in jobs]``, in up to ``workers`` forked processes."""
+    """``[fn(job) for job in jobs]``, in up to ``workers`` forked processes at a time, one process per job.  An exception of a job is raised here
+    once the running jobs are done; if a process dies the others are stopped and :class:`WorkerDied` is raised."""
     global _JOBS
     jobs = list(jobs)
     if workers <= 1 or len(jobs) <= 1 or not available():
         return [fn(job) for job in jobs]
     import multiprocessing as mp
+    from multiprocessing.connection import wait
+    ctx = mp.get_context("fork")
     _JOBS = (fn, jobs)
+    results, running, waiting, error = {}, {}, list(range(len(jobs))), None
     try:
-        with mp.get_context("fork").Pool(min(workers, len(jobs))) as pool:
-            return pool.map(_run, range(len(jobs)), chunksize=1)
+        while running or waiting and error is None:
+            while waiting and error is None and len(running) < workers:
+                i = waiting.pop(0)
+                here, there = ctx.Pipe(duplex=False)
+                proc = ctx.Process(target=_run, args=(i, there), daemon=True)
+                proc.start()
+                there.close()                         # only the worker holds this end: when it dies, the read below ends
+                running[here] = i, proc
+            for conn in wait(list(running)):
+                i, proc = running[conn]
+                try:
+                    ok, value = conn.recv()
+                except (EOFError, OSError):           # nothing, or half a result
+                    proc.join()
+                    raise WorkerDied(i, proc.exitcode, results) from None
+                del running[conn]
+                conn.close()
+                proc.join()
+                if ok:
+                    results[i] = value
+                elif error is None or i < error[0]:
+                    error = i, value
+        if error is not None:
+            raise error[1]
+        return [results[i] for i in range(len(jobs))]
     finally:
         _JOBS = None
+        for conn, (_, proc) in running.items():
+            proc.terminate()
+        for conn, (_, proc) in running.items():
+            proc.join(5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join()
+            conn.close()
 
 
 # ---------------------------------------------------------------------------------------------- a pool for one function
@@ -176,6 +249,10 @@ class Points:
                 self.evaluated += len(points)
                 return [v for part in out for v in part]
             self.workers = 1                          # no processes: from here on in this one
+            from .dynare_bugs import warn_outer
+            warn_outer(f"the worker processes of the sampler cannot go on ({self.pool.broken}): one of them was killed, usually because the machine ran "
+                       "out of memory, or none could be started. The rest of the run is done in this process: the same numbers, more slowly.",
+                       ParallelFallbackWarning)
         return self._some(points)
 
     def batch(self, left):

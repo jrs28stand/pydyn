@@ -155,9 +155,10 @@ def _contraction(model, k, rows, cols, n, nz):
     return kept[2]
 
 
-def solve(model, derivatives, ys, Sigma, qz_criterium, pruning):
+def solve(model, derivatives, ys, Sigma, qz_criterium, pruning, first=None, risk=None):
     """The rules and tensors in the dict of :func:`pydyn.korder.k_order` at order 2 or 3, or None: the library has to run (its errors are Dynare's).
-    ``derivatives``: ``[(rows, columns, values)]`` of the dynamic model at the orders 1 to 2 or 3, columns (y(-1), y, y(+1), shocks)."""
+    ``first``: ``(ghx, ghu)`` where the first-order solution is known.  ``risk`` (a dict): receives ``fuu``, ``LHS`` and ``RHS`` of
+    ``second_order.risk_correction``.  ``derivatives``: ``[(rows, columns, values)]`` of the dynamic model at the orders 1 to 2 or 3, columns (y(-1), y, y(+1), shocks)."""
     n, nu = model.n_endo, model.n_exo
     lli = np.asarray(model.lead_lag_incidence)
     order_var, state_var, cnt = dr_ordering(lli)
@@ -170,8 +171,11 @@ def solve(model, derivatives, ys, Sigma, qz_criterium, pruning):
     g1 = np.zeros((n, nz))
     g1[r1, c1[:, 0]] = v1
     try:
-        G, H, _ = solve_linear_re(g1[:, :n], g1[:, n:2 * n], g1[:, 2 * n:3 * n], g1[:, 3 * n:], qz_criterium=qz_criterium, lead_lag_incidence=lli)
-        ghx, ghu = G[np.ix_(ov, st)], H[ov]
+        if first is None:
+            G, H, _ = solve_linear_re(g1[:, :n], g1[:, n:2 * n], g1[:, 2 * n:3 * n], g1[:, 3 * n:], qz_criterium=qz_criterium, lead_lag_incidence=lli)
+            ghx, ghu = G[np.ix_(ov, st)], H[ov]
+        else:
+            ghx, ghu = (np.asarray(x, float) for x in first)
     except (BlanchardKahnError, SolverOptionError, np.linalg.LinAlgError, ValueError):
         return None
     s = cnt["nstatic"] + np.arange(ns)                                            # the states and the variables with a lead, among the rows of the rules
@@ -225,7 +229,11 @@ def solve(model, derivatives, ys, Sigma, qz_criterium, pruning):
     AB = A.copy()
     AB[:, lead] += B
     try:
-        ss = -np.linalg.solve(AB, np.tensordot(g2(v2, up, up) + np.tensordot(B, uu[lead], 1), Sigma, 2)[:, None])
+        RHS = g2(v2, up, up) + np.tensordot(B, uu[lead], 1)
+        fuu = np.tensordot(RHS, Sigma, 2)[:, None]
+        ss = -np.linalg.solve(AB, fuu)
+        if risk is not None:
+            risk.update(LHS=AB, RHS=flat(RHS), fuu=fuu)
     except np.linalg.LinAlgError:
         return None
 

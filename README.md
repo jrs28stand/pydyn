@@ -408,6 +408,7 @@ res = pydyn.dynare("model.mod", steady_state_fn=my_steady_state)
 est = pydyn.Estimation(model, data)                       # or pydyn.OccbinEstimation(model, data)
 mc = est.sample(replic=20000, progress=True, parallel_workers=2)   # a line per chain every 1,000 draws
 print(est.convergence_table(mc))                          # R-hat, effective sample size, inefficiency per parameter
+# a chain's process died (memory)? the message says so; go on with the same call and recover=est.stopped_chains (docs/MH_FILES.md)
 mc.to_csv("draws.csv")                                    # chain, draw, log_posterior, parameters; mc.to_dataframe()
 
 res = occbin_est.run_filter(theta)                        # piecewise Kalman filter: a PKFResult
@@ -666,7 +667,7 @@ order 3) the C++ k-order library; by default `dyn_first_order_solver.m` (QZ, or 
 chooses for the `.mod` files that do not set `k_order_solver` (default `pydyn.second_order.DEFAULT_ORDER2_SOLVER`); a file
 that sets it keeps the library, and `dr=cycle_reduction` / `dr=logarithmic_reduction` at order 2 always take the
 Dynare path (the library cannot start from a reduction-based first-order solution). In Python:
-`pydyn.second_order.second_order(model)` (the Dynare path), `pydyn.k_order(model, order=2)` (the library), and
+`pydyn.second_order.second_order(model)` (the Dynare path; by matrix products from 12 states on, unless `order2_solver='dynare'` is given), `pydyn.k_order(model, order=2)` (the library), and
 `pydyn.second_order.order2_rules(model, solver=None)` which picks by `model.order2_solver`. Measurements and the
 reasons for the default: `docs/SECOND_ORDER_NOTES.md`.
 

@@ -28,8 +28,13 @@ def _long_cycle(ax):
     import matplotlib.pyplot as plt
     from .palettes import series_colours
     first = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
-    ax.set_prop_cycle(color=series_colours(len(first) + 40, first))
+    if tuple(first) not in _CYCLES:
+        _CYCLES[tuple(first)] = plt.cycler(color=series_colours(len(first) + 40, first))
+    ax.set_prop_cycle(_CYCLES[tuple(first)])
     return ax
+
+
+_CYCLES = {}
 
 
 def _text(s):
@@ -47,6 +52,41 @@ def _text(s):
 def _place(kw):
     """rotation, ha and va of a text, where the call gave them."""
     return {k: kw[k] for k in ("rotation", "ha", "va") if k in kw}
+
+
+def _plot_runs(calls):
+    """``calls`` with every run of ``plot`` calls of one point or one segment in one colour (the regimes of OccBin: four per period) as one
+    call per marker or line style, the pieces apart from each other (NaN); one colour, so their order does not show."""
+    if len(calls) < 50 or any(c[0] == "legend" for c in calls):
+        return calls
+
+    def look(call):
+        kind, a, kw = call
+        if kind != "plot" or a[0] is None or a[2] is None or not a[0].shape == a[1].shape or a[0].size not in (1, 2) or set(kw) - {"color"}:
+            return None
+        colour = kw.get("color") or a[2][-1:]
+        return colour if a[2] in ("*r", "*b", "ob", "or", "-r", "-b") or (kw and a[2] in ("*", "o", "-")) else None
+    out, run = [], {}
+    colour = None
+
+    def flush():
+        for (fmt, _), (pieces, kw) in run.items():
+            gap = np.array([np.nan])
+            x, y = (np.concatenate([v for p in pieces for v in (p[k], gap)][:-1]) for k in (0, 1))
+            out.append(("plot", (x, y, fmt), kw))
+        run.clear()
+    for call in calls:
+        c = look(call)
+        if c is None or c != colour:
+            flush()
+        colour = c
+        if c is None:
+            out.append(call)
+        else:
+            (x, y, fmt), kw = call[1:]
+            run.setdefault((fmt, x.size), ([], kw))[0].append((x, y))
+    flush()
+    return out
 
 
 def _fill_runs(calls):
@@ -128,10 +168,12 @@ class Ledger:
 
 
 class Figure:
-    __slots__ = ("name", "calls", "saved", "formats", "suptitle")
+    """``size``: in inches; ``strip``: the height at the bottom, as a part of the figure's, that the panels leave to a legend with
+    ``axes`` of its own."""
+    __slots__ = ("name", "calls", "saved", "formats", "suptitle", "size", "strip")
 
-    def __init__(self, name=None):
-        self.name = name
+    def __init__(self, name=None, size=(8, 6), strip=None):
+        self.name, self.size, self.strip = name, size, strip
         self.calls = []
         self.saved = None
         self.formats = None
@@ -153,12 +195,14 @@ class Gfx:
         self._warned = False
         self._waiting = None               # the figures to be drawn together (see together)
         self._workers = 1
+        self._pages, self._keep_pages = {}, False          # the axes of the last page of each kind (_mplfast.Page)
 
     # ---------------------------------------------------------------- recording
-    def figure(self, name=None):
+    def figure(self, name=None, **kw):
+        """``kw``: ``size`` and ``strip`` of :class:`Figure`."""
         if not self.enabled:
             return None
-        self._cur = Figure(name)
+        self._cur = Figure(name, **kw)
         self.figures.append(self._cur)
         return self._cur
 
@@ -177,7 +221,7 @@ class Gfx:
         self._rec("plot", None if x is None else np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), fmt, **kw)
 
     def bar(self, x, y, **kw):
-        """``colours``/``hatches``: of the series of a stacked bar chart, when not the default ones."""
+        """``colours``/``hatches``: of the series of a stacked bar chart, when not the default ones; ``width``: of its bars."""
         self._rec("bar", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
     def image(self, z, clim):
@@ -226,6 +270,17 @@ class Gfx:
     def set_xlim(self, lim):
         """``set(ax, 'xlim', lim)``: not a call Dynare's comparable record keeps."""
         self._rec("set_xlim", np.array(lim, float, ndmin=1))
+
+    def set_ylim(self, lim):
+        self._rec("set_ylim", np.array(lim, float, ndmin=1))
+
+    def set_xticks(self, at):
+        self._rec("set_xticks", np.array(at, float, ndmin=1))
+
+    def level_labels(self, offset):
+        """The labels of the y axis are its values plus ``offset``, at round values of the sum (graph_decomp.m with ``steadystate``: ticks and
+        labels that it works out from the axes MATLAB has drawn; not one of the calls that are compared)."""
+        self._rec("level_labels", float(offset))
 
     def axes(self, position):
         """``axes('Position', pos)``: a new set of axes at ``pos`` (normalised figure units)."""
@@ -309,17 +364,54 @@ class Gfx:
     def _write_files(self, fig, paths, then=lambda path: None):
         """Draws ``fig`` once and saves it as each of ``paths`` (the format is the extension); ``then(path)`` after each."""
         import matplotlib.pyplot as plt
-        from ._mplfast import ticks_once
+        from ._mplfast import fonts_once, ticks_once
         if not paths:
             return
-        mfig = self._render(fig)
-        try:
-            for path in paths:
-                with ticks_once(mfig):
-                    mfig.savefig(path, format=path.rpartition(".")[2])
-                then(path)
-        finally:
-            plt.close(mfig)
+        with fonts_once():
+            self._keep_pages = True
+            try:
+                mfig = self._render(fig)
+            finally:
+                self._keep_pages = False
+            try:
+                for path in paths:
+                    with ticks_once(mfig):
+                        mfig.savefig(path, format=path.rpartition(".")[2])
+                    then(path)
+            finally:
+                if not any(page.fig is mfig for page in self._pages.values()):
+                    plt.close(mfig)
+
+    #: the calls that leave nothing behind in the axes once their artists are taken away (Page.blank) ...
+    _PAGE_CALLS = {"plot", "area", "title", "legend", "xlim", "ylim", "axis", "set_xlim", "set_ylim", "stairs", "patch", "fill", "bar", "text"}
+    #: ... and those that must be the same, in the same order, in the next page: the panels, their ticks and labels
+    _PAGE_FRAME = {"subplot", "axes", "axis_off", "no_ticks", "xlabel", "ylabel"}
+    _PAGES_KEPT = 6
+
+    def _kind_of_page(self, fig):
+        """What a figure must share with another to be drawn in its axes, or None."""
+        if not self._keep_pages or not fig.calls or fig.calls[0][0] not in ("subplot", "axes"):
+            return None
+        frame = []
+        for kind, a, kw in fig.calls:
+            if kind in self._PAGE_FRAME:
+                what = [] if kind.endswith("label") else [v.tobytes() if isinstance(v, np.ndarray) else v for v in a]
+                frame.append((kind, *what, *sorted(_place(kw).items())))
+            elif kind not in self._PAGE_CALLS:
+                return None
+        grid = [c for c in frame if c[0] == "subplot"]
+        return (fig.size, fig.strip, bool(fig.name), *frame) if len(set(grid)) == len(grid) else None
+
+    def release(self):
+        """Closes the figures whose axes are kept for the next page."""
+        if self._pages:
+            import matplotlib.pyplot as plt
+            for page in self._pages.values():
+                plt.close(page.fig)
+            self._pages.clear()
+
+    def __getstate__(self):
+        return {**self.__dict__, "_pages": {}}
 
     def _written_file(self, path):
         if self.ledger is not None:
@@ -347,7 +439,13 @@ class Gfx:
         if len(jobs) > 1 and self._workers > 1:
             import matplotlib.pyplot  # noqa: F401 - loaded once, before forking
             from . import _mplfast  # noqa: F401
-        for (_, paths), (done, said, error) in zip(jobs, _parallel.map_forked(self._write_job, jobs, self._workers)):
+        try:
+            written = _parallel.map_forked(self._write_job, jobs, self._workers)
+        except _parallel.WorkerDied as exc:           # the figures that are missing are drawn here
+            warnings.warn(f"a process that draws figures {_parallel.how_it_ended(exc.exitcode)}; the figures that are missing are drawn one after the "
+                          "other.", _parallel.ParallelFallbackWarning, stacklevel=4)
+            written = [exc.results[i] if i in exc.results else self._write_job(job) for i, job in enumerate(jobs)]
+        for (_, paths), (done, said, error) in zip(jobs, written):
             for message, category in said:
                 warnings.warn(message, category, stacklevel=4)
             for path in done:
@@ -387,6 +485,7 @@ class Gfx:
                 continue
             self._write_files(fig, [str(path)], self._written_file)
             out.append(str(path))
+        self.release()
         self.written += out
         return out
 
@@ -404,18 +503,23 @@ class Gfx:
         import matplotlib
         matplotlib.use("Agg", force=False)
         import matplotlib.pyplot as plt
-        mf = plt.figure(figsize=(8, 6))
+        sort = self._kind_of_page(fig)
+        page = None if sort is None else self._pages.get(sort)
+        if page is not None:
+            mf, panels = page.blank(), iter(page.axes)
+        else:
+            mf, panels = plt.figure(figsize=fig.size), None
         if fig.name:
             mf.suptitle(fig.name, fontsize=9)
         ax = None
         legend_pending = None
         open_ends = []                      # (axes, x, y, style): the parts of the step functions that go to infinity
-        for kind, a, kw in _fill_runs(fig.calls):
+        for kind, a, kw in _plot_runs(_fill_runs(fig.calls)):
             if kind == "subplot":
                 nr, nc, k = a
-                ax = _long_cycle(mf.add_subplot(nr, nc, k))
+                ax = _long_cycle(mf.add_subplot(nr, nc, k) if panels is None else next(panels))
             elif kind == "axes":
-                ax = _long_cycle(mf.add_axes(list(a[0])))
+                ax = _long_cycle(mf.add_axes(list(a[0])) if panels is None else next(panels))
             elif kind == "axis":
                 if ax is not None:
                     lim = a[0]
@@ -460,13 +564,15 @@ class Gfx:
                             look = {"color": ax._get_patches_for_fill.get_next_color() if "colours" not in kw else kw["colours"][j]}
                             if "colours" in kw and kw["hatches"][j]:
                                 look.update(hatch=kw["hatches"][j], edgecolor="white")
-                            bars(ax, x, col, 0.8, bottom, **look)
+                            bars(ax, x, col, kw.get("width", 0.8), bottom, **look)
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
                         k, n = kw.get("group", (0, 1))               # series k of n, side by side
                         w = kw.get("width", 0.8) * (float(np.min(np.diff(x))) if len(x) > 1 else 1.0) / n
-                        ax.bar(np.asarray(x) + (k - (n - 1) / 2) * w, np.where(np.isfinite(yy), yy, np.nan), width=w)
+                        from ._mplfast import bars
+                        at = np.asarray(x) + (k - (n - 1) / 2) * w
+                        bars(ax, at, np.where(np.isfinite(yy), yy, np.nan), w, np.zeros(len(at)), ax._get_patches_for_fill.get_next_color())
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
                 elif kind == "fills":
@@ -530,20 +636,38 @@ class Gfx:
                     lim = a[0]
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_xlim(lim)
-                elif kind == "ylim":
+                elif kind == "level_labels":
+                    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+                    class Levels(MaxNLocator):
+                        def tick_values(self, lo, hi, _ss=a[0]):
+                            return super().tick_values(lo + _ss, hi + _ss) - _ss
+                    ax.yaxis.set_major_locator(Levels(nbins=8, steps=[1, 2, 2.5, 5, 10]))
+                    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos, ss=a[0]: f"{round(v + ss, 12) + 0.0:.4g}"))
+                elif kind == "set_xticks":
+                    ax.set_xticks(a[0])
+                    ax.tick_params(axis="x", labelsize=8, labelrotation=90 if len(a[0]) > 4 else 0)
+                elif kind in ("ylim", "set_ylim"):
                     lim = a[0]
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_ylim(lim)
                 elif kind == "text":
                     ax.text(a[0], a[1], _text(a[2]), fontsize=7, **_place(kw))
+        if sort is not None and page is None:
+            from ._mplfast import Page
+            self._pages[sort] = Page(mf, list(mf.axes))
+            if len(self._pages) > self._PAGES_KEPT:
+                plt.close(self._pages.pop(next(iter(self._pages))).fig)
         for ax, side, x, y, st in open_ends:
             lo, hi = ax.get_xlim()
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
             ax.set_xlim(lo, hi)
-        if not any(c[0] == "axes" for c in fig.calls):
-            from ._mplfast import ticks_once
-            with ticks_once(mf):
-                mf.tight_layout(rect=(0, 0, 1, 0.95) if fig.name else None)
+        if fig.strip is not None or not any(c[0] == "axes" for c in fig.calls):
+            from ._mplfast import tight_layout
+            with warnings.catch_warnings():
+                if fig.strip is not None:                 # (the legend's axes are left out of the layout, and matplotlib says so)
+                    warnings.filterwarnings("ignore", message=".*not compatible with tight_layout")
+                tight_layout(mf, (0, fig.strip or 0, 1, 0.95) if fig.name else (0, fig.strip, 1, 1) if fig.strip else None)
         return mf
 
 

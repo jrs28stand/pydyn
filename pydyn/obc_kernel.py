@@ -185,6 +185,33 @@ def regime(rb):
     return rb._ck_solver
 
 
+def off() -> str:
+    """Why :func:`library` gives None."""
+    if _rl.exact():
+        return "Octave mode"
+    for k in ("PYDYN_REGROUP", "PYDYN_OBC_KERNEL", "PYDYN_CKERNEL"):
+        if os.environ.get(k) == "0":
+            return f"{k}=0"
+    return "the compiled kernels are not available"
+
+
+def why_not(h) -> str:
+    """In words, why there is no compiled solver for the transition ``h`` (after ``lcp`` or ``regime`` gave None)."""
+    if library() is None:
+        return ""
+    nws = h.nws if h.news is not None else len(h.rb.cols) * h.rb.T
+    if nws > MAX_WEDGES:
+        return f" ({nws} wedges, i.e. switched equations times the horizon; the limit is {MAX_WEDGES})"
+    if h.news is None:
+        from . import occbin_kernel as _ok
+        if _ok.core(h.rb.ob) is None:
+            return f" ({_ok.why_not(h.rb.ob)})"
+        if h.rb.N > MAX_PERIODS:
+            return f" ({h.rb.N} periods of the anticipated path; the limit is {MAX_PERIODS})"
+        return " (the conditions of the constraints use variables that the solver does not follow)"
+    return ""
+
+
 def _inputs(h):
     """The solver's inputs as an affine map of z = (y1 + y2, distinct products of the states, past news shocks): (G, constant, rows of the
     current period, their coefficients on last period's total and on the shocks).  Regime formulation: the residuals of the switched
@@ -314,10 +341,12 @@ def search(loc):
     """The :class:`Search` of an ``obc_pf._Local``, or None."""
     L = library()
     if L is None or loc.k > MAX_DIM or loc.V0o.shape[0] > MAX_DIM or loc.k < 1 or loc.tr.n_c != 1:
+        loc.tr.declined = off() if L is None else f"{loc.V0o.shape[0]} observed series and {loc.k} shocks; the limit is {MAX_DIM} for each"
         return None
     try:
         return Search(loc, L)
     except NotImplementedError:
+        loc.tr.declined = "the compiled solver of the constraints is not available for this model" + why_not(loc.h)
         return None
 
 

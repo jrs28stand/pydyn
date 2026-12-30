@@ -210,3 +210,29 @@ def test_data_command_dates_of_a_file_without_init(tmp_path):
     lb = pydyn.dynare(tmp_path / "b.mod", nosave=True).oo_["MarginalDensity"]["LaplaceApproximation"]
     assert float(la) == pytest.approx(909.2174288169722, rel=1e-12)          # Dynare 7.2 under Octave
     assert float(lb) == pytest.approx(909.2193678044927, rel=1e-12)
+
+
+@pytest.mark.parametrize("gaps", [False, True])
+def test_fast_kalman_filter_says_that_it_brings_nothing(tmp_path, gaps):
+    """One note per model: no gain in speed, or, with gaps in the data, no effect (as in Dynare)."""
+    import warnings
+    from test_filter_routes import REF
+    import shutil
+    import numpy as np
+    import pydyn
+    shutil.copy(REF / "est_nk.mod", tmp_path)
+    for p in REF.glob("est_nk*"):
+        if p.is_file():
+            shutil.copy(p, tmp_path)
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "est_nk.mod"))
+    base = pydyn.Estimation(m)
+    data = np.array(base.rawdata if hasattr(base, "rawdata") else base.data, float)
+    if gaps:
+        data[3, 0] = np.nan
+    a, b = (pydyn.Estimation(m, data=data, fast_kalman_filter=f) for f in (False, True))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        v = [b.log_likelihood(b.x0), b.log_likelihood(b.x0)]
+    said = [str(x.message) for x in w if "fast_kalman_filter" in str(x.message)]
+    assert v[0] == pytest.approx(a.log_likelihood(a.x0), abs=1e-7) and len(said) == 1
+    assert ("no effect: the data have gaps" if gaps else "about as fast or faster") in said[0]

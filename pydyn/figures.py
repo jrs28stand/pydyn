@@ -18,6 +18,7 @@ from .latex import datestr_now
 
 import functools
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +59,25 @@ def _together(draw):
         with self.figures_together():
             return draw(self, *args, **kw)
     return method
+
+
+def _detail_ticks(first, x):
+    """The ticks of graph_decomp_detail.m: about three of the years in ``x`` (the period before ``first`` and the sample).  Dynare
+    stops when only one January or first quarter is among them; that one is then the tick, or the first period if there is none."""
+    freq, gend = first.freq, len(x) - 1
+    years = [first.year + (first.subperiod - 1 + i - 1) // freq for i in range(len(x)) if (first.subperiod - 1 + i - 1) % freq == 0] \
+        if freq != 1 else [first.time + i - 1 for i in range(len(x))]
+    n = len(years)
+    step = n // 3 or 1
+    last = years[-1] + (n - (step * 3 + 1) if n // 3 else n - 2) if n else 0
+    if not n or last < years[0]:
+        return np.array(years or [x[1]], float)
+    ticks = np.arange(years[0], last + 1, step, dtype=float)
+    for sign in (-1, 1):
+        off = abs(math.floor(x[0]) - ticks[0]) - abs(math.ceil(x[-1]) - ticks[-1])
+        if -sign * off > 1:
+            ticks = ticks + sign
+    return x[1:] if len(ticks) == gend else ticks
 
 
 class FiguresMixin:
@@ -349,15 +369,16 @@ class FiguresMixin:
 
     @_together
     def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None, first_date=None):
-        """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""
+        """The figures of ``plot_shock_decomposition.m``: ``graph_decomp.m`` (one figure of stacked bars per variable) or, with
+        ``detail_plot``, ``graph_decomp_detail.m``; its Excel file (``write_xls``).  With ``use_shock_groups`` the components are the
+        groups of ``M_.shock_groups`` (``make_the_groups``)."""
         from .matlab import farr, arrn
         xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
         # (Dynare's decompositions do not look at options_.nograph, which stoch_simul(nograph) or forecast(nograph) leave behind)
         draw = (self.fig_on() or not getattr(self, "_no_figures", True)) and not self.opt_flag("no_graph.plot_shock_decomposition")
-        from .q2a import plot_data, q2a_of
+        from .q2a import plot_data, q2a_of, sum_groups
         # the annual squeeze is computed even when nothing is drawn: Dynare stops on a bad q2a under nograph too
-        squeeze = self.opt("plot_shock_decomp.type", None) == "aoa" and q2a_of(self) is not None \
-            and not self.opt("plot_shock_decomp.use_shock_groups", "")
+        squeeze = self.opt("plot_shock_decomp.type", None) == "aoa" and q2a_of(self) is not None
         # plot_shock_decomposition.m keeps expand and init_cond_decomp where a MATLAB line has set them, and stops on
         # either before it gets to the figures (so under nograph too)
         R = _R_()
@@ -373,9 +394,7 @@ class FiguresMixin:
                                  "parameter set of initial_condition_decomposition, which has not been run")
         if not (draw or xls or squeeze):
             return
-        refuse = {"plot_shock_decomp.use_shock_groups": "use_shock_groups",
-                  "plot_shock_decomp.detail_plot": "detail_plot",
-                  "plot_shock_decomp.interactive": "interactive", "plot_shock_decomp.forecast_length": "forecast_length",
+        refuse = {"plot_shock_decomp.forecast_length": "forecast_length",
                   "plot_shock_decomp.init2shocks": "init2shocks"}
         for key, nm in refuse.items():
             v = self.opt(key, None)
@@ -383,6 +402,11 @@ class FiguresMixin:
                     and not (isinstance(v, (int, float, np.number, np.bool_)) and float(v) == 0):
                 raise R.ResultsError(f"plot_shock_decomposition: the option {nm} is not supported by pydyn.dynare() "
                                      "(its figures and Excel file are not written)")
+        if draw and self.opt_flag("plot_shock_decomp.interactive") and not self.__dict__.get("_said_interactive"):
+            self._said_interactive = True
+            print("plot_shock_decomposition: interactive adds menus to the open figure window (MATLAB only; Dynare under Octave ignores "
+                  "it too): the figures are drawn without them. expand= of pydyn.plotting.plot_shock_decomposition shows the shocks of a group.")
+        groups = None if init_cond else self._shock_groups_of_plot()
         ft = forecast_type
         if ft is None:
             v = self.opt("shock_decomp.forecast_type", None)
@@ -402,11 +426,6 @@ class FiguresMixin:
         if ft:
             fig_name += f" {ft} forecast"
         realtime = int(self.opt("plot_shock_decomp.realtime", 0) or 0)
-        if not realtime:
-            if flip:
-                fig_name += " flip"
-            if diff:
-                fig_name += " diff"
         stored = ("forecast_shock_decomposition" if ft else "initval_decomposition" if init_cond else
                   "realtime_shock_decomposition" if realtime else "shock_decomposition")
         z = np.array(arrn(self.oo_[stored][ft] if ft else self.oo_[stored]["pool"] if realtime else self.oo_[stored]), float)
@@ -443,18 +462,17 @@ class FiguresMixin:
             length = getattr(self, "_sd_forecast_length", 0)
             added = length - (ft == "conditional")
         if timed or squeeze:
-            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added)
+            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added,
+                             groups=groups)
             if data is None:                # the plot dates leave nothing
                 return
             z, ss, endo_names = data["z"], data["ss"], data["names"]
             i_var = np.arange(1, len(endo_names) + 1)
             fig_name += data["suffix"]
-            if realtime:
-                if flip:
-                    fig_name += " flip"
-                if diff:
-                    fig_name += " diff"
+            group_labels = data["labels"]
         else:
+            if groups:
+                z, group_labels = sum_groups(z, groups)
             if diff:
                 z[:, :, 1:] = z[:, :, 1:] - z[:, :, :-1]
                 z[:, :, 0] = np.nan
@@ -462,20 +480,25 @@ class FiguresMixin:
             if flip:
                 z = -z
                 ss = -ss
+        fig_name += (f" group {groups.name}" if groups else "") + (" flip" if flip else "") + (" diff" if diff else "")
         shock_names = orig_endo_names if init_cond else [str(s) for s in self.M_["exo_names"].items]
+        if groups:                                    # the last component is named here when no shock is left out of the groups
+            shock_names = group_labels
         comp_nbr = z.shape[1] - 1
         # graph_decomp.m's screen_shocks (forced by initial_condition_decomposition.m): with more than 18 components, the 16
         # largest of each variable, the sum of the rest ("Others") and the last one
-        screen = comp_nbr > 18 and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
+        screen = comp_nbr > 18 and not groups and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
         fig_name_long = fig_name + (" SCREEN" if screen else "")
         stem_name = fig_name_long
-        for a, b in ((" (given ", ""), ("(vintage ", ""), (" ", "_"), (".", ""), ("-", ""), (")", ""), ("(", "")):
+        for a, b in (("(given ", ""), ("(vintage ", ""), (" ", "_"), (".", ""), ("-", ""), (")", ""), ("(", "")):
             stem_name = stem_name.replace(a, b)
         stem_name = stem_name + "_" + parameter_set
         pset_string = {"calibration": "Calibration", "prior_mode": "Prior Mode", "prior_mean": "Prior Mean",
                        "posterior_mode": "Posterior Mode", "posterior_mean": "Posterior Mean",
                        "posterior_median": "Posterior Median", "mle_mode": "MLE Mode"}.get(parameter_set, parameter_set)
-        preamble_txt = "Initial condition decomposition" if init_cond or relabel else "Historical shock decomposition"
+        type_ = str(self.opt("plot_shock_decomp.type", "") or "")
+        preamble_txt = "Initial condition decomposition" if init_cond or relabel else "Shock decomposition" \
+            if realtime > 1 and int(self.opt("plot_shock_decomp.vintage", 0) or 0) else "Historical shock decomposition"
         preamble_fig = "_initval_decomposition_" if init_cond or relabel else "_shock_decomposition_"
         gend = z.shape[2]
         from .dates import Date
@@ -512,15 +535,22 @@ class FiguresMixin:
             kind = "_shock_decomposition"
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
-            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond,
-                                  last, kind, start=None if ft else start)
+            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, labels[:comp_nbr - 1], fig_name,
+                                  init_cond, labels[comp_nbr - 1], kind, start=None if ft else start, groups=groups)
         if not draw:
             return
         g = self.gfx
-        colours = self._decomposition_fills(labels[:comp_nbr], init_cond, screen)
+        detail = self.opt_flag("plot_shock_decomp.detail_plot")
+        if detail:
+            if str(self.opt("plot_shock_decomp.fig_name", "") or "").endswith("initval") and labels[-1] == "Initial values":   # as Dynare
+                labels[-1] = "All shocks"
+            nrow, nfigs = self._detail_layout(comp_nbr, screen)
+            ticks = _detail_ticks(d0, x)
+        else:
+            colours = self._decomposition_fills(labels[:comp_nbr], init_cond or groups, screen)
         for j in np.asarray(i_var, int).ravel():
             z1 = z[j - 1, :, :]
-            names, fills = labels[:comp_nbr], colours
+            names = labels[:comp_nbr]
             if screen:
                 with np.errstate(invalid="ignore"):
                     size = np.mean(np.abs(z1[:-2]), axis=1)
@@ -528,21 +558,31 @@ class FiguresMixin:
                 top = list(isort[:16])
                 z1 = np.vstack([z1[top], z1[isort[16:]].sum(axis=0), z1[comp_nbr - 1:]])
                 names = [labels[i] for i in top] + ["Others", names[-1]]
-                fills = [colours[i] for i in top] + [self._others_fill(), colours[-1]]
             n_comp = len(names)
             xmin, xmax = x[0], x[-1] + 1 / freq
-            ymax = np.max(np.sum(np.where(z1[:n_comp, :] > 0, z1[:n_comp, :], 0), axis=0)) * 1.1
-            ymin = np.min(np.sum(np.where(z1[:n_comp, :] < 0, z1[:n_comp, :], 0), axis=0)) * 1.1
+            sums = [np.sum(z1[:n_comp, :] * side, axis=0) for side in (z1[:n_comp, :] > 0, z1[:n_comp, :] < 0)]
+            sums = [v[~np.isnan(v)] for v in sums]                        # (nothing but NaN: the figure is drawn, as in Dynare)
+            ymax, ymin = (float(np.max(v)) * 1.1 if v.size else np.nan for v in (sums[0], -sums[1]))
+            ymin = -ymin
             if ymax - ymin < 1e-6:
                 continue
-            g.figure(f"{preamble_txt}{fig_name_long}: {endo_names[j - 1]} ({pset_string}).")
+            stem = self._graph_stem(f"{preamble_fig}{endo_names[j - 1]}{'_' + type_ if type_ else ''}{stem_name}")
+            shown = fig_name_long + (" " + type_ if type_ else "")
+            if detail:
+                title = f"{preamble_txt}{shown} ({pset_string}): {endo_names[j - 1]} (detail)."
+                self._fig_decomp_detail(z1, names, x, freq, ticks, nrow, nfigs, title, stem, None if ft is None else line,
+                                        None if ft else line)
+                continue
+            fills = [colours[i] for i in top] + [self._others_fill(), colours[-1]] if screen else colours
+            g.figure(f"{preamble_txt}{shown}: {endo_names[j - 1]} ({pset_string}).")
             g.axes([0.1, 0.1, 0.6, 0.8])
             g.hold()
+            gap = 0.15 if type_ == "aoa" else 0.0
             for i in range(gend):
                 yp = ym = 0.0
                 for k in range(n_comp):
                     zz = z1[k, i]
-                    xs = np.array([x[i], x[i], x[i + 1], x[i + 1]]) + 1 / freq / 2
+                    xs = np.array([x[i] + gap, x[i] + gap, x[i + 1] - gap, x[i + 1] - gap]) + 1 / freq / 2
                     colour, kw = fills[k]
                     if zz > 0:
                         g.fill(xs, [yp, yp + zz, yp + zz, yp], colour, **kw)
@@ -555,6 +595,7 @@ class FiguresMixin:
                 g.plot([xmin, xmax], [0, 0], "--", linewidth=1, color=[0.7, 0.7, 0.7])
                 if ymin + ss[j - 1] < 0 and ymax + ss[j - 1] > 0:
                     g.plot([xmin, xmax], ss[j - 1] * np.array([-1.0, -1.0]), "k--", linewidth=1)
+                g.level_labels(ss[j - 1])
             if line is not None:                          # the red line where the forecast starts
                 g.plot([line, line], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
             g.set_xlim([xmin, xmax])
@@ -566,7 +607,85 @@ class FiguresMixin:
                 g.fill([0, 0, 0.2, 0.2], [y1, y1 + 0.7 * height, y1 + 0.7 * height, y1], colour, **kw)
                 g.text(0.3, y1 + 0.3 * height, names[i - 1])
                 y1 += height
-            self._fig_save(f"{self.name}/graphs/{self.name}{preamble_fig}{endo_names[j - 1]}{stem_name}",
+            self._fig_save(stem, self.opt("plot_shock_decomp.graph_format", "eps"))
+
+    def _shock_groups_of_plot(self):
+        """The :class:`pydyn.q2a.Groups` of ``M_.shock_groups.(options_.plot_shock_decomp.use_shock_groups)``, or None."""
+        name = self.opt("plot_shock_decomp.use_shock_groups", None)
+        if name is None or np.size(name) == 0 or name is False or name == "":
+            return None
+        from .q2a import Groups
+        R = _R_()
+        blocks = self.M_.get("shock_groups")
+        block = blocks.get(str(name)) if hasattr(blocks, "keys") else None
+        if not hasattr(block, "keys"):
+            have = ", ".join(blocks.keys()) if hasattr(blocks, "keys") else ""
+            raise R.ResultsError(f"plot_shock_decomposition: use_shock_groups={name}: the .mod file has no shock_groups block of this name"
+                                 + (f" (there are: {have})" if have else ""))
+        exo = [str(s) for s in self.M_["exo_names"].items]
+        labels, members = [], []
+        for key in block.keys():
+            shocks = block[key].get("shocks")
+            shocks = [shocks] if isinstance(shocks, str) else [str(s) for s in getattr(shocks, "items", None) or []]
+            unknown = [s for s in shocks if s not in exo]
+            if unknown:
+                raise R.ResultsError(f"plot_shock_decomposition: use_shock_groups={name}: {unknown[0]} is not a shock of the model")
+            labels.append(str(block[key]["label"]))
+            members.append(shocks)
+        return Groups(str(name), labels, members, exo)
+
+    def _detail_layout(self, comp_nbr, screen):
+        """``(rows, figures)`` of graph_decomp_detail.m: three panels per row, at most ``max_nrows`` rows."""
+        most = int(float(self.opt("plot_shock_decomp.max_nrows", 6)))
+        total = -(-comp_nbr // 3)
+        nrow = min(total, most)
+        if nrow < 1:
+            raise _R_().ResultsError("plot_shock_decomposition: max_nrows must be at least 1")
+        if not screen:
+            return nrow, -(-total // nrow)
+        if nrow < 6:
+            warnings.warn(f"plot_shock_decomposition: with more than 18 components, detail_plot and max_nrows={nrow}, Dynare draws one figure "
+                          f"with the first {3 * nrow} of the 18 panels it keeps; max_nrows=6 shows them all", stacklevel=3)
+        return nrow, 1
+
+    def _fig_decomp_detail(self, z1, names, x, freq, ticks, nrow, nfigs, title, stem, line, line_all):
+        """``graph_decomp_detail.m`` for one variable: a panel per component, its bars and those of the rest of the total.
+        ``line``: where the forecast starts (drawn in the last panel of a figure, as Dynare does); ``line_all``: where the periods of
+        forecast_periods start (pydyn's own, drawn in every panel)."""
+        g = self.gfx
+        n, total, at = len(names), z1[-1, :], x[1:]
+        xlim = [min(x[0], ticks[0]), max(x[-1] + 1 / freq, ticks[-1])]
+        greys = [(0.15, 0.15, 0.15), (0.85, 0.85, 0.85)]
+        look = dict(colours=greys, hatches=["", ""], width=0.8 / freq)
+        per = 3 * nrow
+        low, high = np.inf, -np.inf                                    # a0: common to the panels of a figure
+        for jf in range(nfigs):
+            low, high = np.inf, -np.inf
+            pairs = [np.vstack([z1[k], total - z1[k]]) for k in range(per * jf, min(per * (jf + 1), n))]
+            for pair in pairs:
+                up, down = np.where(pair > 0, pair, 0).sum(axis=0), np.where(pair < 0, pair, 0).sum(axis=0)
+                low, high = min(low, float(down.min())), max(high, float(up.max()))
+            g.figure(title, size=(6.5, 8.5), strip=0.04)
+            for i, pair in enumerate(pairs):
+                g.subplot(nrow, 3, i + 1)
+                g.bar(at, (pair * (pair > 0)).T, **look)
+                g.hold()
+                g.bar(at, (pair * (pair < 0)).T, **look)
+                g.title(names[per * jf + i].rstrip())
+                g.set_xticks(ticks)
+                g.set_xlim(xlim)
+                g.plot(at, total, "k-", linewidth=2)
+                if line_all is not None:
+                    g.plot([line_all, line_all], [low, high], "-r", linewidth=.5)
+                g.set_ylim([low, high])
+            if line is not None:
+                g.plot([line, line], [low, high], "-r", linewidth=.5)
+            g.axes([0.1, 0.01, 0.8, 0.02])
+            g.axis_off()
+            for i, text in enumerate(("Individual contrib.", "Residual contrib.")):
+                g.fill([0.5 * i, 0.5 * i, 0.5 * i + 0.3 * 0.5, 0.5 * i + 0.3 * 0.5], [0, 1, 1, 0], greys[i])
+                g.text(0.5 * i + 0.4 * 0.5, 0.3, text)
+            self._fig_save(stem + ("_detail" if nfigs == 1 else f"_detail_{jf + 1}"),
                            self.opt("plot_shock_decomp.graph_format", "eps"))
 
     def _decomposition_fills(self, labels, init_cond, screen=False):
@@ -609,14 +728,16 @@ class FiguresMixin:
         pins = self._palette_scheme().pins
         return pins.get("Others", palettes.to_rgb(DECOMP_NEUTRAL["others"])), {}
 
-    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind, start=None):
+    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind, start=None,
+                         groups=None):
         """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>.  With
-        periods added by forecast_periods, from ``start`` on the axis, a last column "Forecast" holds 1 in their rows."""
+        periods added by forecast_periods, from ``start`` on the axis, a last column "Forecast" holds 1 in their rows; with shock
+        groups, the shocks of each are listed below the numbers."""
         from .xlswrite import write_sheets, XlsWriteError
         R = _R_()
         steadystate = self.opt_flag("plot_shock_decomp.steadystate")
         comp_nbr = z.shape[1] - 1
-        screen = comp_nbr > 18 and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
+        screen = comp_nbr > 18 and not groups and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
         stem = fig_name + ("_screen" if screen else "")
         stem = stem.replace(" ", "_").replace(".", "")
         path = self.dname_dir() / "Output" / f"{self.name}{kind}{stem}.xlsx"
@@ -637,6 +758,9 @@ class FiguresMixin:
                     rows[-1].append(1.0 if x[t] > start else 0.0)
             if start is not None:
                 rows[0].append("Forecast")
+            if groups:
+                rows += [[], ["Legend.", "Shocks include:"]]
+                rows += [[s.rstrip()] + m for s, m in zip(labels, groups.members + [groups.left])]
             return rows
         try:
             write_sheets(path, ((endo_names[j - 1], table(j)) for j in i_var))

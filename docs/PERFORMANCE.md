@@ -59,6 +59,46 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
+## Round of 30 December 2026: a user's model with 115 variables
+
+From a user's profile (115 variables, 52 states, 23 shocks, 19 series with gaps). Their files were not available; measured on a stand-in: Smets-Wouters with the lower bound, a
+financial block and 80 more variables (119 variables, 56 states, 10 shocks, 10 series), "scaled": two variables in units 100,000 times smaller. Milliseconds of
+processor time per likelihood or solution, medians, one core.
+
+| Case | Before | After | How |
+|---|---|---|---|
+| ensemble filter, scaled model, 119 / 39 variables | 467 / 220 | 94 / 40 | the compiled code no longer declines models with large coefficients |
+| piecewise Kalman filter, 119 variables; the same with a lift-off threshold | 22.7; 22.0 | 22.3; 20.8 | matrix products in the rules of the regimes; one rule 149 to 107 microseconds, so the gain grows with the number of rules per evaluation (26 here, 136 in the user's model) |
+| the same with `use_updated_regime = false`, `use_relaxation`, `guess_regime` (39 variables) | 68-74 | 5-6 | compiled |
+| a regime guess whose rules explode (one simulation, 115 variables) | 8,320 | 28 | `max_rule_size`, docs/OBC_ESTIMATION.md |
+| order 2, 119 variables, 56 states (`stoch_simul(order=2)`, `second_order`) | 129 | 15 | matrix products (`pydyn/third_order.py`) from 12 states on; docs/SECOND_ORDER_NOTES.md |
+
+**Which code ran.** `OccbinEstimation.last_route`, and `route` of a filter's result: `compiled`, `compiled (1 of 120 periods in Python)` or `Python: <the reason>`.
+Where an option or the model keeps a filter from its compiled code, one `pydyn.SlowRouteWarning` per model says so and why.
+
+**`fast_kalman_filter` brings no speed.** The Chandrasekhar recursions are compiled too, but the ordinary filter was faster in three of four cases tried and 7% slower in the fourth (complete data, 110
+quarters): 0.61 against 0.83 ms (39 variables, 3 series), 0.78 against 1.42 (39, 10), 3.24 against 3.03 (119, 3), 3.75 against 4.61 (119, 10). With gaps in the data it has no effect: the
+ordinary filter runs, as in Dynare. pydyn says either once.
+
+### Which BLAS kernels and threads numpy uses
+
+numpy brings its own OpenBLAS, which chooses its kernels for the processor when it is loaded, and by default as many threads as there are cores. Two environment
+variables, read at that moment, change this: `OPENBLAS_CORETYPE` and `OPENBLAS_NUM_THREADS`. A container or a server can set them for all programs. To see what is in force
+(`pip install threadpoolctl`):
+
+```python
+import numpy, threadpoolctl
+for lib in threadpoolctl.threadpool_info():
+    print(lib["internal_api"], lib.get("architecture"), lib["num_threads"])      # openblas SkylakeX 1
+```
+
+`SkylakeX` (and `Cooperlake`, `SapphireRapids`) are kernels for AVX-512, `Haswell` and `Zen` for AVX2. A processor with AVX-512 on which `Haswell` appears runs older kernels than
+it could: unset `OPENBLAS_CORETYPE`. Measured here, `SkylakeX` against `Haswell`: ensemble filter 41 against 48 ms (39 variables) and 100 against 112 (119), piecewise Kalman filter
+23 against 26 (119) and equal (39). Log likelihoods move by 1e-9 to 2e-8. pydyn's own kernels choose AVX-512 or AVX2 by themselves.
+
+**Set `OPENBLAS_NUM_THREADS=1` for estimation.** The matrices are small, and two threads cost more than they bring: the user's ensemble filter 354 ms against 216; here (elapsed time,
+119 variables) the ensemble filter 441 against 102 and the piecewise Kalman filter 32 against 25. Use the cores for the chains (`parallel_workers`) instead.
+
 ## Round of 30 December 2026: samplers and estimation options
 
 Smets-Wouters 2007 (40 variables, 7 shocks, 7 series, 230 quarters), default mode, one core, on a shared machine. Every option of `estimation` was compared
@@ -69,7 +109,7 @@ with the ordinary likelihood (1.0 ms).
 | `kalman_algo=5`, three skewed shocks | 1,400 ms per likelihood | 110 | in the space of the states: `docs/SKEWED_SHOCKS.md`, "Accuracy and speed" |
 | the same, all seven skewed | 37 s | 0.17 s | |
 | its smoother, 80 quarters | 10.2 s | 0.34 s | one gradient for each set of dimensions kept, through the states |
-| `fast_kalman_filter` | 6.5 ms | 1.7 | compiled (it was the slowest of the normal filters; the ordinary filter is still faster) |
+| `fast_kalman_filter` | 6.5 ms | 1.7 | compiled (it was the slowest of the normal filters; the ordinary filter is still as fast or faster, see above) |
 | `heteroskedastic_filter` | 7.4 ms | 1.4 | one product for each set of variances; smoother compiled, 24 -> 5 ms |
 | online sampler, order 1 | 3.7 s (1,000 particles, 3 periods) | 2.4 | the solver of the estimation, only the rows that are read |
 | slice sampler | | -10 to -13 % evaluations | the value at the current point is kept (same draws) |
@@ -176,6 +216,7 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - Independent MCMC chains (RWMH, independent MH, TaRB) run in forked processes on Linux, in both `Estimation.sample` and `samplers.sample`.
   - Each chain's random numbers are its own. The final generator states are copied back, so Dynare's stream continues identically after the chains.
   - Slice sampling stays sequential, because its prior draws share one generator across chains.
+  - If the process of a chain dies (nearly always because the machine ran out of memory), the call stops with a message and all draws made so far are kept: `docs/MH_FILES.md`, "When a chain's process dies".
   - 1.9× with 2 chains on 2 cores. `parallel_workers=1` or `PYDYN_PARALLEL=0` runs everything in one process.
   - With 2 or more, the figure files of one statement (`nograph=False`) are drawn by as many forked processes as well (IRFs, decompositions, priors and posteriors, smoothed variables, ...). Files, warnings and their order do not change. Not automatic: without `parallel_workers` figures are drawn one after the other.
 - **Figures** (`pydyn/_mplfast.py`; Smets-Wouters, 230 quarters).
@@ -183,6 +224,13 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - Hatched bars (more shocks than colours): matplotlib rasterised the hatching once per bar; now twice per component. A png of an initial-condition decomposition: 5.5 s before, 0.15 s now.
   - From Python, `ax.containers` holds a `BarSeries` per component (arrays `x`, `height`, `bottom`; `width`), and `ax.patches` no longer has a rectangle per bar.
   - All figures: tick labels are laid out once per layout and drawing, not about twenty times (IRF pages about 1.4x faster).
+  - Pages of the same kind (same panels, size, ticks taken away) are drawn in the same axes, up to six kinds at a time (`Gfx._pages`); the file of a
+    font and the layout of a label are looked up once; `tight_layout` measures a panel once, not twice. IRF, posterior, smoother, convergence
+    and sensitivity pages: 2 to 3 times faster (24 IRF pages, eps: 235 ms a page before, 75 ms now; prior and posterior pages 84 and 30; Brooks-Gelman 183 and 60; sensitivity 115 and 61; processor time). The pictures do not change by a pixel (289 figures compared).
+  - The margins are not reused from page to page: working them out now takes about a fifth of a page, most of which any check that the labels
+    still fit would need too, and so a figure does not depend on the ones before it or on `parallel_workers`.
+  - `bar`, `barh`, `hist` of the `.mod` file's own MATLAB lines: one object per series from eight bars on (3,680 bars: 0.66 s before, 0.05 s now).
+  - `sensitivity` with `nograph`: the screening and threshold figures were drawn all the same; a reduced-form mapping took 3.0 s, now 0.5 s.
 - **Heteroskedastic filter.** The kernel takes the (smpl+1, n, n) variance path: about 4× faster per likelihood, exact. The opt-in **`heteroskedastic_steady_state_gain`** (default off, as Dynare) allows the switch to the steady-state gain once the variances stay constant to the end of the sample. The likelihood moves only by the `riccati_tol` approximation (under 1e-6 relative on the test models). It gains little on short samples.
 - **Order-2 simulation compiled** (with pruning).
 - **`.m` data files cached** by content. The posterior smoother re-parsed the data file for every draw: 29 of 45 s in `filter_step_ahead_bayesian`.

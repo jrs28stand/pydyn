@@ -88,6 +88,7 @@ class ParticleResult:
     unguided: np.ndarray = None             # (T,) weight of the particles for which the search found nothing on either side
     shock_size: np.ndarray = None           # (T,) filtered mean of z'z / k (standardised shocks): 1 on average if all is well
     filters: np.ndarray = None              # log likelihood of each filter (``average_filters``), else None
+    route: str = ""                         # which code ran: "compiled" or "Python: <why>" (the search and the solutions, not the loop over the periods)
     lumped: list = field(default_factory=list)              # windows (a, b) whose likelihood is known in total only (``periods=False``)
 
     def hide(self):
@@ -624,7 +625,9 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     o = np.flatnonzero(np.isfinite(Y[:, gap]))
     p, y, Ho = o.size, Y[o, gap], H[np.ix_(o, o)]
     root, first, F, G, scale = sym_root(h.Sigma), trans.first_periods(), h.ghxs, h.ghus, trans.initial_scale
-    m = trans.start_mean()[h.ov]
+    m, a0 = trans.start_mean()[h.ov], np.zeros(n)
+    if getattr(trans, "shift", None) is not None:                                 # filter_initial_state
+        a0[h.ist] = trans.shift[h.ov[h.ist]]
     r = rows[o] - (trans.blocks - 1) * n
     gu = h.ghu @ root
     late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later
@@ -635,15 +638,16 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
         Q1, root1 = Qs[gap], sym_root(Qs[gap])
         SigS = h.ghus @ Q1 @ h.ghus.T
     for t in range(gap):
+        a0 = h.ghx @ a0[h.ist]
         g1 = gu if Qs is None else h.ghu @ sym_root(Qs[t])
         cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + g1 @ g1.T for x in (cov, added))
     now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + SigS
     comps, X, U = [], [], []
     for yy, c, Zy, Zu, effect, noise, extra, M in _start_models(trans, y, r, now, m, Ho, late, 0.0 if late is None else ahead.eps):
         V = noise + (Zu @ root1) @ (Zu @ root1).T
-        e, S = yy - c, Zy @ cov @ Zy.T + V
+        e, S = yy - c - Zy @ a0, Zy @ cov @ Zy.T + V
         g = np.linalg.solve(S, e)
-        dy, u = cov @ (Zy.T @ g), Q1 @ (Zu.T @ g)                            # best point: last period's variables, shocks
+        dy, u = a0 + cov @ (Zy.T @ g), Q1 @ (Zu.T @ g)                            # best point: last period's variables, shocks
         comps.append(dict(e=e, Zy=Zy, V=V + Zy @ added @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]) + extra,
                           bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V, M=M))
         prev = np.empty(n)
@@ -1014,6 +1018,8 @@ def run(est, theta, periods=True):
         raise _Rejected(f"particle filter: period {worst[0]}: {worst[1]} of {s['particles']} draws have no solution "
                         f"(obc_pf_max_failures = {s['max_failures']:g})" if many else
                         "particle filter: the likelihood is zero", 320, 0.1)
+    declined = trans.__dict__.get("declined", "")
+    route = "Python: " + declined if declined else "compiled"
     if M == 1:
         res = results[0]
     else:
@@ -1022,5 +1028,5 @@ def run(est, theta, periods=True):
     _warn(res)
     res.hide()
     res.LIK, res.lik = -res.log_likelihood, -res.lik
-    res.transition, res.occbin, res.data = trans, ob, Y
+    res.transition, res.occbin, res.data, res.route = trans, ob, Y, route
     return res
