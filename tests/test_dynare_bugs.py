@@ -58,6 +58,8 @@ PLUMBING = {
     ("pruned_octave.py", 'if order > 1 and (len(indx) >= _SMALL.get(order, 0) if derivs is not None else not system) and not only and not replicate_dynare_bugs and _rl.regroup():'),
     # pydyn's own early stop before an estimation (no Dynare behaviour behind it): replicate runs are left as they were
     ("results_est.py", 'if not (searches or chains) or getattr(m, "_replicate_dynare_bugs", False):'),
+    # Dynare's refusal of a filter without measurement errors, which pydyn's nlkf does not need
+    ("results_post.py", 'if n < len(est.varobs) and (filt != "nlkf" or getattr(self.model, "_replicate_dynare_bugs", False)):'),
     # only what a warning says
     ("results_fd.py", "if not replicate:                                # (Dynare's zeros are taken)"),
     ("results_fd.py", 'trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)'),

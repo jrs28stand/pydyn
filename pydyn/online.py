@@ -171,7 +171,7 @@ class _Solver:
 
     def _definite(self, Q, H):
         est = self.est
-        if est._groups["cx"] or est._groups["cn"]:                      # check_bounds_and_definiteness_estimation.m
+        if est._groups["cx"] or est._groups["cn"] or est._calibrated_cov_ME:                      # check_bounds_and_definiteness_estimation.m
             for M_ in (Q, H):
                 on = np.flatnonzero(np.diag(M_))
                 if on.size and np.linalg.eigvalsh(M_[np.ix_(on, on)])[0] < 0:
@@ -415,6 +415,12 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     T = Y.shape[0]
     if np.isnan(Y).any():
         raise OnlineError("online: the data have missing observations; Dynare 7.2's filter does not handle them")
+    H0 = np.atleast_2d(np.asarray(est.covariances(theta0)[1], float))
+    without = [v for v, h in zip(est.varobs, np.diag(H0)) if not h > 0]
+    if without:
+        raise OnlineError(f"online: this sampler weighs its particles with the density of the measurement errors, and {', '.join(without)} "
+                          f"{'has' if len(without) == 1 else 'have'} none: give every observed variable a measurement error, for example "
+                          f"shocks; var {without[0]}; stderr 0.01; end; (Dynare 7.2 stops too)")
     nobs = len(solve.mf1)
     q = rf.Q.shape[0]
 

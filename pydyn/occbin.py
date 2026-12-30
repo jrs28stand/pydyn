@@ -802,9 +802,11 @@ class Occbin:
             if n0 >= max_check:                      # Dynare cuts the guess at max_check_ahead_periods + 1 rows
                 init_binding_indicator = init_binding_indicator[:max(int(max_check), 0) + 1]
             if init_binding_indicator.shape[0] > n0 + 1:
-                raise OccbinError(f"init_binding_indicator has {init_binding_indicator.shape[0]} rows, more than the {n0 + 1} periods of "
+                exc = ValueError(f"init_binding_indicator has {init_binding_indicator.shape[0]} rows, more than the {n0 + 1} periods of "
                                   "the path that is checked (the larger of check_ahead_periods and the periods after the last shock, "
                                   "plus one): raise check_ahead_periods or give fewer rows. Dynare stops here with an index error")
+                exc.matlab_message = str(exc)        # an error of Dynare's too: try/catch in a .mod file sees it
+                raise exc
         out = self._simulate_compiled(shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, dict(
             maxit=maxit, check_ahead=check_ahead_periods, max_check=max_check, curb=curb_retrench, periodic=periodic_solution,
             threshold=periodic_solution_threshold, strict=periodic_solution_strict, reset_ahead=reset_check_ahead_periods_in_new_period,

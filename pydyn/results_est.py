@@ -392,13 +392,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if o.get("smoother.inversion_filter"):
             # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
             # nor smoothed_state_uncertainty: they are switched off (in options_ too)
+            off = []
             if self.opt("nk", None) not in (None, []) or self.opt("filter_step_ahead", None):
+                off.append("filter_step_ahead and filtered_variables")
                 self.set_options("nk", R_empty())
                 self.set_options("filter_step_ahead", R_empty())
                 self.set_options("filtered_vars", _F(0.0))
             for key in ("filter_covariance", "smoothed_state_uncertainty"):
                 if self.opt_flag(key):
+                    off.append(key)
                     self.set_options(key, np.bool_(False))
+            for name in off:
+                print(f"dynare_estimation_init: the inversion filter does not support {name}. Disabling the option.")
+            if off:
+                self.pull()                         # the smoothers that follow read them, those of the chain's draws too
         return o
 
     def _occbin_regime_grid(self, regimes, name, k):
@@ -458,8 +465,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ob = res.occbin_model
         k = ob.k
         sset = R.struct_set
-        s = self.oo_["Smoother"]
-        self.set_oo("Smoother", sset(s, "occbin", np.bool_(True)))
+        s = self.oo_.get("Smoother")             # (none yet where the first smoother of the run failed)
+        self.set_oo("Smoother", sset(s if isinstance(s, Struct) else R.rstruct("oo_.Smoother"), "occbin", np.bool_(True)))
         occ = self.oo_.get("occbin")
         occ = R.rstruct("oo_.occbin") if not isinstance(occ, Struct) else occ
         if res.occbin_ivf:       # oo_.occbin.smoother.regime_history only; the other fields stay what an earlier run left
@@ -498,7 +505,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["aK"] = d["lin_aK"]                              # nk x endo_nbr x (T + nk)
         lin["T0"] = R.mat(d["T0"])
         lin["R0"] = R.mat(d["R0"])
-        lin["decomp"] = R.empty()
+        lin["decomp"] = R.empty() if d.get("lin_decomp") is None else R.mat(np.asarray(d["lin_decomp"], float)[:, ov])     # steps x endo_nbr x exo_nbr x (T + nk)
         lin["alphahat0"] = R.col(d["lin_alphahat0"])
         lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
         # DSGE_smoother.m: the linear smoother's results with options_.occbin.smoother.linear_smoother only, the piecewise
@@ -529,7 +536,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             sm_["ahat"] = R.mat(d["ahat"])
             sm_["SteadyState"] = R.col(ys)
             sm_["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
-            sm_["aK"] = d["aK"]
+            sm_["aK"] = d["aK"][:, :, :d["aK_periods"]] if "aK_periods" in d and d["aK"].shape[0] == 1 and not self.opt("nk", None) \
+                else d["aK"]                             # Dynare's grows with the periods without filter_step_ahead: it ends where the pass stopped
             if d["TT"] is not None:
                 sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
                 sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
@@ -1412,7 +1420,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fsa = [] if fsa is None else (fsa if isinstance(fsa, list) else [fsa])
         fsa = [int(k) for k in fsa if k]
         m = self.model
-        bands = [k for k in ("smoothed_state_uncertainty", "filter_covariance") if self.opt_flag(k)]
+        ensemble = getattr(est, "obc_filter", None) == "enkf" and not est.inversion_filter
+        if ensemble:                                # smooth() says that the ensemble smoother does not give them
+            fsa = []
+        bands = [] if ensemble else [k for k in ("smoothed_state_uncertainty", "filter_covariance") if self.opt_flag(k)]
         if prior_params is not None:
             npar, params = prior_params.shape[1], np.array(prior_params, float)
         else:
@@ -1511,6 +1522,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # a0T + the steady state, and for the observed variables the trend of the first period and the prefilter
             # correction (the classical Init_State has neither)
             def init_state(r):
+                if not r.Init_State:                  # the inversion filter's smoother has none (NaN in Dynare)
+                    return [np.nan] * len(endo)
                 ys = np.log(r.SteadyState) if r.loglinear else np.asarray(r.SteadyState, float)
                 return [float(r.Init_State[v]) + pdelta[id(r)][i] + (float(r.Trend[v][0]) + float(r.Constant[v][0]) - ys[i] if v in obs else 0.0)
                         for i, v in enumerate(endo)]
@@ -1535,7 +1548,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._store_occbin_regimes(smoothers, mcs)
         if "filter_covariance" in bands:
             self._store_covariance_bands("FilterCovariance", stores.pop("Variance"), mcs)
-        if self.opt_flag("filtered_vars") or fsa:
+        if (self.opt_flag("filtered_vars") and not ensemble) or fsa:
             self._store_filtered(smoothers, vl, cols, fsa, mcs, gend)
         if not horizon:
             return
@@ -2840,6 +2853,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return [(next((st[i] for i, v in enumerate(reg) if v == 1), None), st[-1]) for reg, st in entry]
 
         for field, attr in (("Occbin_Regime", "regime_history"), ("Occbin_Realtime_Regime", "realtime_regime_history")):
+            if any(not len(getattr(r.occbin, attr)) for r in smoothers):          # the ensemble smoother has no real-time regimes
+                continue
             X = np.zeros((len(smoothers), gend, len(names)))
             for b, r in enumerate(smoothers):
                 hist = getattr(r.occbin, attr)

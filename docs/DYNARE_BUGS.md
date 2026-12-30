@@ -2664,3 +2664,11 @@ is used.
 
 pydyn keeps the path; `replicate_dynare_bugs=True` drops it. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`, with Dynare's
 numbers under Octave.
+
+<a id="dynare-bug-particle-zero-variance-shock"></a>
+## Nonlinear filters and a shock with the standard deviation 0 (`particle-zero-variance-shock`, noted only)
+
+At order > 1, with a shock whose standard deviation is 0 in the `shocks` block, all filters of Dynare 7.2 stop: `chol: input matrix must be
+positive definite` (`sis`, `apf`, `nlkf`, `cpf`), or a size mismatch (`gf`, `gmf`). pydyn runs: the shock stays at zero, and
+the likelihood is the limit for a small standard deviation. `sis` runs with `replicate_dynare_bugs=True` too; the other filters then stop as in Dynare.
+Found by JDyn, which treats it the same way.

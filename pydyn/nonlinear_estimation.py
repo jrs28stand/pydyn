@@ -76,12 +76,21 @@ _PENALTY_FROM_INFO2 = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85)
 __all__ = ["NonlinearEstimation", "particle_options"]
 
 #: keyword names accepted for the options of options_.particle (preprocessor names and manual names)
+_MIXTURES = ("mixture_state_variables", "mixture_structural_shocks", "mixture_measurement_shocks")
 _PARTICLE_KEYS = {
     "filter_algorithm", "number_of_particles", "resampling", "resampling_threshold", "resampling_method",
     "proposal_approximation", "distribution_approximation", "cpf_weights", "nonlinear_filter_initialization",
     "particle_filter_options", "initial_state_prior_std", "unscented_alpha", "unscented_beta",
-    "unscented_kappa", "particle_pruning",
+    "unscented_kappa", "particle_pruning", *_MIXTURES,
 }
+
+
+def _components(name, v, least):
+    """A number of components of the Gaussian mixture filter."""
+    x = float(v)
+    if x != round(x) or x < least:
+        raise EstimationError(f"check_particle_filter_options:: the {name} option takes a positive integer (got {v})")
+    return int(x)
 
 
 def _flag_group(opts, group):
@@ -136,6 +145,10 @@ def particle_options(raw: dict, replicate: bool = False) -> tuple[nlf.ParticleOp
                 pfo = v
             elif sub in ("unscented.alpha", "unscented.beta", "unscented.kappa"):
                 setattr(po, sub.replace(".", "_"), float(v))     # options_.particle.unscented.*, unchecked as in Dynare
+            elif sub in _MIXTURES:                               # 0 structural shocks: one component around their mean
+                setattr(po, sub, _components(sub, v, int(sub == "mixture_state_variables")))
+            elif sub == "initial_state_prior_std":
+                po.initial_state_prior_std = float(v)
             elif sub == "status":
                 pass
             elif sub.split(".")[0] in ("resampling", "proposal_approximation", "distribution_approximation",
@@ -156,6 +169,8 @@ def particle_options(raw: dict, replicate: bool = False) -> tuple[nlf.ParticleOp
                 po.pruning = bool(v)
             elif k in ("unscented_alpha", "unscented_beta", "unscented_kappa", "initial_state_prior_std"):
                 setattr(po, k, float(v))
+            elif k in _MIXTURES:
+                setattr(po, k, _components(k, v, int(k == "mixture_state_variables")))
             elif k == "cpf_weights":
                 po.cpf_weights = str(v)
             else:
@@ -184,9 +199,15 @@ def particle_options(raw: dict, replicate: bool = False) -> tuple[nlf.ParticleOp
                 if (k in ("unscented_alpha", "initial_state_prior_std") and v <= 0) or (v < 0 and not negative_kappa):
                     raise EstimationError(f"check_particle_filter_options:: the {k} option takes a positive argument")
                 setattr(po, k, float(v))
+            elif k in _MIXTURES:
+                setattr(po, k, _components(k, v, 1))
             else:
                 raise NotImplementedError(f"particle_filter_options: {k} is not supported")
     _check(po)
+    if po.filter_algorithm == "gmf" and po.mixture_structural_shocks > 1 and not replicate:
+        raise NotImplementedError(f"mixture_structural_shocks = {po.mixture_structural_shocks}: mixtures for the structural shocks are not "
+                                  "implemented (Dynare 7.2's do not have the covariance matrix of the shocks: gmf-shock-mixture-variance in "
+                                  "docs/DYNARE_BUGS.md); mixture_state_variables sets the number of components of the states")
     return po, rest
 
 
@@ -704,12 +725,7 @@ class NonlinearEstimation(Estimation):
         the log density of every period. Raises ``_Rejected`` as ``non_linear_dsge_likelihood.m``."""
         theta = np.asarray(theta, float)
         Q, Hm = self.covariances(theta)
-        if self._groups["cx"] and not _ispd(Q[np.ix_(self._Q_check, self._Q_check)]):
-            raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)",
-                            43, _pd_penalty(Q[np.ix_(self._Q_check, self._Q_check)]))
-        if self._groups["cn"] and not _ispd(Hm[np.ix_(self._H_check, self._H_check)]):
-            raise _Rejected("covariance matrix of the measurement errors is not positive definite (info 44)",
-                            44, _pd_penalty(Hm[np.ix_(self._H_check, self._H_check)]))
+        self._check_covariances(Q, Hm)
         rf = self.reduced_form(theta)
         Y = self._data_without_trend(rf.params)
         start = int(self.options["presample"]) + 1

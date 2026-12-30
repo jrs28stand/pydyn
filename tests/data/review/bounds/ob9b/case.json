@@ -1,0 +1,1 @@
+{"why": "OB-9: posterior smoother of the inversion filter. optimization_info is csminwel's record, which pydyn does not write; the densities amplify the last digits of the mode search", "ignore": ["oo_.posterior.optimization.optimization_info"], "rtol": 1e-05}

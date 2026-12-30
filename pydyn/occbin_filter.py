@@ -1609,6 +1609,8 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     def fail(code, t):
         out = PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
         out.ainit, out.Pinit, out.route = ainit, Pinit, route()
+        if aKk is not None:                     # what the smoother keeps of a pass that stopped
+            out.aKk = aK[None].copy() if nk == 1 else aKk
         return out
 
     def route():
@@ -2137,7 +2139,7 @@ def _updated_shocks(ctx, rt, data_index, d):
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
                     Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None, Qvec=None, nk=1,
-                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None, final=False) -> OccbinSmootherResult:
+                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None, final=False, want_decomp=False) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -2274,6 +2276,25 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
             flag, _ = ctx.solver.solve(np.zeros((nk, ctx.nexo)), to_decl(a[:, t]), sim)
             if flag:
                 raise OccbinError(f"missing_DiffuseKalmanSmootherH3_Z:: OccBin solver did not solve the model in period {t + 1}.")
+    ran = {}                                    # filter_decomposition: the filter whose forecasts are split (as P_out, below)
+
+    def decomposition(pa, TT_, RR_, d):
+        """missing_DiffuseKalmanSmootherH3_Z.m, decomp: the shocks' part in the forecasts 1..nk periods ahead, from the filter
+        ``pa`` = (P1, v, Fi, Ki) with the matrices of each period."""
+        P1, v, Fi, Ki = pa
+        ZRQinv = np.linalg.pinv(Z @ (R0 @ ctx.Q @ R0.T) @ Z.T) if np.linalg.matrix_rank(Z @ (R0 @ ctx.Q @ R0.T) @ Z.T) < pp else \
+            np.linalg.inv(Z @ (R0 @ ctx.Q @ R0.T) @ Z.T)
+        out = np.zeros((nk, n, ctx.nexo, T + nk))
+        for t in range(max(d, 1) - 1, T):
+            r = np.zeros(n)
+            for i in np.asarray(data_index[t], int)[::-1]:
+                if Fi[i, t] > ctx.kalman_tol:
+                    r = Z[i] / Fi[i, t] * v[i, t] + r - (Ki[t][:, i] @ r) / Fi[i, t] * Z[i]
+            x = (P1[t] @ Z.T @ ZRQinv @ Z @ RR_[t]) * (ctx.Qt(t) @ RR_[t].T @ r)[None, :]
+            for h in range(nk):
+                out[h, :, :, t + 1 + h] = x
+                x = TT_[t] @ x
+        return out
     # --- 2. real-time smoother
     rdf = ldf                                   # the diffuse periods ignore the constraints
     rt = _pkf_forward(ctx, Y, a_init, P_init, data_index, univariate=True, check_inf=False,
@@ -2291,6 +2312,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         PK = rt.PKk
         if want_PK:
             P_out = np.concatenate([np.moveaxis(rt.P1, 0, -1), rt.Pnext[:, :, None]], axis=2)   # Dynare returns P1
+        ran["now"] = ((rt.P1, rt.v, rt.Fi, rt.Ki), rt.TT, rt.RR, 0 if rdf is None else rdf["d"])
         if redux:
             alphahat = static(alphahat, alphahat0, etahat, rt.TT, rt.RR, rt.CC)
             d_ = 0 if rdf is None else rdf["d"]
@@ -2311,10 +2333,24 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         if want_V:
             V, V0 = lin_V, lin_V0
         regime_history = [base] * (T + 1)
-        ahat, aK = la, linK
+        # the updated states and forecasts are those of the real-time pass up to the period in which it stopped, zeros after it
+        stopped = max(int(rt.error_period), 1)
+        ahat = np.zeros((n, T))
+        ahat[:, :stopped - 1] = rt.a0[:, :stopped - 1]
+        ahat[:, stopped - 1] = rt.aKk[0, :, stopped - 1] if stopped > 1 else a_init      # the prediction, not yet updated
+        aK = np.zeros((nk, n, T + nk))
+        aK[:, :, :rt.aKk.shape[2]] = rt.aKk
+        aK[:, :, stopped + nk - 1:] = 0.0
+        ran["stopped"] = stopped
+        from .dynare_bugs import warn_outer
+        warn_outer(f"OccBin smoother: the pass through the data in real time stopped in period {stopped} (no regime sequence found), and the smoother "
+                   "started from the linear smoother instead. The updated and filtered variables of the periods from there on are not "
+                   "computed: they hold the steady state, as in Dynare 7.2. The smoothed variables are not affected", UserWarning)
         PK = None
         if want_PK:
             P_out = variance((la, la1, lP1, lv, lFi, lKi), TTl, RRl)
+        ran["now"] = ((lP1, lv, lFi, lKi), TTl, RRl, 0 if ldf is None else ldf["d"])
+    ran["realtime"] = ran["now"]
     realtime_regimes = list(regime_history)
     P_rt = P_out if want_PK else None
     regime_history0 = [list(regime_history)]
@@ -2382,12 +2418,13 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
                 cond_converged = True
                 TT, RR, CC = matrices(outc)
                 alphahat, etahat, alphahat0 = c_alpha, c_eta, c_alpha0
-                if want_V or want_PK or nk > 1:   # DsgeSmoother again with the conditional smoother's regime matrices
+                if want_V or want_PK or nk > 1 or want_decomp:   # DsgeSmoother again with the conditional smoother's regime matrices
                     pdf = diffuse(TT, RR, CC)
                     pa = _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, diffuse=pdf)
                     forecasts_solve(pa[0], TT)
                     if want_PK:
                         P_out = variance(pa, TT, RR)
+                    ran["now"] = (pa[2:], TT, RR, 0 if pdf is None else pdf["d"])
                     if want_V:
                         V, V0 = _univariate_backward(ctx, pa[1], pa[2], pa[3], pa[4], pa[5], TT, RR, data_index, a_init, P_init, True, pdf)[3:]
                 regime_history = c_regimes
@@ -2408,6 +2445,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         forecasts_solve(a_, TT)
         if want_PK:
             P_out = variance((a_, a1_, P1_, v_, Fi_, Ki_), TT, RR)
+        ran["now"] = ((P1_, v_, Fi_, Ki_), TT, RR, 0 if idf is None else idf["d"])
         alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, a1_, P1_, v_, Fi_, Ki_, TT, RR, data_index,
                                                                 a_init, P_init, want_V, idf)
         alphahat = static(alphahat, alphahat0, etahat, TT, RR, CC)
@@ -2453,6 +2491,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         alphahat, etahat, alphahat0 = sto["alphahat"], sto["etahat"], sto["alphahat0"]
         V, V0 = sto["V"], sto["V0"]
         P_out = P_rt if want_PK else None
+        ran["now"] = ran["realtime"]
         final_regimes = realtime_regimes
         out = simulate(etahat, alphahat0, maxit=1)[1]       # None if it fails: oo_.occbin.smoother.simul is not written then
         is_changed = False
@@ -2471,6 +2510,10 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
                   V=V, V0=V0, lin_V=lin_V if want_V else None, lin_V0=lin_V0 if want_V else None,
                   TT=None if TT is None else np.asarray(TT), RR=None if RR is None else np.asarray(RR),
                   CC=None if CC is None else np.asarray(CC), order_var=order_var)
+    if "stopped" in ran:
+        res.dr["aK_periods"] = ran["stopped"]
+    if want_decomp:
+        res.dr["decomp"] = decomposition(*ran["now"])
     if out is not None:
         res.piecewise = out.piecewise[:-1]
         res.linear = out.linear[:-1]

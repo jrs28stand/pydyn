@@ -170,3 +170,112 @@ def test_occbins_own_decomposition_after_the_sample(tmp_path):
 def test_occbins_own_decomposition_names_what_is_missing(tmp_path):
     with pytest.raises(ResultsError, match="needs the results of OccBin's smoother"):
         run(tmp_path, "varobs y rn p;\noccbin_setup;\noo_ = occbin.shock_decomposition(oo_, M_, options_);\n")
+
+
+# ------------------------------------------------------------------------------------------ smoothers and likelihoods
+NOISE = "shocks; var y; stderr .002; var p; stderr .001; end;\n"
+KA = "estimated_params; ka, 0.03, , , normal_pdf, 0.03, 0.005; end;\n"
+ENSEMBLE = "options_.occbin.obc_filter = 'enkf'; options_.occbin.obc_method = 'news'; options_.occbin.obc_enkf_members = %d;\n"
+
+
+def estimated(tmp_path, choose, run_="mode_compute=0, mh_replic=0, cova_compute=0, smoother"):
+    return run(tmp_path, "varobs y rn p;\nobservation_trends; y(0.0005); end;\n" + NOISE + KA + "occbin_setup;\n" + choose
+               + f"estimation(datafile=bdat, nograph, {run_}) y r p;\n")
+
+
+def test_the_ensemble_smoother_has_the_trends_updates_and_measurement_errors(tmp_path):
+    exact, ensemble = (estimated(tmp_path, c)[0].oo_ for c in ("", ENSEMBLE % 1000))
+    for field, tol in (("SmoothedVariables", 1e-3), ("UpdatedVariables", 1e-3), ("SmoothedMeasurementErrors", 1e-3)):
+        for v in ("y", "p"):
+            np.testing.assert_allclose(num(ensemble[field][v]), num(exact[field][v]), atol=tol, err_msg=f"{field}.{v}")
+    np.testing.assert_allclose(num(ensemble["Smoother"]["Trend"]["y"]).ravel(), 0.0005 * np.arange(1, 41))
+    np.testing.assert_array_equal(num(ensemble["Smoother"]["TrendCoeffs"]), num(exact["Smoother"]["TrendCoeffs"]))
+
+
+@pytest.mark.parametrize("option", ["", ", filtered_vars", ", smoothed_state_uncertainty", ", filter_covariance", ", filter_step_ahead=[1 2]"])
+def test_the_ensemble_smoother_of_the_draws_of_a_chain(tmp_path, option):
+    out, said = estimated(tmp_path, ENSEMBLE % 40, "mode_compute=4, mh_replic=6, mh_nblocks=1, mh_drop=0, sub_draws=3, smoother" + option)
+    assert np.isfinite(num(out.oo_["SmoothedVariables"]["Mean"]["y"])).all() and np.isfinite(num(out.oo_["UpdatedVariables"]["Mean"]["y"])).all()
+    assert any("the ensemble smoother" in t and "does not give these results" in t for t in said) == bool(option), said
+
+
+@pytest.mark.parametrize("choose", ["", ENSEMBLE % 30, "options_.occbin.obc_filter='particle'; options_.occbin.obc_method='news'; options_.occbin.obc_pf_particles=50;\n"])
+def test_every_occbin_filter_checks_the_covariances_of_the_measurement_errors(tmp_path, choose):
+    # corr y, p = 0.9 fixes the covariance at the calibrated standard deviations: with a smaller stderr y the matrix is not positive definite
+    text = ("varobs y rn p;\n" + NOISE.replace("end;", "corr y, p = 0.9; var rn; stderr .001; end;") + "estimated_params; stderr y, 0.002, , , uniform_pdf, , , 0.0001, 0.01; end;\n"
+            "occbin_setup;\n" + choose + "estimation(datafile=bdat, nograph, mode_compute=0, mh_replic=0, cova_compute=0);\n")
+    out, _ = run(tmp_path, text)
+    from pydyn.occbin_estimation import OccbinEstimation
+    e = OccbinEstimation(out.model)
+    assert np.isfinite(e.objective(np.array([0.002]))[0]) and e.objective(np.array([0.0019]))[1] == 0
+    assert e.objective(np.array([0.0015]))[1] == 44
+
+
+def test_the_occbin_smoother_stops_at_a_stochastic_singularity(tmp_path):
+    two = "shocks; var ey; stderr .012; var ep; stderr .003; end;\n"
+    with pytest.raises(ResultsError, match="Stochastic singularity detected"):
+        run(tmp_path, SMOOTHED, shocks=two)
+    run(tmp_path, SMOOTHED.replace("bdat)", "bdat, use_univariate_smoother_if_singularity_is_detected)"), shocks=two)
+    run(tmp_path, SMOOTHED.replace("calib", "options_.occbin.smoother.linear_smoother = false;\ncalib"), shocks=two)
+
+
+# ------------------------------------------------------------------------------------------ nonlinear filters
+FREE = (HEAD.replace("occbin_constraints; name 'ELB'; bind rn<rlb; relax rn>rlb; end;\n", "")
+        .replace("[name='bound',relax='ELB'] r=rn;\n[name='bound',bind='ELB'] r=rlb;", "r=rn;").replace("+a;", "+a+0.5*y(+1)^2;"))
+
+
+def filtered(tmp_path, opts, noise=NOISE, before="", after="", shocks=SHOCKS, **kw):
+    """(the likelihood at the initial values, minus the log posterior kernel; the messages)"""
+    out, said = run(tmp_path, "varobs y p;\n" + noise + KA + before + "options_.debug = true;\nestimation(datafile=bdat, nograph, order=2, "
+                    f"mode_compute=0, mh_replic=0, cova_compute=0, {opts});\n" + after, head=FREE, shocks=shocks, **kw)
+    return float(out.oo_["likelihood_at_initial_parameters"]), said
+
+
+@pytest.mark.parametrize("filt", ["sis", "apf", "gf", "gmf", "nlkf", "cpf"])
+def test_nonlinear_filters_run_with_a_shock_that_is_switched_off(tmp_path, filt):
+    values = [filtered(tmp_path, f"filter_algorithm={filt}, number_of_particles=2000", shocks=SHOCKS.replace("stderr .003", f"stderr {sd}"))[0]
+              for sd in ("0", "0.000001")]
+    assert np.isfinite(values).all()
+    if filt in ("gf", "gmf", "nlkf"):                                   # no random numbers in the weights
+        assert values[0] == pytest.approx(values[1], abs=0.1)
+
+
+@pytest.mark.parametrize("noise, text", [("", "requires measurement error on the observables"),
+                                         ("shocks; var y; stderr .002; end;\n", "requires as many measurement errors as observed variables")])
+def test_measurement_errors_that_a_nonlinear_filter_needs(tmp_path, noise, text):
+    for filt in ("sis", "apf", "gf", "gmf", "cpf"):
+        with pytest.raises(ResultsError, match=f"particle filtering {text}"):
+            filtered(tmp_path, f"filter_algorithm={filt}", noise)
+    assert np.isfinite(filtered(tmp_path, "filter_algorithm=nlkf", noise)[0])
+    with pytest.raises(ResultsError, match=f"particle filtering {text}"):
+        filtered(tmp_path, "filter_algorithm=nlkf", noise, replicate=True)
+
+
+def test_the_online_sampler_names_the_variable_without_measurement_error(tmp_path):
+    for noise, who in (("", "y, p have none"), ("shocks; var y; stderr .002; end;\n", "p has none")):
+        with pytest.raises(ResultsError, match=f"the density of the measurement errors, and {who}"):
+            run(tmp_path, "varobs y p;\n" + noise + KA + "estimation(datafile=bdat, nograph, order=1, mh_replic=0, cova_compute=0, "
+                "posterior_sampling_method='online', posterior_sampler_options=('particles',50));\n", head=FREE)
+
+
+def test_options_of_the_gaussian_mixture_filter(tmp_path):
+    gmf = "filter_algorithm=gmf"
+    five = filtered(tmp_path, gmf)[0]
+    three = filtered(tmp_path, gmf + ", particle_filter_options=('mixture_state_variables',3)")[0]
+    assert three != five
+    assert filtered(tmp_path, gmf, before="options_.particle.mixture_state_variables = 3;\n")[0] == three
+    # an earlier command's option stays in options_.particle, as in Dynare
+    again = "estimation(datafile=bdat, nograph, order=2, mode_compute=0, mh_replic=0, cova_compute=0, filter_algorithm=gmf);\n"
+    assert filtered(tmp_path, gmf + ", particle_filter_options=('mixture_state_variables',3)", after=again)[0] == three
+    with pytest.raises(ResultsError, match="mixtures for the structural shocks are not implemented"):
+        filtered(tmp_path, gmf + ", particle_filter_options=('mixture_structural_shocks',2)")
+    with pytest.raises(ResultsError, match="takes a positive integer"):
+        filtered(tmp_path, gmf + ", particle_filter_options=('mixture_state_variables',0)")
+
+
+def test_what_a_nonlinear_filter_leaves_out_is_said_and_what_it_does_is_not_denied(tmp_path):
+    _, said = filtered(tmp_path, "filter_algorithm=gmf", before="irf_calibration; y(1:2), ey, [0, 100]; end;\n")
+    assert sum("irf_calibration and moment_calibration blocks have no effect" in t for t in said) == 1
+    assert not any("options_.debug" in t for t in said)                    # it stores oo_.likelihood_at_initial_parameters
+    collapse = [t for t in said if t.startswith("gaussian_mixture_filter: in some periods")]
+    assert collapse and "montecarlo" not in collapse[0]                    # the preprocessor refuses it with gmf

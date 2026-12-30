@@ -537,8 +537,7 @@ class OccbinEstimation(Estimation):
         theta = np.asarray(theta, float)
         self.last_failure = None
         Q, Hm = self.covariances(theta)
-        if self._groups["cx"] and not _ispd(Q[np.ix_(self._Q_check, self._Q_check)]):
-            raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)", 43)
+        self._check_covariances(Q, Hm)
         if self.obc_filter == "enkf" and not self.inversion_filter:
             from . import enkf_estimation
             return self._took(enkf_estimation.run(self, theta, means=periods), "ensemble filter")
@@ -839,14 +838,6 @@ def _same_setting(a, b):
     if any(empty):
         return all(empty)
     return np.array_equal(np.asarray(a), np.asarray(b))
-
-
-def _ispd(A):
-    try:
-        np.linalg.cholesky(A)
-        return True
-    except np.linalg.LinAlgError:
-        return False
 
 
 def _occbin_ivf_shocks(self, mapping):

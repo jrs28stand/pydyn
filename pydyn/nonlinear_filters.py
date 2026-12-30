@@ -95,6 +95,7 @@ class ParticleOptions:
     initial_state_prior_std: float = 0.1
     mixture_state_variables: int = 5        # options_.particle.mixture_state_variables (gmf)
     mixture_structural_shocks: int = 1      # options_.particle.mixture_structural_shocks (gmf)
+    mixture_measurement_shocks: int = 1     # options_.particle.mixture_measurement_shocks: Dynare 7.2 reads it nowhere
     replicate_bugs: bool = False            # replicate_dynare_bugs: the particle-filter defects of Dynare 7.2 (see the registry)
 
     def must_resample(self, weights, sample_size):
@@ -611,7 +612,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     const_lik, allobs, Hfull = constant(H, p), np.asarray(mf1), H
     S0 = _initial_root(rf, opts.replicate_bugs)
     path, current = rf.path, None
-    Qc = _lower_chol(rf.Q, "Q") if path is None else None
+    Qc = _period_root(rf.Q) if path is None else None           # (noted bug particle-zero-variance-shock: a shock with stderr 0)
     mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
     pruning = bool(opts.pruning)

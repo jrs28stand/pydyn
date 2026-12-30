@@ -895,6 +895,8 @@ _LIST = [
     _b("occbin-forecast-zero-variance-path",
        "occbin.forecast with replications simulates only the shocks with a positive variance: the path that SHOCKS0 gives for another shock "
        "is dropped"),
+    _b("particle-zero-variance-shock",
+       "every nonlinear filter stops when a shock has the standard deviation 0 (chol of the shock covariance matrix); pydyn runs", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 

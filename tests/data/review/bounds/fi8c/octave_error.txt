@@ -1,0 +1,1 @@
+initial_estimation_checks:: particle filtering requires as many measurement errors as observed variables

@@ -519,7 +519,7 @@ class OccbinMixin:
             out["error_flag"] = _F(float(flag))
             return dr, out, ss
         except (ValueError, NotImplementedError) as exc:
-            raise R.ResultsError(f"{what}: {exc}") from None
+            raise R.ResultsError(f"{what}: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         out["piecewise"] = R.mat(res.piecewise)
         out["regime_history"] = self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k)
         if not piecewise_only:

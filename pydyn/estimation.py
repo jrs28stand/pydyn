@@ -2034,9 +2034,9 @@ class Estimation:
         if name == "OccbinEstimation":
             raise NotImplementedError("irf_calibration / moment_calibration in an estimation with OccBin constraints are not supported")
         if name != "Estimation" or self.options.get("dsge_var"):
-            from .options import warn_once
-            warn_once(self.model, "the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
-                      "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)")
+            from .dynare_bugs import warn_outer
+            warn_outer("the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
+                       "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)", UserWarning)
             return
         from .endogenous_restrictions import EndogenousRestrictions
         self.endogenous_restrictions = EndogenousRestrictions(self.model, **spec)
@@ -2803,13 +2803,9 @@ class Estimation:
         return _initial_state(self.model, list(self.model.endo_names), state_var, ys, params, bool(self.options["loglinear"]))
 
     # ------------------------------------------------------------------ likelihood
-    def _minus_loglik(self, theta, return_lik=False, per_observation=False):
-        """Minus the log likelihood; raises _Rejected with Dynare's reason when it is not defined."""
-        o = self.options
-        theta = np.asarray(theta, float)
-        if o["dsge_var"] is not None and o["dsge_var"] is not False:
-            return self._dsge_var_minus_loglik(theta, return_lik)
-        Q, Hm = self.covariances(theta)
+    def _check_covariances(self, Q, Hm):
+        """check_bounds_and_definiteness_estimation.m, the covariance matrices: _Rejected with info 43, 44 or 72.  Every likelihood
+        calls it, those of the OccBin filters too."""
         if self._groups["cx"] and not _ispd(Q[np.ix_(self._Q_check, self._Q_check)]):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)",
                             43, _pd_penalty(Q[np.ix_(self._Q_check, self._Q_check)]))
@@ -2820,6 +2816,15 @@ class Estimation:
             pos = [(i, j) for i, j in self._calibrated_cov_ME]
             raise _Rejected("the calibrated covariances of the measurement errors are inconsistent with their variances "
                             "(info 72)", 72, float(sum(Hm[i, j] ** 2 for i, j in pos) * 2))
+
+    def _minus_loglik(self, theta, return_lik=False, per_observation=False):
+        """Minus the log likelihood; raises _Rejected with Dynare's reason when it is not defined."""
+        o = self.options
+        theta = np.asarray(theta, float)
+        if o["dsge_var"] is not None and o["dsge_var"] is not False:
+            return self._dsge_var_minus_loglik(theta, return_lik)
+        Q, Hm = self.covariances(theta)
+        self._check_covariances(Q, Hm)
         if (np.count_nonzero(Q.diagonal()) + np.count_nonzero(Hm.diagonal()) < len(self._mf) and self._can_repeat()):
             return self._minus_loglik_ungrouped(theta, return_lik, per_observation)       # stochastically singular: see there
         try:
