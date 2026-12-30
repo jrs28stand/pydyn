@@ -2652,3 +2652,13 @@ parameter, a VAR with `a=.7 b=.1; c=.2 d=.5`, `beta=.95`: `expression = w*x + 2*
 0.54625, 0.97375); `x - w*y`, horizon 2:4, gives 3.8193, 2.5939 (right: 0.88239, 0.16400). A variable with two terms (`w*y - y`) keeps
 one of them for the same reason. pydyn takes `expr.constants .* M_.params(expr.params)` and adds the terms of a variable;
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-gsa-negative-unstable-roots"></a>
+## Stability mapping with negative unstable roots (`gsa-negative-unstable-roots`)
+
+`+gsa/stability_mapping.m` (lines 295 and 316) takes `egg(:,j) = sort(dr_.eigval)` and calls a draw without a solution indeterminate
+if `abs(egg(nspred+1,j)) <= qz_criterium`. MATLAB and Octave sort a real vector by value, so negative explosive roots come before the
+stable ones. Octave 8.4 / Dynare 7.2 on `x = rho*x(-1)+e` with `rho` uniform on (0.1, 1.9), `y(+1) = -3*y+a+x`,
+`z(+1) = -4*z+b`: every draw with `rho > 1` is explosive, and Dynare counts all of them as indeterminacy. pydyn sorts by modulus
+(infinite roots of either sign last); the columns of `egg` in `<fname>_prior.mat` / `_mc.mat` are in that order too.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.

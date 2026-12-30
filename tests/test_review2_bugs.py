@@ -85,3 +85,32 @@ def test_var_expectation_with_parameters(tmp_path, replicate):
     want = ([[3.705, 1.425], [3.819310, 2.593871], [2.945, 2.66]] if replicate else            # Octave
             [[0.54625, 0.97375], [0.88239, 0.16400], [1.8525, -0.07125]])
     np.testing.assert_allclose(got, want, atol=5e-6)
+
+
+_GSA = """var x y z w;
+varexo e a b;
+parameters rho;
+rho=0.5;
+model(linear);
+x=rho*x(-1)+e;
+w=0.5*w(-1)+e;
+y(+1)=-3*y+a+x;
+z(+1)=-4*z+b;
+end;
+shocks; var e; stderr 1; var a; stderr 1; var b; stderr 1; end;
+estimated_params; rho, uniform_pdf, , , 0.1, 1.9; end;
+varobs x;
+sensitivity(nodisplay,nograph,Nsam=20);
+S=load([M_.dname '/gsa/' M_.fname '_prior']);
+n=[numel(S.istable) numel(S.iindeterm) numel(S.iunstable)];
+k=find(S.lpmat>1); egg=S.egg(:,k(end));
+"""
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_gsa_negative_explosive_roots(tmp_path, replicate):
+    with pytest.warns(DynareBugWarning, match="by value, not by modulus"):
+        r = _run(tmp_path, _GSA, replicate=replicate)
+    # Octave: 10 stable, 10 indeterminate (every draw with rho > 1, all explosive), egg(:,j) = -4, -3, 0.5, 1.6187
+    assert np.ravel(r.vars["n"]).tolist() == ([10, 10, 10] if replicate else [10, 0, 10])
+    np.testing.assert_allclose(np.ravel(r.vars["egg"]).real, [-4, -3, 0.5, 1.6187] if replicate else [0.5, 1.6187, -3, -4], atol=5e-5)

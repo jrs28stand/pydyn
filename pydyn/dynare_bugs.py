@@ -42,6 +42,9 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("gsa-negative-unstable-roots",
+       "gsa/stability_mapping.m sorts the roots of a draw by value, not by modulus, when they are all real: with a negative "
+       "explosive root an explosive draw is counted as indeterminacy"),
     _b("var-expectation-parameter-index",
        "var_expectation/update_parameters.m takes a parameter's index in M_.params as its value and drops the constant that "
        "multiplies it (and keeps one term where a variable has several): the reduced form weights of an expression with a "
