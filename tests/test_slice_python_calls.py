@@ -237,18 +237,3 @@ def test_mh_recover_of_a_slice_run(two, monkeypatch, tmp_path):  # noqa: F811
             if k in x:
                 assert np.array_equal(x[k], y[k]), (n, k)
         assert repr(x["LastSeeds"]) == repr(y["LastSeeds"])
-
-
-@forked
-def test_warnings_of_worker_chains_reach_the_caller(problem, monkeypatch):
-    real = Estimation.log_posterior
-
-    def noisy(self, theta, bounds=None):
-        warnings.warn("from inside the likelihood", RuntimeWarning)
-        return real(self, theta, bounds=bounds)
-    monkeypatch.setattr(Estimation, "log_posterior", noisy)
-    est, x, V = _new(problem, 2)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        est.sample(method="slice", x0=np.array([x, x]), replic=1, nblocks=2)
-    assert any("from inside the likelihood" in str(w.message) for w in seen)

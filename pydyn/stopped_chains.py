@@ -14,12 +14,13 @@ import mmap
 import os
 import tempfile
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from ._parallel import WorkerDied, how_it_ended, map_forked
+from ._parallel import ParallelFallbackWarning, WorkerDied, how_it_ended, map_forked
 from .estimation import EstimationError
 
 EVERY = 0.2                 # seconds between two records of a chain
@@ -192,15 +193,62 @@ def _write(st, save):
     return None
 
 
-def run(est, chain, nblocks, workers, make_stopped, save=None, snaps=None):
+def carried_between_chains(est, own_streams=False):
+    """Why a chain's numbers depend on the chains run before it, or None.  ``own_streams``: every chain's generator stands for Dynare's global
+    stream while it runs (rng='octave'), so what the likelihood draws from that stream is the chain's own."""
+    why = est._parallel_blocker()
+    if why is not None or own_streams:
+        return why
+    if getattr(getattr(est, "particle", None), "initialization", None) == 2:
+        return "nonlinear_filter_initialization=2 draws the initial particles from one random stream, which every evaluation moves on"
+    if (getattr(est, "global_rng", None) is not None and getattr(est.model, "_replicate_dynare_bugs", False)
+            and getattr(est, "uses_inversion_filter", lambda: False)()):
+        return "the inversion filter draws from Dynare's global random stream under replicate_dynare_bugs"
+    return None
+
+
+def _noting_warnings(est, chain, j, record):
+    """``chain(j, record)`` in a worker process, with what would be lost there: its warnings and the Dynare bugs it has reported."""
+    from . import dynare_bugs
+    with warnings.catch_warnings(record=True) as said:       # the filters in force stay
+        out = chain(j, record)
+    state = dynare_bugs._CURRENT.get()
+    return (out, [(str(w.message), w.category, w.filename, w.lineno) for w in said],
+            set(getattr(est.model, "_dynare_bug_seen", ())), set() if state is None else set(state.seen))
+
+
+def _pass_on(est, results):
+    """The warnings of the workers, issued here (each text once), and the chains' results."""
+    from . import dynare_bugs
+    state, given = dynare_bugs._CURRENT.get(), set()
+    for _, said, bugs, run_seen in results:
+        for text, category, filename, lineno in said:
+            if (text, category) not in given:
+                given.add((text, category))
+                warnings.warn_explicit(text, category, filename, lineno)
+        if hasattr(est.model, "_dynare_bug_seen"):
+            est.model._dynare_bug_seen |= bugs
+        if state is not None:
+            state.seen |= run_seen
+    return [r[0] for r in results]
+
+
+def run(est, chain, nblocks, workers, make_stopped, save=None, snaps=None, own_streams=False):
     """``[chain(j, record) for j in range(nblocks)]`` in ``workers`` processes; ``record`` is None without processes.  ``make_stopped(chains)``: the
     :class:`StoppedChains` when a process dies.  ``snaps[j]``: states of the random numbers that chain ``j`` keeps for Dynare's files."""
+    if workers > 1 and nblocks > 1:
+        why = carried_between_chains(est, own_streams)
+        if why is not None:
+            workers = 1
+            if (est.parallel_workers or 1) > 1:
+                warnings.warn(f"the chains run one after the other: {why}. The numbers are those of a serial run",
+                              ParallelFallbackWarning, stacklevel=3)
     if workers <= 1 or nblocks <= 1:
         return [chain(j, None) for j in range(nblocks)]
     first = make_stopped([])
     records = [Record(first.replic, len(first.names), 0 if snaps is None else len(snaps[j])) for j in range(nblocks)]
     try:
-        return map_forked(lambda j: chain(j, records[j]), range(nblocks), workers)
+        return _pass_on(est, map_forked(lambda j: _noting_warnings(est, chain, j, records[j]), range(nblocks), workers))
     except WorkerDied as exc:
         died = exc
     st = make_stopped([r.read() for r in records])

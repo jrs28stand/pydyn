@@ -1932,7 +1932,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         # one after the other where a chain leaves something for the next: a likelihood that depends on the evaluations before it,
         # recorded random numbers (pydyn.replay), use_prior_draws with the shared generator
         from . import replay
-        if workers > 1 and (not _fixed_function(est) or replay.current() is not None or not _parallel.available()
+        if workers > 1 and (not _fixed_function(est) or _stopped.carried_between_chains(est, _swap) is not None
+                            or replay.current() is not None or not _parallel.available()
                             or (not own_generators and needs_generator and any(prior_flags))):
             workers = 1
             if (est.parallel_workers or 1) > 1:
@@ -1949,20 +1950,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             out.extra["generator"] = after_starts
         return out
 
-    def chain(j, record):
-        if method != SLICE or record is None:
-            return run_chain(j, record)
-        # a slice chain in a worker process hands its warnings back, so that they reach the caller as in a serial run
-        with warnings.catch_warnings(record=True) as said:
-            out = run_chain(j, record)
-        return out + ([(str(w.message), w.category, w.filename, w.lineno) for w in said],
-                      set(getattr(est.model, "_dynare_bug_seen", ())))
-
     def one_after_the_other():
         return [run_chain(j, None) for j in range(nblocks)]
     try:
         try:
-            results = _stopped.run(est, chain, nblocks, workers, make_stopped, save, want)
+            results = _stopped.run(est, run_chain, nblocks, workers, make_stopped, save, want, own_streams=_swap)
         except _SharedGeneratorNeeded:           # the workers' copies are dropped: nothing here has moved
             results = one_after_the_other()
         else:
@@ -1974,15 +1966,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     finally:
         if _swap:
             est.global_rng = _global0                  # the caller copies the last chain's state into it (final_rng)
-    rng_snapshots, passed_on = [], set()
-    for j, (dj, lj, aj, nj, rj, pf, sj, _, *from_worker) in enumerate(results):
-        if from_worker:
-            for text, category, filename, lineno in from_worker[0]:
-                if (text, category) not in passed_on:
-                    passed_on.add((text, category))
-                    warnings.warn_explicit(text, category, filename, lineno)
-            if hasattr(est.model, "_dynare_bug_seen"):
-                est.model._dynare_bug_seen |= from_worker[1]
+    rng_snapshots = []
+    for j, (dj, lj, aj, nj, rj, pf, sj, _) in enumerate(results):
         draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf
         rng_snapshots.append(sj)
         if rj is not chain_rand[j]:

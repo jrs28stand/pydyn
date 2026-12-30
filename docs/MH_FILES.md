@@ -47,6 +47,20 @@ memory ran out. The run then stops with a message that says so (it used to wait 
 To use less memory, run the chains one after the other: `parallel_workers=1`, or the environment variable `PYDYN_PARALLEL=0`. The samplers that evaluate many points at a time (`hssmc`,
 `dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning.
 
+Chains also run one after the other, with the numbers of a serial run, where a chain depends on the ones before it: discretionary policy, Ramsey models,
+`lyapunov=fixed_point`, prior restrictions files, external functions, a steady state from code pydyn cannot see, and, without `rng='octave'`,
+`nonlinear_filter_initialization=2` (and the inversion filter under `replicate_dynare_bugs`). Earlier versions ran these in processes: see below. Warnings
+raised in the processes of the chains are issued again by the call itself.
+
+Numbers from earlier versions with two or more chains in processes (by default: chains times draws of 2000 or more), against a serial run (measured
+on small test models):
+`nonlinear_filter_initialization=2` without `rng='octave'` (not `.mod` runs): the second and later chains differ (60 draws: log posteriors by up to 1.7,
+parameters by up to 1.4 posterior standard deviations);
+discretionary policy: log posteriors differ by up to about 1e-5 with the random-walk sampler (same draws in 1000); the tailored sampler's chains differ
+(12 draws: log posteriors by up to 0.8), because its block optimiser magnifies the solver's tolerance;
+`lyapunov=fixed_point`: log posteriors differ by up to 5e-9, same draws;
+Ramsey model without `lyapunov=fixed_point`: no difference found.
+
 ## The slice sampler called from Python
 
 `est.sample(method='slice', ...)`:
