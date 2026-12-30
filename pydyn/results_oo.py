@@ -18,6 +18,7 @@ import numpy as np
 
 from . import dseries as _ds
 from . import matlab as _ml
+from .dynare_bugs import quiet_numerics
 from .figures import _together
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from .model import ModelError
@@ -186,8 +187,7 @@ class CommandsMixin:
             xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
             ys0 = np.array([m._oo.get(v, 0.0) for v in m.endo_names], float)
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics():
                     ys, p = steady_state(m, params=m.params.copy(), exo=xs, guess=ys0, solve_algo=algo)
             except SteadyStateError as exc:
                 ys = getattr(exc, "ys", None)
@@ -230,8 +230,7 @@ class CommandsMixin:
         algo = self.opt("solve_algo", 4)
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo))     # Dynare's evaluate_steady_state also runs the solver for resol/estimation (not pydyn's polishing search)
         except SteadyStateError as exc:
             # steady.m: print_info(info, options_.noprint); under noprint Dynare goes on with oo_.steady_state and M_.params as
@@ -266,8 +265,7 @@ class CommandsMixin:
         from .perturbation import first_order
         m = self.model
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 sol = first_order(m, qz_criterium=self._qz(), aim=False)     # check.m: resol(1, ...), task 1: never AIM
         except (BlanchardKahnError, SteadyStateError, LoglinearError) as exc:
             # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
@@ -381,8 +379,7 @@ class CommandsMixin:
         raw = np.asarray(farr(self.oo_.get("steady_state", np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 ys, _ = steady_state(m, params=np.asarray(params, float).copy(), guess=raw, exo=xs,
                                      solve_algo=int(self.opt("solve_algo", 4)))
         except SteadyStateError as exc:
@@ -520,8 +517,7 @@ class CommandsMixin:
         kos = self.opt_flag("k_order_solver") and not disc
         qz = self._qz()
         dres = sol = None
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=UserWarning)
+        with quiet_numerics():
             try:
                 if disc:
                     dres = self._discretionary_solution(qz)
@@ -1053,8 +1049,7 @@ class CommandsMixin:
         cvd = self.opt("conditional_variance_decomposition")
         if cvd:
             kw["conditional_variance_decomposition"] = cvd if isinstance(cvd, list) else [cvd]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=UserWarning)
+        with quiet_numerics():
             if periods == 0:
                 if (order == 3 and not pruning) or order > 3:
                     return                         # stoch_simul.m: no theoretical moments at order 3 unpruned nor above 3
@@ -1539,8 +1534,7 @@ class CommandsMixin:
         m = self.model
         algo = self.opt("solve_algo", DYNARE_SOLVE_ALGO)
         tol = self.opt("solve_tolf", None)
-        with warnings.catch_warnings(), np.errstate(all="ignore"):
-            warnings.simplefilter("ignore")
+        with quiet_numerics(), np.errstate(all="ignore"):
             return steady_state(m, m.params.copy(), guess=np.asarray(ys_init, float).ravel(),
                                 exo=np.asarray(exo_ss, float).ravel(), tol=DYNARE_TOLF if tol is None else float(tol),
                                 check=bool(check), solve_algo=int(algo), maxit=int(self.opt("steady.maxit", 50)))

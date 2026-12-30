@@ -17,10 +17,9 @@ each statement), the parameter set
 ``randn(n_exo, periods)``, in Dynare's order), and ``oo_.conditional_forecast``.  Nothing is drawn."""
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -134,8 +133,7 @@ class ConditionalForecastMixin:
                 kw["y0"] = "steady"
             self._cf_calibration_ready()
         try:
-            with warnings.catch_warnings(record=True) as said:
-                warnings.simplefilter("always")
+            with quiet_numerics():                             # what conditional_forecast says gets out; numerical noise not
                 cf = conditional_forecast(m, paths, controlled, parameter_set=pset, periods=periods, replic=replic,
                                           conf_sig=conf_sig, rng=self.rng, **kw)
         except (NotImplementedError, ValueError, KeyError) as exc:
@@ -144,9 +142,6 @@ class ConditionalForecastMixin:
             if type(exc).__name__ in ("SmootherError", "EstimationError"):
                 raise R.ResultsError(f"conditional_forecast: {exc}") from None
             raise
-        for w in said:                  # what conditional_forecast itself has to say (numerical noise stays quiet)
-            if str(w.message).startswith("conditional_forecast") or w.category.__name__ == "DynareBugWarning":
-                warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
         self._store_cf(cf)
         mean = np.column_stack([cf.cond["Mean"][v] for v in m.endo_names])
         self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "conditional_forecast": {"mean": mean, "added": cf.added}}

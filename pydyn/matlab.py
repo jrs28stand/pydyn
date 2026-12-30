@@ -84,7 +84,7 @@ from contextlib import contextmanager
 import numpy as np
 from scipy import special
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from . import mldisp
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
@@ -8958,8 +8958,7 @@ class ModSession:
         saved = m.initval
         m.initval = dict(oo)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # the solver of Dynare's 'steady' command (its solve_algo, default 4: pydyn's port), so that a
                 # numerical steady state read by MATLAB code stops where Dynare's does
                 return steady_state(m, params=np.array(params, float),

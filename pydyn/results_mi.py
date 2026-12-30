@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .declared import is_skew
 from .matlab import MatlabError, Struct, Unsupported, farr
 from .model import with_skewness
@@ -370,8 +371,7 @@ class MiMixin:
         self.pull()
         self._estimation_order(st, "estimation")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 est = Estimation(self.model)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"dynare_estimation_init: {exc}") from None
@@ -465,8 +465,7 @@ class MiMixin:
         li = self.opt("lik_init", None)
         if li is not None and np.ndim(li) == 0 and float(li) in (1, 2, 3, 4, 5):
             est.options["lik_init"] = int(float(li))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             self._initial_estimation_checks(est)
         if self.opt_flag("debug") and getattr(self, "_init_check_fval", None) is not None:
             self.set_oo("likelihood_at_initial_parameters", np.float64(self._init_check_fval))

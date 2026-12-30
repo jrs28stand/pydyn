@@ -24,7 +24,7 @@ import math
 import numpy as np
 from . import matlab as _ml
 
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .matlab import Cell, Struct, Tainted, _F, farr
 
 
@@ -118,8 +118,7 @@ class PosteriorAnalysisMixin:
             store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 for k, theta in enumerate(params):
                     if gir:
                         stock[k] = self._girf_at(est, theta, periods, relative, shocks, variables)
@@ -260,8 +259,7 @@ class PosteriorAnalysisMixin:
             params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
             self._write_posterior_draws(est, params)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 stored_ = est.__dict__.pop("_draw_rules", None)
                 res = posterior_theoretical_moments(
                     est, params=params, stored_rules=stored_ if stored_ is not None and len(stored_) == len(params) else None, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps if order == 1 else [],
@@ -824,8 +822,7 @@ class EstimationChecksMixin:
         o[key] = False
         try:
             theta0 = est.mode_file_start(mode_file) if mode_file else est.x0
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 fval, code, _pen = est.objective(np.asarray(theta0, float))
             vec = tuple(getattr(est, "last_info_vector", (code,)) or (code,))
             info = vec if vec and int(vec[0]) == int(code) else (code,)

@@ -39,6 +39,7 @@ import warnings
 import numpy as np
 
 from . import gsa as _g
+from .dynare_bugs import quiet_numerics
 from .gsa_mapping import MappingMixin
 from .gsa_rmse import RmseMixin
 from .gsa_stability import StabilityMixin
@@ -528,8 +529,7 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
             if datafile:
                 res.pull()
                 res._estimation_order({}, "sensitivity")
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
+                with quiet_numerics():
                     est = Estimation(self.m)
                 res._attach_prior_restrictions(est)
                 self.set_opt("nobs", est.nobs)

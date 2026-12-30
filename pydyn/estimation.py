@@ -99,7 +99,7 @@ from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel, heteroskedastic
 from . import options as _opt
-from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
+from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer, quiet_numerics
 from .declared import is_skew
 from .model import ModelError, with_skewness
 from .perturbation import _solution as _pt_solution
@@ -3953,8 +3953,7 @@ class Estimation:
                           ("L-BFGS-B", {"ftol": 1e-13, "gtol": 1e-7, "eps": 1e-7, "maxiter": maxiter, "maxls": 40})]
                 for name, sopt in stages:
                     try:
-                        with warnings.catch_warnings():
-                            warnings.simplefilter("ignore")
+                        with quiet_numerics():
                             res = optimize.minimize(f, x, method=name, bounds=bnds, options=sopt)
                     except (ValueError, FloatingPointError) as exc:
                         msgs.append(f"{name}: failed ({exc})")

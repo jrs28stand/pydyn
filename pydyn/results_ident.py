@@ -23,6 +23,7 @@ import warnings
 
 import numpy as np
 
+from .dynare_bugs import quiet_numerics
 from .matlab import Struct, farr
 
 _COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco", "deltaM", "deltaM_prior"}
@@ -218,8 +219,7 @@ class IdentificationMixin:
         self.write_options({k: opts[k] for k in ("nodisplay", "nograph", "graph_format") if k in opts})
         self.pull()
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 # the .mod may empty the global estim_params_ (kim2), which makes Dynare test the current parameters
                 ep = self.I.base.vars.get("estim_params_", None) if hasattr(self.I.base.vars, "get") else None
                 if ep is None:                                  # a global (results_mi): the untouched one is a DynareObject

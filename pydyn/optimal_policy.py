@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import options as _opt
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .steady import SteadyStateError
 
 _EPS = float(np.finfo(float).eps)
@@ -778,8 +778,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
             if any(np.any(np.ravel(so.get(k, 0)) != 0) for k in ("hp_filter", "one_sided_hp_filter", "bandpass.indicator")) and \
                     not dynare_bug("planner-welfare-filtered", getattr(model, "_replicate_dynare_bugs", False), model):
                 filters = dict(hp_filter=0, one_sided_hp_filter=0, bandpass_filter=False)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 mo = theoretical_moments(model, dr, var_list, Sigma_e=Sigma, order=mom_order, pruning=False,
                                          nodecomposition=True, conditional_variance_decomposition=[], ar=0, **filters)
             Ey = np.array(mo.mean, float)
@@ -1294,8 +1293,7 @@ def _resol(model, params, order):
     from .steady import SteadyStateError, steady_state
     from .korder import k_order, KOrderError
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             with np.errstate(all="ignore"):
                 ys, p = steady_state(model, params)
                 if order == 1:

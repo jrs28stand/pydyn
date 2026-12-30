@@ -20,7 +20,7 @@ import numpy as np
 
 from . import matlab as _ml
 from .matlab import Cell, MatlabError, Struct, StructArray, farr, _F
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .mlchar import _char
 from .perturbation import BlanchardKahnError as _BlanchardKahnError
 from .steady import SteadyStateError as _SteadyStateError
@@ -413,8 +413,7 @@ class OccbinMixin:
         key = (m.params.tobytes(), _num(self.oo_["steady_state"]).tobytes(), _num(self.oo_["exo_steady_state"]).tobytes(), self._qz())
         kept = getattr(self, "_occ_model", None)
         if kept is None or kept[0] != key:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 ob = Occbin(m, qz_criterium=self._qz())
             if kept is not None and kept[0][0] == key[0]:
                 # solver.m solves again only if M_.params has changed (persistent sto_M, sto_dr)
@@ -459,8 +458,7 @@ class OccbinMixin:
         out["exo_pos"] = s["exo_pos"]
         out["ys"] = R.col(ob.ys)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with quiet_numerics():
                 mom = {} if what != "occbin_solver" else _op.native_options(m, _op.MOMENT_FIELDS)
                 if mom.pop("obc_moments_periods", 0):    # the moments come from a simulation of their own (_occbin_dynareobc)
                     mom = {}
@@ -650,8 +648,7 @@ class OccbinMixin:
         fr = R.struct_get(opts, "occbin.forecast.frcst_regimes")
         frcst = None if fr is None else _regimes(fr, k)
         ob = self._occbin_model("occbin.forecast")[0]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             fc = occbin_forecast(ob, horizon, eh.reshape(eh.shape[0], -1, order="F")[:, 0], shocks=shocks,
                                  replic=int(g("replic", 0)), qmc=bool(g("qmc", 0)), maxit=int(g("maxit", 30)),
                                  check_ahead_periods=int(g("check_ahead_periods", 30)),

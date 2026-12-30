@@ -23,7 +23,7 @@ import warnings
 import numpy as np
 
 from . import gsa as _g
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, quiet_numerics
 from .gsa_mapping import _jet
 from .gsa_stability import _num2str
 from .matlab import MatlabError
@@ -171,8 +171,7 @@ class RmseMixin:
         logpo, ys = np.empty(B), np.empty((B, m.n_endo))
         smoothers, loaded, qz = [], {}, [float(est.options["qz_criterium"])]
         kernel = self._kernel_estimation()
-        with warnings.catch_warnings(), np.errstate(all="ignore"):
-            warnings.simplefilter("ignore")
+        with quiet_numerics(), np.errstate(all="ignore"):
             for b in range(B):
                 prior = float(est.log_prior(x[b]))
                 logpo[b] = prior + (kernel.log_posterior(x[b], (lb, ub)) - prior)
@@ -368,8 +367,7 @@ class RmseMixin:
         """The fit at one parameter vector (updated variables against one-step-ahead forecasts, as at the draws)."""
         from .smoother import smooth, SmootherError
         est, res = self.est, self.res
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_numerics():
             try:
                 r = smooth(self.m, estimation=est, theta=np.asarray(theta, float), smoother_redux=bool(res.opt_flag("smoother_redux")))
             except SmootherError as exc:

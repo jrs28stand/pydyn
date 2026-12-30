@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import sys
 import warnings
 from typing import NamedTuple
@@ -923,6 +924,7 @@ class _State:
     inside many numerical blocks; a DynareBugWarning raised there must still obey the user's filters, not those blocks')."""
     def __init__(self, seen, filters):
         self.seen, self.filters = seen, filters
+        self.passed = set()         # the messages that quiet_numerics has already let out in this run
 
 
 _CURRENT: contextvars.ContextVar = contextvars.ContextVar("pydyn_dynare_bug_run", default=None)
@@ -964,6 +966,58 @@ def message(bug, replicate):
                 f"(the default) leave replicate_dynare_bugs out or set it False{api.replace('=True', '=False')}.{ref}")
     return (f"{head} pydyn uses the corrected behaviour (the default). To reproduce Dynare's output use "
             f"pydyn.dynare(..., replicate_dynare_bugs=True){api}.{ref}")
+
+
+_HOLDING: contextvars.ContextVar = contextvars.ContextVar("pydyn_quiet_numerics", default=False)
+_PASSED_REGISTRY: dict = {}         # Python's once-per-location rule, outside a run
+
+
+@contextlib.contextmanager
+def quiet_numerics():
+    """Silence a block's numerical noise (RuntimeWarnings, singular-matrix messages) without swallowing what is meant for
+    the user: a UserWarning (DynareBugWarning and pydyn's notices are ones) or a ParallelFallbackWarning raised in the block
+    is held and issued when the block ends, under the filters in force then (inside a run: those in force when the run
+    began), once per run and text. Use it instead of ``catch_warnings`` + ``simplefilter("ignore")`` around any work that
+    can reach a user message."""
+    if _HOLDING.get():                  # the block around this one holds the messages and issues them
+        yield
+        return
+    from scipy.optimize import OptimizeWarning
+    from ._parallel import ParallelFallbackWarning
+    from .reflapack import OctaveSingularWarning
+    held, per_line, pid = {}, {}, os.getpid()
+
+    def hold(message, category, filename, lineno, file=None, line=None):
+        if os.getpid() != pid:          # a worker process forked inside the block: nobody would read ``held`` there
+            sys.stderr.write(warnings.formatwarning(message, category, filename, lineno, line))
+            return
+        key = (category, str(message))
+        if key not in held:
+            n = per_line[(filename, lineno)] = per_line.get((filename, lineno), 0) + 1
+            if n <= 20:                 # one text per draw, with numbers in it, must not print for every draw
+                held[key] = (message, filename, lineno)
+
+    token = _HOLDING.set(True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            warnings.filterwarnings("always", category=UserWarning)
+            warnings.filterwarnings("always", category=ParallelFallbackWarning)
+            warnings.filterwarnings("ignore", category=OctaveSingularWarning)
+            warnings.filterwarnings("ignore", category=OptimizeWarning)
+            warnings.showwarning = hold
+            yield
+    finally:
+        _HOLDING.reset(token)
+        state = _CURRENT.get()
+        for (category, text), (message, filename, lineno) in held.items():
+            if state is None:
+                warnings.warn_explicit(message, category, filename, lineno, registry=_PASSED_REGISTRY)
+            elif (category, text) not in state.passed:
+                state.passed.add((category, text))
+                with warnings.catch_warnings():
+                    warnings.filters[:] = state.filters
+                    warnings.warn_explicit(message, category, filename, lineno, registry=None)
 
 
 def warn_outer(text, category, stacklevel=2, key=None):
