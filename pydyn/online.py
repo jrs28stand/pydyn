@@ -397,7 +397,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     try:
         S = _chol_lower(S, "the variance of the initial states")
     except OnlineError:                       # states that obey exact relations: a singular matrix, whose last digits decide whether chol stops
-        S = None if rep or exact else semidefinite_root(S)
+        S = None if exact else semidefinite_root(S)
         if S is None:
             raise
     X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + rf.state_variables_steady_state[:, None]

@@ -79,7 +79,7 @@ variables with `pinv` in every period; with more variables than states and shock
 over the sample. pydyn works with the joint covariance matrix of the variables and the skewness dimensions, from which the inverse
 drops out: the same likelihood, the same approximation of the distribution functions, the same pruning rule. For the model of Smets
 and Wouters (40 variables, 230 quarters, three skewed shocks) one likelihood with Dynare's formulas is off by 0.04 log points and moves by
-0.03 when the parameters move by one unit in the last place; pydyn's agrees with a calculation in 60 digits to 1e-8 or better and moves by 3e-11.
+0.03 when the parameters move by one unit in the last place; pydyn's moves by 3e-11, and agreed within 1e-8 per period with a calculation in 60 digits over the 40 quarters compared.
 Every period costs a pass through the earlier periods with matrices of the size of the states, instead of a matrix with a row for every
 skewness dimension that has not been pruned (700 to 1,600 here): 1.4 -> 0.11 s per likelihood with three skewed shocks, 37 -> 0.17 s
 with seven. The smoother gains in the same way (three skewed shocks, 80 quarters: 10 -> 0.34 s; 230 quarters: 4 s).
