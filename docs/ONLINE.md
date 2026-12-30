@@ -92,10 +92,19 @@ pydyn recomputes the variance of the Liu and West kernel from the particles in e
 [`online-resampling-threshold`](DYNARE_BUGS.md#dynare-bug-online-resampling-threshold)); the option
 `options_.particle.resampling.threshold` therefore matters only with `replicate_dynare_bugs=True`. The price is that nothing keeps the
 cloud open. With very informative data (small measurement errors, many periods, sharply identified parameters) a few particles can take
-all the weight in one period; the variance of the cloud then goes to zero and does not come back. In the worst case the run stops
-("chol: input matrix must be positive definite ... the particles have collapsed"); it can also go on and report standard deviations that
-are far too small. Signs: a standard deviation that drops suddenly in the trajectory figure, and results that change from one seed to
-another by more than their standard deviations. `second_resampling` and few particles make it much more likely: on a test model of 30
+all the weight in one period; the variance of the cloud then goes to zero and does not come back. pydyn looks at the cloud after every
+period, the last one included:
+
+* **The run stops** ("the particles have collapsed") when the standard deviation of a parameter over the particles is not above one
+  millionth of its value in the cloud drawn from the prior, before the first observation counts. Without this check a run could end with
+  standard deviations of 1e-10. `replicate_dynare_bugs=True` leaves the check out, as Dynare has none.
+* **A warning** (`pydyn.online.OnlineSpreadAdvice`, once per run) says that the reported spread is unreliable when the effective number of
+  particles, `1/sum(w^2)`, is not above the number of parameters in some period: the kernel's covariance then rests on fewer points than
+  it has dimensions. The run goes on, and its standard deviations and intervals are usually far too small, although far above the
+  threshold for stopping. This is advice about the method, not a bug of Dynare, so it is given with `replicate_dynare_bugs=True` too.
+
+A run without either message is not proved right. Other signs: a standard deviation that drops suddenly in the trajectory figure, and
+results that change from one seed to another by more than their standard deviations. `second_resampling` and few particles make it much more likely: on a test model of 30
 periods, 101 to 500 particles with `second_resampling` collapse in period 3, 2000 do not. More particles help. On such data use another sampler: random-walk Metropolis-Hastings
 (the default), the slice sampler, TaRB or `hssmc` for a linear model; for a model at order 2 or above, `mh` with a particle filter. The
 online sampler is of use where one pass through a long sample is all that can be afforded, with measurement errors that are not small.
