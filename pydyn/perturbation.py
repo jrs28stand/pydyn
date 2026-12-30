@@ -222,7 +222,8 @@ UNBALANCED = 1e3
 def _balanced_equations(fm, f0, fp, fu, jac=None):
     """The equations, each divided by the power of two next to its largest coefficient, where their sizes differ much (UNBALANCED); as they
     are otherwise.  The QR factorisation that eliminates the static variables mixes the equations, and the rounding errors of a large one
-    would hide a small one: with factors between 1e-4 and 4e5 up to nine digits are lost.  Not in Octave mode (Dynare does not do it)."""
+    would hide a small one: with factors between 1e-4 and 4e5 up to nine digits are lost.  Not in Octave mode (Dynare does not do it).
+    Where the balanced equations have no solution the caller solves the equations as they are."""
     size = np.abs(jac).max(axis=1) if jac is not None else np.maximum(np.maximum(np.abs(fm).max(axis=1), np.abs(f0).max(axis=1)), np.abs(fp).max(axis=1))
     low = size.min(initial=np.inf)
     if not low > 0 or not size.max() > UNBALANCED * low or not np.isfinite(size).all():
@@ -274,8 +275,18 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     if method != "reduced":
         raise ValueError(f"unknown first-order solver {method!r}")
     from . import reflapack as _rl
-    if not _rl.exact():
-        fm, f0, fp, fu, jac = _balanced_equations(fm, f0, fp, fu, jac)
+    if reduction is None and not _rl.exact():
+        b = _balanced_equations(fm, f0, fp, fu, jac)
+        if b[1] is not f0:
+            try:
+                return _reduced(*b, qz_criterium, lead_lag_incidence, qz_zero_threshold, None, extras)
+            except BlanchardKahnError:
+                pass         # the test for an eigenvalue 0/0 has an absolute threshold: whether there is a solution is for the equations as they are
+    return _reduced(fm, f0, fp, fu, jac, qz_criterium, lead_lag_incidence, qz_zero_threshold, reduction, extras)
+
+
+def _reduced(fm, f0, fp, fu, jac, qz_criterium, lead_lag_incidence, qz_zero_threshold, reduction, extras):
+    """The reduced solver: compiled, or in Python."""
     if reduction is None:
         lli = lead_lag_incidence
         r = _solve_compiled(fm, f0, fp, fu, None if lli is None else lli[:, 0] > 0, None if lli is None else lli[:, 2] > 0,

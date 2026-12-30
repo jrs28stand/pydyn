@@ -7,6 +7,7 @@
 """Second independent review (December 2026), models with a bound and nonlinear filters.  The cases with Dynare's numbers under Octave are in
 tests/data/review/bounds (run by tests/test_review_cases.py); here is what Dynare does not have, stops at, or gets wrong."""
 import re
+import shutil
 import warnings
 from pathlib import Path
 
@@ -440,3 +441,25 @@ def test_equations_of_very_different_size_lose_no_digits(tmp_path, compiled, mon
     np.testing.assert_allclose(rules(sizes, "sized"), plain, atol=1e-11)
     monkeypatch.setattr(perturbation, "UNBALANCED", np.inf)
     assert np.abs(rules(sizes, "lost") - plain).max() > 1e-8                       # without it five digits or more are gone
+
+
+@pytest.mark.parametrize("regroup", ["1", "0"])
+def test_scaling_the_equations_does_not_reject_a_point(tmp_path, regroup, monkeypatch):
+    """Growth of exp(8) in the Schorfheide model: Dynare has a likelihood there; the scaled equations fail its test for eigenvalues 0/0."""
+    import os
+    from pathlib import Path
+    ref = Path(os.environ.get("PYDYN_REF", str(Path(__file__).resolve().parent.parent / "reference")))
+    for f in ref.iterdir():
+        if f.name in ("post_schorfheide.mod", "post_schorfheide_mode0.mat") or f.name.startswith("est_") and f.name.endswith("_data.m"):
+            shutil.copy(f, tmp_path)
+    from scipy.io import loadmat
+    from pydyn import estimation
+    mod = "post_schorfheide"
+    m = loadmat(ref / f"{mod}_mode.mat")
+    e = estimation.Estimation(pydyn.Model(pydyn.run_preprocessor(tmp_path / f"{mod}.mod", extra_args=("-DPOST=1",))))
+    monkeypatch.setenv("PYDYN_REGROUP", regroup)
+    x, j = np.array(m["xparam1"], float).ravel(), list(e.names).index("gam")
+    row = m["check"][0, j] if m["check"].dtype == object else m["check"][j]
+    k = np.nanargmax(np.asarray(row)[:, 0])
+    x[j] = row[k, 0]
+    assert np.isfinite(row[k, 1]) and e.log_likelihood(x) == pytest.approx(row[k, 2], rel=1e-2)
