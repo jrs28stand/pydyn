@@ -79,7 +79,7 @@ falls by 1e9 percent. The search from such a guess now ends as soon as an entry 
 - `Inf`: no limit, as in Dynare. With `replicate_dynare_bugs=True` there is none.
 - The filter tries its other guesses. If none works, the parameter vector is rejected: in a mode search or a chain one failed evaluation among many, with one warning per model; in a single
   call an error that names the variable, the length of the spell and the setting.
-- Measured with and without the limit at 900 random parameter vectors (NKM, Smets-Wouters, the latter also with a lift-off threshold; both filters): no value changed.
+- Measured with and without the limit at 1,000 random parameter vectors (NKM, Smets-Wouters, the latter also with a lift-off threshold; both filters): no value changed.
 - The news methods (`obc_method = 'news'`, the regime-by-regime particle filter) have no such recursion.
 
 ### 1b. Constraints that switch several equations

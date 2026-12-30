@@ -564,6 +564,8 @@ class OccbinTransition(_Batched):
     def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0, initial_scale=1.0):
         from .occbin_filter import _Solver
         self.ob, self.sim = ob, sim
+        if "max_rule_size" in sim:
+            ob.set_max_rule_size(sim["max_rule_size"])
         self.solver = _Solver(ob)
         self.n = self.dim = ob.n
         self.n_exo, self.n_c, self.order = ob.n_exo, ob.k, 1
