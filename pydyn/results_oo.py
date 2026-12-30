@@ -1034,6 +1034,14 @@ class CommandsMixin:
         if self.opt_flag("bandpass.indicator"):
             kw["bandpass_filter"] = tuple(self.opt("bandpass.passband", [6, 32]))
             kw["bandpass_K"] = int(self._opt_scalar("bandpass.K") or 0)
+        if periods and sum(k in kw for k in ("hp_filter", "one_sided_hp_filter", "bandpass_filter")) > 1:
+            # get_filtered_time_series.m (an earlier command's filter option stays set)
+            msg = "disp_moments:: You cannot use more than one filter at the same time"
+            raise R.ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
+        if hp and "bandpass_filter" in kw and not self.opt_flag("noprint"):
+            from .dynare_bugs import warn_outer
+            warn_outer(f"stoch_simul: hp_filter={float(hp):g} is still set from an earlier command: the theoretical moments are "
+                       "band-pass filtered only, in Dynare 7.2 and in pydyn", UserWarning)
         cvd = self.opt("conditional_variance_decomposition")
         if cvd:
             kw["conditional_variance_decomposition"] = cvd if isinstance(cvd, list) else [cvd]

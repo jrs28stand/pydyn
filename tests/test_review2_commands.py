@@ -97,3 +97,15 @@ estimation(datafile='a.csv',mode_compute=0,mh_replic=1200,nograph);
 """)
     with pytest.warns(UserWarning, match="no Metropolis chain is run"):
         pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
+
+
+def test_hp_then_bandpass(tmp_path):
+    """The earlier hp_filter stays set; th_autocovariances.m takes the band-pass filter (Octave: var 1.6470, then 1.3850)."""
+    r = _run(tmp_path, """var y; varexo e; parameters r; r=0.9;
+model(linear); y=r*y(-1)+e; end;
+shocks; var e; stderr 1; end;
+stoch_simul(order=1,irf=0,hp_filter=1600);
+a=oo_.var;
+stoch_simul(order=1,irf=0,bandpass_filter=[6 32]);
+""")
+    np.testing.assert_allclose([np.squeeze(r.vars["a"]), np.squeeze(r.oo_["var"])], [1.6470, 1.3850], atol=5e-5)
