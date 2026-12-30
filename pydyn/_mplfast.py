@@ -50,8 +50,9 @@ class BarLegend(Legend):
             ax._children = children
         for s in series:
             left = s.x - s.width / 2
-            low = ax.transData.transform(np.column_stack([left, s.bottom]))
-            high = ax.transData.transform(np.column_stack([left + s.width, s.bottom + s.height]))
+            low, right, top = (ax.transData.transform(np.column_stack(xy)) for xy in (
+                (left, s.bottom), (left + s.width, s.bottom), (left, s.bottom + s.height)))
+            high = np.column_stack([right[:, 0], top[:, 1]])           # (a height of NaN leaves the horizontal place, as in Bbox.transformed)
             boxes = list(boxes) + list(np.stack([low, high], axis=1))
         return (boxes, *rest)
 
@@ -271,9 +272,11 @@ class Page:
                 ax.legend_.remove()
             for artist in list(ax._children):
                 artist.remove()
+            ax.containers.clear()
             ax.dataLim = type(ax.dataLim).null()
             ax.ignore_existing_data_limits = True
             ax.set_xlim(0, 1, auto=True)
             ax.set_ylim(0, 1, auto=True)
-            ax.set_title("")
+            for text in (ax.title, ax.xaxis.label, ax.yaxis.label):
+                text.set_text("")
         return self.fig

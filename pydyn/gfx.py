@@ -49,6 +49,41 @@ def _place(kw):
     return {k: kw[k] for k in ("rotation", "ha", "va") if k in kw}
 
 
+def _plot_runs(calls):
+    """``calls`` with every run of ``plot`` calls of one point or one segment in one colour (the regimes of OccBin: four per period) as one
+    call per marker or line style, the pieces apart from each other (NaN); one colour, so their order does not show."""
+    if len(calls) < 50 or any(c[0] == "legend" for c in calls):
+        return calls
+
+    def look(call):
+        kind, a, kw = call
+        if kind != "plot" or a[0] is None or a[2] is None or not a[0].shape == a[1].shape or a[0].size not in (1, 2) or set(kw) - {"color"}:
+            return None
+        colour = kw.get("color") or a[2][-1:]
+        return colour if a[2] in ("*r", "*b", "ob", "or", "-r", "-b") or (kw and a[2] in ("*", "o", "-")) else None
+    out, run = [], {}
+    colour = None
+
+    def flush():
+        for (fmt, _), (pieces, kw) in run.items():
+            gap = np.array([np.nan])
+            x, y = (np.concatenate([v for p in pieces for v in (p[k], gap)][:-1]) for k in (0, 1))
+            out.append(("plot", (x, y, fmt), kw))
+        run.clear()
+    for call in calls:
+        c = look(call)
+        if c is None or c != colour:
+            flush()
+        colour = c
+        if c is None:
+            out.append(call)
+        else:
+            (x, y, fmt), kw = call[1:]
+            run.setdefault((fmt, x.size), ([], kw))[0].append((x, y))
+    flush()
+    return out
+
+
 def _fill_runs(calls):
     """``calls`` with every run of ``fill`` calls (the bars of a decomposition: one per component and period) as one call
     ``("fills", {(colour, hatch): [(x, y), ...]}, {})``, which is drawn as one path per colour and hatching.  Only four-cornered
@@ -337,15 +372,25 @@ class Gfx:
                 if not any(page.fig is mfig for page in self._pages.values()):
                     plt.close(mfig)
 
-    #: the calls that leave nothing behind in the axes once their artists are taken away (Page.blank)
-    _PAGE_CALLS = {"subplot", "plot", "area", "title", "legend", "xlim", "ylim", "axis", "set_xlim", "set_ylim"}
+    #: the calls that leave nothing behind in the axes once their artists are taken away (Page.blank) ...
+    _PAGE_CALLS = {"plot", "area", "title", "legend", "xlim", "ylim", "axis", "set_xlim", "set_ylim", "stairs", "patch", "fill", "bar", "text"}
+    #: ... and those that must be the same, in the same order, in the next page: the panels, their ticks and labels
+    _PAGE_FRAME = {"subplot", "axes", "axis_off", "no_ticks", "xlabel", "ylabel"}
+    _PAGES_KEPT = 6
 
     def _kind_of_page(self, fig):
-        """What a figure must share with another to be drawn in its axes (the grid, the panels in it and the size), or None."""
-        if not self._keep_pages or not fig.calls or fig.calls[0][0] != "subplot" or any(c[0] not in self._PAGE_CALLS for c in fig.calls):
+        """What a figure must share with another to be drawn in its axes, or None."""
+        if not self._keep_pages or not fig.calls or fig.calls[0][0] not in ("subplot", "axes"):
             return None
-        grid = tuple(c[1] for c in fig.calls if c[0] == "subplot")
-        return (fig.size, fig.strip, bool(fig.name), grid) if len(set(grid)) == len(grid) > 1 else None
+        frame = []
+        for kind, a, kw in fig.calls:
+            if kind in self._PAGE_FRAME:
+                what = [] if kind.endswith("label") else [v.tobytes() if isinstance(v, np.ndarray) else v for v in a]
+                frame.append((kind, *what, *sorted(_place(kw).items())))
+            elif kind not in self._PAGE_CALLS:
+                return None
+        grid = [c for c in frame if c[0] == "subplot"]
+        return (fig.size, fig.strip, bool(fig.name), *frame) if len(set(grid)) == len(grid) else None
 
     def release(self):
         """Closes the figures whose axes are kept for the next page."""
@@ -452,12 +497,12 @@ class Gfx:
         ax = None
         legend_pending = None
         open_ends = []                      # (axes, x, y, style): the parts of the step functions that go to infinity
-        for kind, a, kw in _fill_runs(fig.calls):
+        for kind, a, kw in _plot_runs(_fill_runs(fig.calls)):
             if kind == "subplot":
                 nr, nc, k = a
                 ax = _long_cycle(mf.add_subplot(nr, nc, k) if panels is None else next(panels))
             elif kind == "axes":
-                ax = _long_cycle(mf.add_axes(list(a[0])))
+                ax = _long_cycle(mf.add_axes(list(a[0])) if panels is None else next(panels))
             elif kind == "axis":
                 if ax is not None:
                     lim = a[0]
@@ -508,7 +553,9 @@ class Gfx:
                     elif kind == "bar":
                         k, n = kw.get("group", (0, 1))               # series k of n, side by side
                         w = kw.get("width", 0.8) * (float(np.min(np.diff(x))) if len(x) > 1 else 1.0) / n
-                        ax.bar(np.asarray(x) + (k - (n - 1) / 2) * w, np.where(np.isfinite(yy), yy, np.nan), width=w)
+                        from ._mplfast import bars
+                        at = np.asarray(x) + (k - (n - 1) / 2) * w
+                        bars(ax, at, np.where(np.isfinite(yy), yy, np.nan), w, np.zeros(len(at)), ax._get_patches_for_fill.get_next_color())
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
                 elif kind == "fills":
@@ -584,6 +631,8 @@ class Gfx:
         if sort is not None and page is None:
             from ._mplfast import Page
             self._pages[sort] = Page(mf, list(mf.axes))
+            if len(self._pages) > self._PAGES_KEPT:
+                plt.close(self._pages.pop(next(iter(self._pages))).fig)
         for ax, side, x, y, st in open_ends:
             lo, hi = ax.get_xlim()
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
