@@ -279,6 +279,10 @@ def _lyap(A, Om, o, order):
 
 
 # ------------------------------------------------------------------------------------------------ the system
+#: with fewer states than this the derivatives come from the state space itself, which is as fast there
+_SMALL = {2: 6, 3: 4}
+
+
 def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate_dynare_bugs=False, system=False):
     """``pruned_state_space = pruned_SS.pruned_state_space_system(M_, options_, dr, indy, nlags, 0, compute_derivs)``.
 
@@ -291,7 +295,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...),
     and with ``system="only"`` nothing else."""
     only = system == "only"
-    if order > 1 and (derivs is not None or not system) and not only and not replicate_dynare_bugs and _rl.regroup():
+    if order > 1 and (len(indx) >= _SMALL.get(order, 0) if derivs is not None else not system) and not only and not replicate_dynare_bugs and _rl.regroup():
         bugs = []
         if order == 3 and derivs is not None:                      # the mistakes that a run of Dynare would reach here are named
             if derivs["n_shock_params"] > 0:

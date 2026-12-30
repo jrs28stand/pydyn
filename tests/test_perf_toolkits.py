@@ -97,7 +97,8 @@ def _rules(rng, x, u, y, extra, npar, order, ns):
 
 @pytest.mark.parametrize("order", [2, 3])
 @pytest.mark.parametrize("size", [(1, 1, 1, 1, 2, 1), (3, 2, 2, 2, 4, 2), (5, 3, 4, 4, 6, 3), (3, 1, 2, 0, 2, 0)])
-def test_derivatives_of_the_pruned_moments(order, size):
+def test_derivatives_of_the_pruned_moments(order, size, monkeypatch):
+    monkeypatch.setattr(pruned_octave, "_SMALL", {})
     x, u, y, extra, npar, ns = size
     dr, S, states, obs, d = _rules(np.random.default_rng(order), x, u, y, extra, npar, order, ns)
     o = dict(qz_criterium=1 + 1e-6, lyapunov_complex_threshold=1e-15, lyapunov_doubling_tol=1e-16, schur_vec_tol=1e-11)
