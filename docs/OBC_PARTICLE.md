@@ -192,6 +192,18 @@ It helps a lot in a linear model. Where the bound starts to bind the linear fore
 J. Heng, A. N. Bishop, G. Deligiannidis, A. Doucet (2020), Controlled sequential Monte Carlo, *Annals of Statistics* 48(5) (arXiv 1708.08396).
 M. Lin, R. Chen, J. S. Liu (2013), Lookahead strategies for sequential Monte Carlo, *Statistical Science* 28(1), 69-94 (arXiv 1302.5206).
 
+## Shock variances that change (`heteroskedastic_shocks`, 30 December 2026)
+
+With the estimation option `heteroskedastic_filter` period t has its own covariance matrix, period 1 included. It enters the search for each
+side of the bound, the draws and their weights, the guided start (also when the data begin later) and the look-ahead. The decision rules and the
+distribution before the sample keep the ordinary variances. Checks (`tests/test_het_bound_filters.py`): with a bound that binds, against the exact
+likelihood of `nk_occ.mod` at orders 1 and 2 with complete data, gaps and a series that begins late (within 0.5 with 500 particles; ignoring the
+option would be off by more than 2); mean likelihood ratio 1 within its error with 30 particles and 300 seeds.
+
+A period in which every shock is switched off moves all particles by the rules alone. If the data do not agree, the estimate becomes noisy: on
+a small linear model the standard deviation of the log likelihood with 400 particles rose from 0.07 to 0.7, and to 1.2 with a series that
+begins late. It stays unbiased. More particles help; the ensemble filter does not have this problem.
+
 ## How it works
 
 Each period, for each particle:
