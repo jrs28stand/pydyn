@@ -2376,6 +2376,9 @@ such a shock off in a period whose data need it (from the end of the `presample`
 `shocks` block gets one in some periods, because the inversion filter would not use it. `replicate_dynare_bugs=True` reproduces Dynare. The
 warning fires when a period after the `presample` has other variances. Ruled by Jacob on 30 December 2026.
 
+`dsge_var` ignores the option as well (`dsge_var_likelihood.m`, from the source): its moments are the unconditional ones of the model, which do not exist with variances
+that change by date. pydyn refuses the combination; `replicate_dynare_bugs=True` ignores the option as Dynare does.
+
 <a id="dynare-bug-redux-filter-initial-state"></a>
 ## `smoother_redux` forgets the initial state (`redux-filter-initial-state`)
 

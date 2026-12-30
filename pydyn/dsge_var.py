@@ -29,6 +29,8 @@ import math
 import numpy as np
 from scipy.special import gammaln
 
+from .dynare_bugs import dynare_bug
+
 
 def _kron(a, b):
     """``np.kron`` of two matrices (the same products), without its handling of other dimensions."""
@@ -253,5 +255,9 @@ def check_model(est):
         raise ValueError("DSGE-VAR does not support the presample option.")
     if est.missing:
         raise ValueError("Estimation::DsgeVarLikelihood: I cannot estimate a DSGE-VAR model with missing observations!")
+    if o.get("heteroskedastic_filter") and not dynare_bug("heteroskedastic-filter-ignored", getattr(m, "_replicate_dynare_bugs", False), m):
+        raise ValueError("Estimation::DsgeVarLikelihood: heteroskedastic_filter cannot be used with dsge_var: the DSGE-VAR takes the model's "
+                         "unconditional moments, which are those of constant shock variances. Leave out heteroskedastic_filter, or "
+                         "estimate without dsge_var")
     if int(o["lik_init"]) != 1:
         raise NotImplementedError("DSGE-VAR needs a stationary model (lik_init=1)")

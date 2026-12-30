@@ -77,6 +77,8 @@ def test_refusals(load):
     m._replicate_dynare_bugs = False
     with pytest.raises(ValueError, match="presample"):
         estimation.Estimation(m, presample=2).log_likelihood(estimation.Estimation(m).x0)
+    with pytest.raises(ValueError, match="constant shock variances"), pytest.warns(pydyn.DynareBugWarning, match="heteroskedastic-filter-ignored"):
+        estimation.Estimation(m, heteroskedastic_filter=True).log_likelihood(estimation.Estimation(m).x0)
     est = estimation.Estimation(m, first_obs=2)
     with pytest.raises(estimation.EstimationError, match="first_obs"):
         est.log_likelihood(est.x0)
