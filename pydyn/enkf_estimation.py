@@ -77,6 +77,12 @@ def occbin_problem(est, theta):
                                      dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin, initial_scale=scale0)
         ob_t = ob
     trans.shift = est._filter_initial_state(ob_t.ys, ob_t.params)
+    if trans.shift is not None and trans.order == 2:           # the mean is the stated value: no second-order part of the named states
+        from .smoother import _initial_state_entries
+        sv = dr_ordering(est.model.lead_lag_incidence)[1]
+        named = [i for i, _ in _initial_state_entries(est.model, list(est.model.endo_names), sv)]
+        trans.shift2 = np.zeros(trans.n)
+        trans.shift2[named] = -trans.start_mean()[named]
     if trans.shift is not None and burnin:
         raise EstimationError(f"obc_{'enkf' if name == 'enkf' else 'pf'}_burnin with a filter_initial_state block is not available: the block sets the mean of the state "
                               "before the sample, which the extra periods would move away from it. Leave one of the two out")
@@ -223,7 +229,11 @@ def smooth_problem(est, theta):
     if not all(np.all(np.isfinite(a)) for a in [ghx, ghu] + arrays):
         raise _Rejected("the decision rule contains NaN or Inf", 6)
     trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=est.enkf_options["start_periods"])
-    Y = est._data_without_trend(est._solution_at(theta)[2]) - ys[est._obs_decl][:, None]
+    params = est._solution_at(theta)[2]
+    if est.extensions.initial_state:
+        from .nonlinear_options import initial_state
+        trans.start = initial_state(est, ys, params, sv, trans.mean2()[0])
+    Y = est._data_without_trend(params) - ys[est._obs_decl][:, None]
     return trans, Y, H, Q, ys
 
 

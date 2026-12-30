@@ -49,7 +49,7 @@ from scipy import linalg
 from .model import ModelError
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
-from .heteroskedastic import first_period_change, first_prediction
+from .heteroskedastic import FirstPeriod, first_period_change, first_prediction, valid_first_prediction
 from .reflapack import regroup as _regroup
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
@@ -491,7 +491,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
             a[0] = T @ a[0]                               # Dynare: a_pred is T*a_0 already
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
     else:
-        Pstar[0] = first_prediction(Pstar[0], change, compat)
+        Pstar[0] = first_prediction(Pstar[0], change, compat, rest=(T != 0).any(axis=0) | (Z != 0).any(axis=0))
     while new_rank and t < smpl:
         di = di_list[t]
         QQ = QQ_at(t)
@@ -936,7 +936,7 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
         Pinf_init, Pstar_init = Pinf[0].copy(), Pstar[0].copy()
         Pstar[0] = T @ Pstar[0] @ Tt + QQ
     else:
-        Pstar[0] = first_prediction(Pstar[0], change, compat)
+        Pstar[0] = first_prediction(Pstar[0], change, compat, rest=(T != 0).any(axis=0) | (Z != 0).any(axis=0))
     while new_rank and t < smpl:
         a[t] = a1[t]
         Pstar_pred[t], Pinf_pred[t] = Pstar[t].copy(), Pinf[t].copy()
@@ -1136,7 +1136,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
         else:
             Pst, Pin = recompute_P(Ta, Ra, Qa)
     if change is not None:
-        change = np.pad(change, (0, pp))                  # (the measurement errors keep their variances)
+        change = change.padded(H)                         # (the measurement errors keep their variances)
     if P0 is not None:
         # estimated initial states: the period-0 state and the first prediction, the measurement errors in the state at 0 (P0 = blkdiag(0, H))
         pad = np.zeros(pp)
@@ -1369,15 +1369,11 @@ def _trend_coefficients(model, varobs, params):
     return coeff, table is not None
 
 
-def _initial_state(model, names, state_var, ys, params, loglinear):
-    """Deviation of the period-0 state set by a ``filter_initial_state`` block (zero elsewhere);
-    ``None`` without a block. Only state variables are used, as in Dynare."""
-    entries = model.declared.initial_state
-    if entries is None:
-        return None
-    a = np.zeros(len(names))
-    states = set(int(k) for k in state_var)
-    for d in entries:
+def _initial_state_entries(model, names, state_var):
+    """``[(position, entry)]`` of the state variables that the ``filter_initial_state`` block names (``position``: declaration order; a lagged
+    variable is its auxiliary variable); the others are left out, as in Dynare."""
+    states, out = set(int(k) for k in state_var), []
+    for d in model.declared.initial_state or ():
         lag = int(d.get("lag", 0))
         if lag != 0:
             # the preprocessor stores a lagged variable under its auxiliary variable (M_.filter_initial_state{aux, ...}): the
@@ -1390,8 +1386,18 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
             i = int(aux[0]["endo_index"]) - 1
         else:
             i = names.index(d["var"])
-        if i not in states:
-            continue
+        if i in states:
+            out.append((i, d))
+    return out
+
+
+def _initial_state(model, names, state_var, ys, params, loglinear):
+    """Deviation of the period-0 state set by a ``filter_initial_state`` block (zero elsewhere);
+    ``None`` without a block. Only state variables are used, as in Dynare."""
+    if model.declared.initial_state is None:
+        return None
+    a = np.zeros(len(names))
+    for i, d in _initial_state_entries(model, names, state_var):
         from . import reflapack as _rl
         if _rl.exact() and not (loglinear and not ys[i] > 0):      # Octave: eval of the expression, log of the C library (scalars)
             val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}, libm=True))
@@ -1592,12 +1598,20 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             fd = None if s0 is None else s0 + (first - 1)
         return heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first_option, fd))
 
+    occbin_result = None
     if occ is not None:
-        return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
+        occbin_result = _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
                               time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state,
                               first_date=_data_date(src, model, xls, first),
                               given=estimation is None and _loaded is None)
+        # occbin.DSGE_smoother runs DsgeSmoother.m without the constraints first (oo_.occbin.linear_smoother).  occbin_smoother has its values from
+        # a smoother over all variables; where the reduced one can differ, the smoother below replaces those of the rebuilt variables.
+        if not opts["smoother_redux"] or occbin_result.occbin_ivf or _occbin_initial_state is not None or not (
+                opts["heteroskedastic_filter"] or opts["diffuse_filter"] or int(opts["lik_init"]) == 3 or model.declared.initial_state is not None
+                or not seen.any(axis=0).all()):
+            return occbin_result
+        opts = dict(opts, use_univariate_smoother_if_singularity_is_detected=True)       # as occbin_smoother's own linear pass
 
     # ---- state space
     Z = np.zeros((pp, n))
@@ -1736,6 +1750,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Qs = time_varying_q()
         if P0_init is None:                           # (with a known initial state Pstar has the variances of period 1)
             change = first_period_change(Hs, Q, Qs[:, :, 0])
+            if change is not None and lik_init in (2, 5) and opts["smoother_redux"]:
+                ov0, iv0, _st = _redux_partition(model, mf)
+                rest = np.isin(np.arange(n), ov0[iv0])
+                ix0 = np.ix_(rest, rest)
+                M = Pstar + change.D
+                Mr = valid_first_prediction(Pstar[ix0], FirstPeriod(change.D[ix0], change.new[ix0]), np.ones(rest.sum(), bool))
+                if not np.array_equal(Mr, M[ix0]):       # the others follow from the states and the shocks of period 1, as always here
+                    M[ix0] = Mr
+                    change.valid = _redux_initial_covariance(model, M, G, Hs, Qs[:, :, 0], mf)
     out = skewed_out
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
@@ -1865,6 +1888,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         _apply_redux(model, res, sol, mf, opts, out, None if np.ndim(Qs) == 2 else
                      dict(Q=Qs, Y=Yd, di_list=di_list, P1=Pstar, P0=Pstar if P0_init is None else P0_init, a_pred=a_pred, a_zero=a_zero),
                      Yd, di_list, dict(a0=a_init, a_zero=a_zero, a_pred=a_pred, P1=Pstar, P0=P0_init, known=P0_init is not None))
+    if occbin_result is not None:
+        ov, _iv, static = _redux_partition(model, mf)
+        sm = occbin_result.occbin
+        for key, field, new in (("lin_ahat", "linear_updated", res.updated), ("lin_alphahat", "linear_smoothed", res.smoothed)):
+            a, b = np.array(sm.dr[key], float), np.array(getattr(sm, field), float)
+            a[static], b[:, ov[static]] = new[:, ov[static]].T, new[:, ov[static]]
+            sm.dr[key] = a
+            setattr(sm, field, b)
+        return occbin_result
     return res
 
 
@@ -1931,7 +1963,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
                                                replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
-                                               check=False, initial_state=_of.period0_state(model, ob.ys, ob.params, "the inversion filter"))
+                                               check=False, initial_state=_of.period0_state(model, ob.ys, ob.params))
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

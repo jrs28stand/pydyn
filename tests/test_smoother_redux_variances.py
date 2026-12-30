@@ -144,7 +144,7 @@ def test_heteroskedastic_replicates_dynare(tmp_path, case):
     old, seen = _oct(tmp_path, case, True)
     new, seen_new = _oct(tmp_path, case, False)
     for s in (seen, seen_new):
-        assert sum(BUG_HET in m for m in s) == (0 if case == "hocc1" else 1)
+        assert sum(BUG_HET in m for m in s) == 1
     ref, differ = np.load(HET_DATA / "octave.npz"), 0
     for key in (k for k in ref.files if k.startswith(case + "/")):
         a, b = old, new

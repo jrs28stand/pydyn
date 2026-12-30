@@ -384,19 +384,16 @@ def ivf_shocks(model, variance, mapping, observed):
     return np.array(mapped, int)
 
 
-def period0_state(model, ys, params, what, given=None):
+def period0_state(model, ys, params, given=None):
     """The state of period 0 of a ``filter_initial_state`` block for the inversion filter (deviations, declaration order), or None: the steady
-    state.  IVF_core.m always starts there and ignores the block without a message: so with ``replicate_dynare_bugs``, with a warning."""
+    state.  IVF_core.m always starts there and ignores the block (Dynare bug initial-state-block-ignored)."""
     if model.declared.initial_state is None:
         return None
     if given is None:
         from .perturbation import dr_ordering
         from .smoother import _initial_state
         given = _initial_state(model, list(model.endo_names), dr_ordering(model.lead_lag_incidence)[1], ys, params, False)
-    if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):
-        from .dynare_bugs import warn_outer
-        warn_outer(f"filter_initial_state has no effect with {what}, as in Dynare 7.2 (replicate_dynare_bugs=True): the filter starts at the steady "
-                   "state. By default pydyn starts it at the state of the block.", UserWarning)
+    if np.any(given) and dynare_bug("initial-state-block-ignored", getattr(model, "_replicate_dynare_bugs", False), model):
         return None
     return given
 
@@ -1477,7 +1474,8 @@ def _first_prediction(ctx, P):
         return P
     from .heteroskedastic import first_period_change, first_prediction
     return first_prediction(P, first_period_change(ctx.R0, ctx.Q, ctx.Qt(0)),
-                            getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)
+                            getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model,
+                            rest=(ctx.T0 != 0).any(axis=0) | (ctx.Z != 0).any(axis=0))
 
 
 def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing):
@@ -2051,6 +2049,75 @@ class OccbinSmootherResult:
     periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
 
+def _redux_static(ctx, iv, alpha, alpha0, eta, TT, RR, CC, lagged=None, d=0):
+    """DsgeSmoother.m's reconstruction with ``smoother_redux`` and OccBin of the variables outside the restricted state space (decision-rule
+    order; ``iv``: the restricted positions, observed and predetermined) from the restricted rows of ``alpha`` (n x T), the shocks ``eta`` and
+    the matrices of each period: ``y = AS a(t) + BS e(t) + CS``, or ``Tstar a(t-1) + Rstar e(t) + Cstar`` where the present states do not
+    determine ``y``.  Smoothed values: ``alpha0`` is the state of period 0.  Updated values: ``lagged`` (n x T, column t: the state of
+    period t given the data up to t + 1) and ``d`` diffuse periods; up to period ``d + 1`` DsgeSmoother.m leaves the second kind at zero, so
+    that they lose the shock and the constant of their regime: corrected in period 1 without a diffuse phase (Dynare bug
+    redux-occbin-updated-first-period; ``alpha0``: the state of period 0 given the data of period 1).  After a diffuse phase zero stays,
+    as in the smoother without OccBin.
+
+    It equals the full smoother's result as long as ``a(t) = T a(t-1) + R e(t) + C`` holds, which a regime search that cycles breaks
+    (``pkf-cycle-two-states``: the state is of one regime sequence, the shock of another)."""
+    from .smoother import _octave_pinv
+    static = np.setdiff1d(np.arange(ctx.mm), iv)
+    out = np.array(alpha, float)
+    if not static.size:
+        return out
+    done = {}
+    for t in range(out.shape[1]):
+        key = (TT[t].tobytes(), RR[t].tobytes(), CC[t].tobytes())
+        if key not in done:
+            T, Tstar = TT[t][np.ix_(iv, iv)], TT[t][np.ix_(static, iv)]
+            AS = Tstar @ _octave_pinv(T)
+            done[key] = (AS, RR[t][static] - AS @ RR[t][iv], CC[t][static] - AS @ CC[t][iv], Tstar, RR[t][static], CC[t][static],
+                         np.any(np.abs(AS @ T - Tstar) > 1e-12, axis=1))
+        AS, BS, CS, Tstar, Rstar, Cstar, lag = done[key]
+        now = ~lag
+        out[static[now], t] = AS[now] @ alpha[iv, t] + BS[now] @ eta[:, t] + CS[now]
+        if not lag.any():
+            continue
+        if lagged is None:
+            before = alpha0 if t == 0 else alpha[:, t - 1]
+        elif t > d:
+            before = lagged[:, t - 1]
+        elif d == 0:
+            right = Tstar[lag] @ alpha0[iv] + Rstar[lag] @ eta[:, 0] + Cstar[lag]
+            bug = np.abs(right).max() > 1e-12 * max(1.0, np.abs(alpha[iv, 0]).max()) and dynare_bug(
+                "redux-occbin-updated-first-period", getattr(ctx.ob.model, "_replicate_dynare_bugs", False), ctx.ob.model)
+            out[static[lag], 0] = 0.0 if bug else right
+            continue
+        else:
+            out[static[lag], t] = 0.0
+            continue
+        out[static[lag], t] = Tstar[lag] @ before[iv] + Rstar[lag] @ eta[:, t] + Cstar[lag]
+    return out
+
+
+def _updated_shocks(ctx, rt, data_index, d):
+    """missing_DiffuseKalmanSmootherH3_Z.m with ``smoother_redux``: the shocks of period t given the data up to t (``eetahat``; zero in the
+    ``d`` diffuse periods) and, in column t - 1, the state of period t - 1 given the same data (``aalphahat``); then that of period 0."""
+    n, T = rt.a0.shape
+    eta, lagged, state0 = np.zeros((ctx.nexo, T)), np.zeros((n, T)), np.zeros(n)
+    Z = ctx.Z
+    for t in range(d, T):
+        ri = np.zeros(n)
+        for s in range(t, max(d, t - 1) - 1, -1):
+            for i in np.asarray(data_index[s], int)[::-1]:
+                if rt.Fi[i, s] > ctx.kalman_tol:
+                    ri = Z[i] * rt.v[i, s] / rt.Fi[i, s] + ri - Z[i] * (rt.Ki[s][:, i] @ ri) / rt.Fi[i, s]
+            if s == t:
+                eta[:, t] = ctx.Qt(t) @ rt.RR[t].T @ ri
+            else:
+                lagged[:, s] = rt.a1[:, s] + rt.P1[s] @ ri
+            ri = rt.TT[s].T @ ri
+        if t == 0:
+            state0 = rt.ainit + rt.Pinit @ ri
+    return eta, lagged, state0
+
+
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
                     Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None, Qvec=None, nk=1,
                     want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None, final=False) -> OccbinSmootherResult:
@@ -2070,8 +2137,8 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     ``lik_init = 3`` (diffuse filter): the exact diffuse periods are linear and the piecewise Kalman filter is used from
     period d + 2 on, as DsgeSmoother.m.
 
-    ``redux`` (``smoother_redux``): the filter is the same (all variables are states); the k-step forecasts are those of
-    DsgeSmoother.m's reconstruction.
+    ``redux`` (``smoother_redux``): the filter is the same (all variables are states); the k-step forecasts, and the smoothed and updated
+    values of the variables that are neither observed nor predetermined, are those of DsgeSmoother.m's reconstruction.
 
     ``nk`` (``options_.nk``, the largest ``filter_step_ahead``) and ``want_PK`` (``filter_covariance``): as Dynare, the k-step
     forecasts ``dr['aK']`` (nk, mm, T + nk) and their covariances ``dr['PK']`` are those of the real-time pass, and ``dr['P']``
@@ -2119,6 +2186,11 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
 
     def to_decl(x):              # (n, ...) in DR order -> declaration order
         return x[inv]
+
+    iv = np.union1d(inv[obs_idx], state_dr)          # smoother_redux: the restricted state space (dr.restrict_var_list)
+
+    def static(alpha, alpha0, eta, TT_, RR_, CC_):
+        return alpha if not redux else _redux_static(ctx, iv, alpha, alpha0, eta, TT_, RR_, CC_)
 
     # --- 1. linear smoother
     TTl = np.repeat(T0[None], T + 2, axis=0)
@@ -2188,6 +2260,10 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         if want_PK:
             P_out = np.concatenate([np.moveaxis(rt.P1, 0, -1), rt.Pnext[:, :, None]], axis=2)   # Dynare returns P1
         if redux:
+            alphahat = static(alphahat, alphahat0, etahat, rt.TT, rt.RR, rt.CC)
+            d_ = 0 if rdf is None else rdf["d"]
+            eta_, lagged_, state0_ = _updated_shocks(ctx, rt, data_index, d_)
+            ahat = _redux_static(ctx, iv, ahat, state0_, eta_, rt.TT, rt.RR, rt.CC, lagged=lagged_, d=d_)
             # DsgeSmoother.m, smoother_redux: aK is simulated anew from each updated state, with the regimes of its period moved one
             # period ahead and one iteration of the solver
             aK = np.zeros((nk, n, T + nk))
@@ -2255,6 +2331,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         else:
             c_alpha, c_eta, c_alpha0 = _univariate_backward(ctx, rc.a1, rc.P1, rc.v, rc.Fi, rc.Ki, rc.TT, rc.RR,
                                                             data_index, rc.ainit, rc.Pinit)
+            c_alpha = static(c_alpha, c_alpha0, c_eta, rc.TT, rc.RR, rc.CC)
             periodic = np.union1d(periodic, rc.periodic_periods)
             c_regimes = list(rc.regimes[:T + 1])
             regime_history = c_regimes
@@ -2301,6 +2378,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
             P_out = variance((a_, a1_, P1_, v_, Fi_, Ki_), TT, RR)
         alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, a1_, P1_, v_, Fi_, Ki_, TT, RR, data_index,
                                                                 a_init, P_init, want_V, idf)
+        alphahat = static(alphahat, alphahat0, etahat, TT, RR, CC)
         if want_V:
             V, V0 = vv
         regime_history0.append(list(regime_history))

@@ -98,14 +98,20 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
 
 
 # ------------------------------------------------------------------------------------------------------ draws
-def sym_root(S):
-    """Symmetric square root of a positive semi-definite matrix (unique, so continuous in the parameters)."""
+def cov_root(S):
+    """``R`` with ``R @ R.T = S`` for a positive semi-definite matrix: ``D`` (standard deviations) times the symmetric square root of the
+    correlation matrix.  It is unique, so continuous in the parameters, and does not depend on the units of the variables: the symmetric root
+    of ``S`` itself loses the digits of variables that are small beside others.  (Until 30 December 2026 it was that root: same distribution
+    of the draws, other draws.)"""
     S = np.asarray(S, float)
     d = np.diag(S)
     if not S.size or np.count_nonzero(S - np.diag(d)) == 0:
         return np.diag(np.sqrt(np.maximum(d, 0.0)))
-    w, V = np.linalg.eigh((S + S.T) / 2)
-    return (V * np.sqrt(np.maximum(w, 0.0))) @ V.T
+    sd = np.sqrt(np.maximum(d, 0.0))
+    by = np.where(sd > 0, sd, 1.0)
+    C = S / np.outer(by, by)
+    w, V = np.linalg.eigh((C + C.T) / 2)
+    return sd[:, None] * ((V * np.sqrt(np.maximum(w, 0.0))) @ V.T)
 
 
 def _basis(A, lam=1e-7):
@@ -244,7 +250,7 @@ class LinearTransition:
     def __init__(self, T, R, P0, obs_rows):
         self.T, self.R, self.obs_rows = np.asarray(T, float), np.asarray(R, float), np.asarray(obs_rows, int)
         self.dim, self.n_exo = self.T.shape[0], self.R.shape[1]
-        self._root0 = sym_root(P0)
+        self._root0 = cov_root(P0)
 
     def initial(self, draws: Draws):
         return self._root0 @ draws.initial(self.dim)
@@ -278,6 +284,9 @@ class SecondOrderTransition:
 
     # what ``obc_pf._guided_start`` needs, as in EngineTransition
     order, blocks, nburn_obc, initial_scale = 2, 3, 0, 1.0
+    #: filter_initial_state: (deviations of the states, which states the block names); the unconditional distribution moves to this mean, all of
+    #: it in the first-order part
+    start = None
 
     def start_model(self):
         gu = self.ghu[self.ist]
@@ -290,6 +299,9 @@ class SecondOrderTransition:
     def start_mean(self):
         m = np.zeros(self.n)
         m[self.ov] = self.mean2()[1]
+        if self.start is not None:
+            sv = self.ov[self.ist]
+            m[sv] = self.start[0] + np.where(self.start[1], 0.0, m[sv])
         return m
 
     def _step(self, x1, x2, U):
@@ -312,9 +324,9 @@ class SecondOrderTransition:
         """(y1, y2) from the unconditional distribution of the pruned system: the first-order states from the Lyapunov
         equation, the mean second-order states, then ``burnin`` periods of the pruned recursion."""
         N, ns = draws.N, len(self.ist)
-        x1 = sym_root(self.P0s) @ draws.initial(ns)
+        x1 = cov_root(self.P0s) @ draws.initial(ns)
         x2 = np.repeat(self.mean2()[0][:, None], N, axis=1)
-        root = sym_root(self.Sigma)
+        root = cov_root(self.Sigma)
         y1 = y2 = None
         last = max(self.nburn, 1) - 1
         from . import enkf_kernel as _ek
@@ -334,6 +346,9 @@ class SecondOrderTransition:
         for t in range(last, max(self.nburn, 1)):
             y1, y2 = self._step(x1, x2, root @ draws.burnin(t, self.n_exo))
             x1, x2 = y1[self.ist], y2[self.ist]
+        if self.start is not None:
+            y1[self.ist] += self.start[0][:, None]
+            y2[self.ist] -= np.where(self.start[1], self.mean2()[0], 0.0)[:, None]
         return y1, y2
 
     def _stack(self, y1, y2):
@@ -395,7 +410,7 @@ class _Batched:
     """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
 
     _last_error = ""
-    shift = None
+    shift = shift2 = None
 
     @property
     def last_error(self):
@@ -469,7 +484,8 @@ class _Batched:
 class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
-    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``).
+    ``shift`` (n,) moves the mean of the starting states (declaration order, zero elsewhere; ``filter_initial_state``), ``shift2`` that of
+    their second-order part (order 2: minus its unconditional mean, so that the mean of the state is the stated value).
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
     (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
     starting distribution relative to the unconditional one (its mean stays)."""
@@ -537,10 +553,10 @@ class EngineTransition(_Batched):
     def initial(self, draws: Draws):
         h, n, N = self.h, self.n, draws.N
         ns = len(h.ist)
-        root = sym_root(h.Sigma)
+        root = cov_root(h.Sigma)
         if h.order == 1:
             # first-order states from their unconditional distribution, one unconstrained period for the rest
-            x1 = sym_root(self.P0s) @ draws.initial(ns)
+            x1 = cov_root(self.P0s) @ draws.initial(ns)
             y1 = h.ghx @ x1 + h.ghu @ (root @ draws.burnin(0, self.n_exo))
             y2 = np.zeros((n, N))
         else:
@@ -551,6 +567,9 @@ class EngineTransition(_Batched):
         if self.shift is not None:                        # filter_initial_state: the mean of the states of period 0
             y1 = y1.copy()
             y1[h.ist] += self.shift[h.ov[h.ist], None]
+            if self.shift2 is not None:
+                y2 = y2.copy()
+                y2[h.ist] += self.shift2[h.ov[h.ist], None]
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))
@@ -577,7 +596,7 @@ class OccbinTransition(_Batched):
         self.max_failed = np.inf
         self.Sigma = np.asarray(Sigma_e, float)
         self.sv = np.asarray(state_var, int)
-        self._root0 = sym_root(np.asarray(P0)[np.ix_(self.sv, self.sv)])
+        self._root0 = cov_root(np.asarray(P0)[np.ix_(self.sv, self.sv)])
         self.nburn_obc, self.initial_scale = int(burnin), float(initial_scale)
         self.binding = None
 
@@ -602,7 +621,7 @@ class OccbinTransition(_Batched):
         return Xn, flags
 
     def initial(self, draws: Draws):
-        root = sym_root(self.Sigma)          # the same initial ensemble as the news transition at order 1
+        root = cov_root(self.Sigma)          # the same initial ensemble as the news transition at order 1
         X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
         if self.initial_scale != 1:
             X = self.initial_scale * X
@@ -731,7 +750,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     draws = draws or _draws_of(s)
     injected = injected or {}
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
-    rootQ, rootH = sym_root(Sigma_e), sym_root(H)
+    rootQ, rootH = cov_root(Sigma_e), cov_root(H)
     n_exo = rootQ.shape[0]
     same = path is None or all(x[0] is trans for x in path)                   # one model, at most the shocks' variances change
     if (isinstance(trans, EngineTransition) and same and not injected and singular_tol == 1e-13 and s["update"] == "sqrt"
@@ -776,7 +795,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     for t in range(T):
         if path is not None and path[t] is not current:
             current = path[t]
-            trans, rootQ = current[0], sym_root(current[1])
+            trans, rootQ = current[0], cov_root(current[1])
         zu, ze = draws.period(t, n_exo, p)
         if s["orthogonal"] and "shocks" not in injected:
             A = trans.state_of(X) if hasattr(trans, "state_of") else X
@@ -918,7 +937,7 @@ def _roots(path):
     made = {}
     for x in path:
         if id(x) not in made:
-            made[id(x)] = sym_root(x[1])
+            made[id(x)] = cov_root(x[1])
     return np.array([made[id(x)] for x in path])
 
 
@@ -1014,7 +1033,7 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     H = np.asarray(H, float)
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rng = np.random.default_rng(seed)
-    rootQ = sym_root(Sigma_e)
+    rootQ = cov_root(Sigma_e)
     s = dict(DEFAULTS, members=particles, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
     start = None
@@ -1033,7 +1052,7 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     for t in range(T):
         o = np.flatnonzero(np.isfinite(Y[:, t]))
         if Qs is not None:
-            rootQ = sym_root(Qs[t])
+            rootQ = cov_root(Qs[t])
         ne = rootQ.shape[0]
         lq = 0.0
         if proposal == "guided" and o.size:

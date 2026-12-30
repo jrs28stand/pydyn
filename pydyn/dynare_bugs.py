@@ -267,6 +267,12 @@ _LIST = [
     _b("heteroskedastic-filter-ignored",
        "heteroskedastic_filter with conditional_likelihood or OccBin's inversion filter: the density of the shocks takes the ordinary variances in "
        "every period (dsge_conditional_likelihood_1.m, IVF_posterior.m), without a message; the same with dsge_var, which pydyn refuses"),
+    _b("initial-state-block-ignored",
+       "filter_initial_state with the nonlinear filters (order > 1), the online sampler, conditional_likelihood, dsge_var or OccBin's inversion filter: "
+       "the block is ignored without a message, and the filter starts from the steady state or the usual mean; pydyn refuses it with dsge_var"),
+    _b("redux-occbin-updated-first-period",
+       "smoother_redux with OccBin: the updated values of period 1 of variables that depend on lagged states only are left at the steady state "
+       "(DsgeSmoother.m), without the shock and the constant of the regime"),
     _b("redux-filter-initial-state",
        "smoother_redux with filter_initial_state (or a known initial state): variables that are neither states nor observed and depend on lagged "
        "states lose the initial value in the first period, in the updated and in the smoothed values"),

@@ -238,7 +238,7 @@ class _Solver:
                 dr = dict(dr, ys=ys)
             else:
                 dr = est._rules(theta, ys, params, Qt if self.permanent else Q)
-            self.dr = dr
+            self.dr, self.ys = dr, ys
         except (_Rejected, SteadyStateError, BlanchardKahnError, KOrderError) as exc:
             self.last_error = str(exc)
             return None
@@ -400,6 +400,8 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     lb, ub = (np.asarray(v, float) for v in est.prior.bounds(est.options["prior_trunc"]))
     ext = getattr(est, "extensions", None)
     if ext is None:                                                    # order 1: an Estimation
+        from .estimation import note_unused_lik_init
+        note_unused_lik_init(est.options, "the online sampler", "nonlinear_filter_initialization sets its initial covariance matrix")
         ext = nlo.Extensions(est, order, online=True)
     solve = _Solver(est, order, lb, ub, ext)
     theta0 = np.asarray(theta0, float).ravel()
@@ -423,7 +425,11 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
         S = None if exact else semidefinite_root(S)
         if S is None:
             raise
-    X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + rf.state_variables_steady_state[:, None]
+    mean0 = rf.state_variables_steady_state
+    if ext.initial_state:                     # filter_initial_state, at the initial parameters for all particles, as the steady state and the variance
+        start = nlo.initial_state(est, solve.ys, rf.params, solve.states, np.zeros(len(solve.states)))
+        mean0 = mean0 if start is None else mean0 + start[0]
+    X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + mean0[:, None]
     X_ = X.copy() if pruning and order == 2 else None
 
     a = (3 * delta - 1) / (2 * delta)

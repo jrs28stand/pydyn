@@ -131,6 +131,9 @@ class ReducedForm:
     H: np.ndarray
     StateVectorMean: np.ndarray = None
     StateVectorVariance: np.ndarray = None
+    #: the part of StateVectorMean that belongs to the first-order component of the pruned state space (a filter_initial_state block), as a
+    #: level; None: the steady state
+    first_order_mean: np.ndarray = None
     # order 3 (local_state_space_iteration_3) and above (local_state_space_iteration_k), non_linear_dsge_likelihood.m
     order: int = 2
     ghxxx: np.ndarray = None
@@ -553,7 +556,8 @@ def initial_particles(rf, S0, N, rng, pruning, replicate_bugs=False, mm=np.matmu
     """The initial particles N(StateVectorMean, S0 S0') and, with ``pruning``, the components of their pruned state space.
 
     The components must add up to the state: first-order part = the Gaussian deviation (mean zero), second-order part = the
-    constant ``StateVectorMean - steady state``, third-order part = 0. Dynare 7.2 sets every component to the whole state
+    constant ``StateVectorMean - steady state``, third-order part = 0. The values of a ``filter_initial_state`` block are the mean of the
+    first-order part (``first_order_mean``), and the second-order part of these states is 0. Dynare 7.2 sets every component to the whole state
     (``particle-pruned-initial-state`` in docs/DYNARE_BUGS.md): at order 3 the pruned system then starts at three times the deviation."""
     dev = mm(S0, rng.randn(S0.shape[1], N))
     X = dev + rf.StateVectorMean[:, None]
@@ -563,9 +567,10 @@ def initial_particles(rf, S0, N, rng, pruning, replicate_bugs=False, mm=np.matmu
     if ((rf.order == 3 or np.any(rf.StateVectorMean != rf.state_variables_steady_state))
             and dynare_bug("particle-pruned-initial-state", replicate_bugs)):
         return X, rf.pruned_initial(X)
-    first = dev + ss
+    first = dev + (ss if rf.first_order_mean is None else rf.first_order_mean[:, None])
     if rf.order == 3:
-        return X, np.concatenate([first, np.tile(rf.StateVectorMean[:, None], (1, N)), np.tile(ss, (1, N))])
+        second = rf.StateVectorMean if rf.first_order_mean is None else rf.StateVectorMean - (rf.first_order_mean - rf.state_variables_steady_state)
+        return X, np.concatenate([first, np.tile(second[:, None], (1, N)), np.tile(ss, (1, N))])
     return X, first
 
 

@@ -27,7 +27,7 @@ from . import obc_options as _op
 from . import occbin_filter as _of
 from . import occbin_ppf as _ppf
 from .dynare_bugs import dynare_bug
-from .estimation import Estimation, EstimationError, _Rejected
+from .estimation import Estimation, EstimationError, _Rejected, note_unused_lik_init
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
 from .steady import SteadyStateError
@@ -231,6 +231,7 @@ class OccbinEstimation(Estimation):
                            UserWarning)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
+            note_unused_lik_init(o, "OccBin's inversion filter", "it starts from a given state")
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
             mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
             if np.any(self._H0 != 0) or self._groups["vn"]:
@@ -451,7 +452,7 @@ class OccbinEstimation(Estimation):
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options, solver=solver, check=False,
-                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
+                                       initial_state=_of.period0_state(self.model, ob.ys, ob.params), **self._rng_kw())
             ivf.occbin = ob
             self._took(ivf, "inversion filter")
             if ivf.error_code:
@@ -770,7 +771,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
             mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
                                    solver=self._news_solver(ob), check=False,
-                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params, "the inversion filter"), **self._rng_kw())
+                                   initial_state=_of.period0_state(self.model, ob.ys, ob.params), **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)

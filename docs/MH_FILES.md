@@ -45,7 +45,43 @@ memory ran out. The run then stops with a message that says so (it used to wait 
   `recover=est.stopped_chains` (or the file's name) gives the result of a run without the stop.
 
 To use less memory, run the chains one after the other: `parallel_workers=1`, or the environment variable `PYDYN_PARALLEL=0`. The samplers that evaluate many points at a time (`hssmc`,
-`dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning. The slice sampler runs in one process.
+`dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning.
+
+Chains also run one after the other, with the numbers of a serial run, where a chain depends on the ones before it: discretionary policy,
+`lyapunov=fixed_point`, a `.m` steady state file with persistent variables or random numbers, and, without `rng='octave'`,
+`nonlinear_filter_initialization=2` (and the inversion filter under `replicate_dynare_bugs`). Earlier versions ran these in processes: see below. Warnings
+raised in the processes of the chains are issued again by the call itself.
+
+Code of your own that pydyn cannot look into (a Python `steady_state_fn`, external functions, a prior restrictions file) does not stop the chains from
+running side by side. If it keeps something from one call to the next, use `parallel_workers=1`.
+
+Numbers from earlier versions with two or more chains in processes (by default: chains times draws of 2000 or more), against a serial run (measured
+on small test models):
+`nonlinear_filter_initialization=2` without `rng='octave'` (not `.mod` runs): the second and later chains differ (60 draws: log posteriors by up to 1.7,
+parameters by up to 1.4 posterior standard deviations);
+discretionary policy: log posteriors differ by up to about 1e-5 with the random-walk sampler (same draws in 1000); the tailored sampler's chains differ
+(12 draws: log posteriors by up to 0.8), because its block optimiser magnifies the solver's tolerance;
+`lyapunov=fixed_point`: log posteriors differ by up to 5e-9, same draws;
+Ramsey model without `lyapunov=fixed_point`: no difference found.
+
+## The slice sampler called from Python
+
+`est.sample(method='slice', ...)`:
+
+* **Start.** `mode=` starts there: one chain at the mode, several drawn around it with `cov=` (else what `jumping_covariance` selects, by default the inverse
+  Hessian of the mode object), as with `slice_initialize_with_mode`. Several chains with no covariance stop with a message. Without `mode=` and `x0=` the
+  chains start as Dynare's (prior mode; several chains from prior draws) and a warning gives the log posterior there. Dynare's start is also kept with
+  `rng='octave'`, in the exact mode, where the sampler options say `slice_initialize_with_mode` 0, and in runs of `.mod` files; a direct call that passes
+  `mode=` is told so.
+* **Rotated slice.** Directions and widths come from `rotation=`, else `cov=`, else the inverse Hessian of the mode object (runs of `.mod` files: only as
+  Dynare).
+* **`prior_trunc=0`** is replaced by 1e-10 for the call, with a message (as `dynare_estimation_init.m`); the object's options stay.
+* **Arguments without effect** (`jscale`, `jumping_covariance`, `init_scale_factor`, `cov`, `rotation`, `optimizer`, ...) are named in a warning.
+* **Several chains** run in forked processes when the run is long enough (about 2000 evaluations of the posterior in all) or `parallel_workers` asks for
+  them; the numbers are those of a serial run, and `recover=` / `mh_recover` work as above. They run one after the other where a chain depends on the one
+  before: a likelihood with state (discretion, Ramsey with `lyapunov_fp`, user code pydyn cannot see), recorded random numbers, and `use_prior_draws` with
+  `rng='octave'` or the exact mode and gamma, beta, inverse gamma or Weibull priors (one generator for all chains). With numpy random numbers every chain
+  has its own generator for those priors, so runs that draw from them (`use_prior_draws`, a stuck chain) differ from earlier pydyn versions.
 
 ## Sandbox
 

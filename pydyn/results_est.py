@@ -1211,7 +1211,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: the seed {seed} of the random generators is not an integer in [0, 2^32 - 1)")
         from . import posterior as _post
         from . import samplers
-        kw = {}
+        kw = {"dynare_start": True}           # the slice sampler starts where Dynare's does, although mode= is passed
         kind = est.options.get("mcmc_jumping_covariance")
         if isinstance(kind, str) and kind not in ("hessian", "prior_variance", "identity_matrix"):
             # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it; pydyn only with replicate_dynare_bugs)
@@ -1736,7 +1736,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
-        after the chains.  With observation_trends, heteroskedastic_filter or endogenous_prior (pydyn's extensions) that is said
+        after the chains.  With observation_trends, heteroskedastic_filter, endogenous_prior or filter_initial_state (pydyn's extensions) that is said
         before the run starts."""
         ext = est.extensions
         if not ext:

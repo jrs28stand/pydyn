@@ -21,7 +21,7 @@ from scipy.special import gammaln, log_ndtr
 
 from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
-from .enkf import Draws, _shock_basis, sym_root
+from .enkf import Draws, _shock_basis, cov_root
 from . import obc_kernel as _ok
 from .obc_ahead import Ahead
 from .obc import OBCError
@@ -624,10 +624,12 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     gap = int(seen[0])                                                            # periods without data before the first observation
     o = np.flatnonzero(np.isfinite(Y[:, gap]))
     p, y, Ho = o.size, Y[o, gap], H[np.ix_(o, o)]
-    root, first, F, G, scale = sym_root(h.Sigma), trans.first_periods(), h.ghxs, h.ghus, trans.initial_scale
+    root, first, F, G, scale = cov_root(h.Sigma), trans.first_periods(), h.ghxs, h.ghus, trans.initial_scale
     m, a0 = trans.start_mean()[h.ov], np.zeros(n)
     if getattr(trans, "shift", None) is not None:                                 # filter_initial_state
         a0[h.ist] = trans.shift[h.ov[h.ist]]
+        if trans.shift2 is not None:
+            a0[h.ist] += trans.shift2[h.ov[h.ist]]
     r = rows[o] - (trans.blocks - 1) * n
     gu = h.ghu @ root
     late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later
@@ -635,11 +637,11 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     cov, added = scale ** 2 * (h.ghx @ trans.P0s @ h.ghx.T + gu @ gu.T), np.zeros((n, n))
     Q1, root1, SigS = h.Sigma, root, h.SigS                                       # of the first period with data
     if Qs is not None:
-        Q1, root1 = Qs[gap], sym_root(Qs[gap])
+        Q1, root1 = Qs[gap], cov_root(Qs[gap])
         SigS = h.ghus @ Q1 @ h.ghus.T
     for t in range(gap):
         a0 = h.ghx @ a0[h.ist]
-        g1 = gu if Qs is None else h.ghu @ sym_root(Qs[t])
+        g1 = gu if Qs is None else h.ghu @ cov_root(Qs[t])
         cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + g1 @ g1.T for x in (cov, added))
     now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + SigS
     comps, X, U = [], [], []
@@ -687,7 +689,7 @@ def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None, Qs=None):
     for t in range(first - 2, -1, -1):
         S[t] = D @ (G @ root)
         D = D @ F
-    S0 = D @ sym_root(trans.P0s)
+    S0 = D @ cov_root(trans.P0s)
     cross = S0 @ S0.T + sum(s @ s.T for s in S)
     fit = S0 @ draws.initial(S0.shape[1])
     for t in range(first):
@@ -773,7 +775,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     if Qs is not None:                                                            # the same number of columns in every period, zeros at the end
         made = {}
         for Q in Qs:
-            made.setdefault(id(Q), (len(made), _shock_basis(sym_root(Q))))
+            made.setdefault(id(Q), (len(made), _shock_basis(cov_root(Q))))
         k = max(b.shape[1] for _, b in made.values())
         made = {i: (j, np.hstack([b, np.zeros((b.shape[0], k - b.shape[1]))])) for i, (j, b) in made.items()}
         basis = [made[id(Q)] for Q in Qs]

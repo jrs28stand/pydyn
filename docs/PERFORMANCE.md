@@ -215,7 +215,8 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
 - **`parallel_workers`** (pydyn extension; exact).
   - Independent MCMC chains (RWMH, independent MH, TaRB) run in forked processes on Linux, in both `Estimation.sample` and `samplers.sample`.
   - Each chain's random numbers are its own. The final generator states are copied back, so Dynare's stream continues identically after the chains.
-  - Slice sampling stays sequential, because its prior draws share one generator across chains.
+  - Slice chains run in processes too (threshold: estimated evaluations, 7 per parameter and draw, rather than draws); exceptions and the start of a
+    Python call: `docs/MH_FILES.md`, "The slice sampler called from Python". Speed-up not measured.
   - If the process of a chain dies (nearly always because the machine ran out of memory), the call stops with a message and all draws made so far are kept: `docs/MH_FILES.md`, "When a chain's process dies".
   - 1.9× with 2 chains on 2 cores. `parallel_workers=1` or `PYDYN_PARALLEL=0` runs everything in one process.
   - With 2 or more, the figure files of one statement (`nograph=False`) are drawn by as many forked processes as well (IRFs, decompositions, priors and posteriors, smoothed variables, ...). Files, warnings and their order do not change. Not automatic: without `parallel_workers` figures are drawn one after the other.

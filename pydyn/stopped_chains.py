@@ -14,12 +14,14 @@ import mmap
 import os
 import tempfile
 import time
+import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from ._parallel import WorkerDied, how_it_ended, map_forked
+from ._parallel import ParallelFallbackWarning, WorkerDied, how_it_ended, map_forked
 from .estimation import EstimationError
 
 EVERY = 0.2                 # seconds between two records of a chain
@@ -55,11 +57,11 @@ class Record:
 
     def __init__(self, replic, n, snaps=0):
         self.replic, self.n, self.snaps = replic, n, snaps
-        sizes = [16, 2 * 24, 2 * _STATE, 8 * replic * (n + 3), 8 * snaps * 1251]
+        sizes = [16, 2 * 32, 2 * _STATE, 8 * replic * (n + 3), 8 * snaps * 1251]
         self._map = mmap.mmap(-1, sum(sizes))
         at = np.cumsum([0] + sizes)
         self.head = np.frombuffer(self._map, np.int64, 2, at[0])
-        self.info = np.frombuffer(self._map, np.int64, 6, at[1]).reshape(2, 3)            # draws, bytes of the state, states kept for the files
+        self.info = np.frombuffer(self._map, np.int64, 8, at[1]).reshape(2, 4)    # draws, bytes of the state, states kept for the files, flag
         self.state = np.frombuffer(self._map, np.uint8, 2 * _STATE, at[2]).reshape(2, _STATE)
         self.data = np.frombuffer(self._map, float, replic * (n + 3), at[3]).reshape(replic, n + 3)
         self.snap = np.frombuffer(self._map, float, snaps * 1251, at[4]).reshape(snaps, 1251)
@@ -68,7 +70,7 @@ class Record:
     def due(self) -> bool:
         return time.perf_counter() >= self._next
 
-    def save(self, done, draws, logpo, acc, neval, state, snap=None):
+    def save(self, done, draws, logpo, acc, neval, state, snap=None, flag=True):
         """The first ``done`` draws of the chain; ``state``: of the random numbers after them."""
         d, a = self.data, self._done
         d[a:done, :self.n], d[a:done, self.n], d[a:done, self.n + 1] = draws[a:done], logpo[a:done], acc[a:done]
@@ -79,16 +81,16 @@ class Record:
         b = pack(state)
         slot = 1 - int(self.head[0])                  # the other one stays valid if the process dies here
         self.state[slot, :len(b)] = np.frombuffer(b, np.uint8)
-        self.info[slot] = done, len(b), k
+        self.info[slot] = done, len(b), k, bool(flag)
         self.head[0] = slot
         self._done, self._next = done, time.perf_counter() + EVERY
 
     def read(self):
         slot = int(self.head[0])
-        done, nb, k = (int(v) for v in self.info[slot])
+        done, nb, k, flag = (int(v) for v in self.info[slot])
         d = self.data[:done].copy()
         return dict(draws=d[:, :self.n], log_posterior=d[:, self.n], accepted=d[:, self.n + 1], neval=d[:, self.n + 2],
-                    state=self.state[slot, :nb].tobytes(), snap=self.snap[:k].copy())
+                    state=self.state[slot, :nb].tobytes(), snap=self.snap[:k].copy(), flag=flag)
 
 
 # ------------------------------------------------------------------------------------------------ what is kept
@@ -137,6 +139,8 @@ class StoppedChains:
             chains.append(dict(draws=np.asarray(d[f"draws_{j}"], float).reshape(-1, n), state=text(f"state_{j}"),
                                snap=np.asarray(d[f"snap_{j}"], float).reshape(-1, 1251),
                                **{k: np.asarray(d[f"{k}_{j}"], float).ravel() for k in ("log_posterior", "accepted", "neval")}))
+            if f"flag_{j}" in d:                                 # the slice sampler's use_prior_draws of the chain
+                chains[-1]["flag"] = int(np.ravel(d[f"flag_{j}"])[0])
         chol = np.asarray(d["proposal_chol"], float)
         return cls(names, method, int(np.ravel(d["replic"])[0]), seed, np.asarray(d["starts"], float).reshape(nb, n),
                    np.asarray(d["start_log_posterior"], float).ravel(), chol.reshape(n, n) if chol.size else None,
@@ -190,15 +194,92 @@ def _write(st, save):
     return None
 
 
-def run(est, chain, nblocks, workers, make_stopped, save=None, snaps=None):
+_KEEPS_STATE = re.compile(r"\b(rand|randn|randi|randperm|randg|rng|set_dynare_seed|persistent|assignin)\b")
+
+
+def _steady_state_file_keeps_state(model):
+    """Whether the .m steady state file in use, or a file beside it that it names, has persistent variables or random numbers."""
+    f = getattr(model, "steady_state_file", None) if model.steady_state_model is None and model.steady_state_fn is None else None
+    todo, done = [] if f is None else [f], set()
+    while todo:
+        f = todo.pop()
+        done.add(f)
+        try:
+            text = re.sub(r"%[^\n]*", "", f.read_text(errors="replace"))
+        except OSError:
+            continue
+        if _KEEPS_STATE.search(text):
+            return True
+        words = set(re.findall(r"[A-Za-z_]\w*", text))
+        todo += [g for g in f.parent.glob("*.m") if g.stem in words and g not in done]
+    return False
+
+
+def carried_between_chains(est, own_streams=False):
+    """Why a chain's numbers depend on the chains run before it, or None.  ``own_streams``: every chain's generator stands for Dynare's global
+    stream while it runs (rng='octave'), so what the likelihood draws from that stream is the chain's own.
+
+    Only what is known to keep state counts. Code that pydyn cannot look into (a Python ``steady_state_fn``, external functions, a prior
+    restrictions file) does not stop chains from running side by side, as in Dynare, whose parallel chains are processes of their own."""
+    from . import optimal_policy
+    if optimal_policy.is_discretionary(est.model):
+        return "the objective depends on the evaluations before it (discretionary_policy_1.m starts each solution from the previous one)"
+    if est.options.get("lyapunov_fp"):
+        return "the objective depends on the evaluations before it (lyapunov_symm.m's fixed point starts from the previous solution)"
+    if _steady_state_file_keeps_state(est.model):
+        return "the steady state file has persistent variables or draws random numbers"
+    if own_streams:
+        return None
+    if getattr(getattr(est, "particle", None), "initialization", None) == 2:
+        return "nonlinear_filter_initialization=2 draws the initial particles from one random stream, which every evaluation moves on"
+    if (getattr(est, "global_rng", None) is not None and getattr(est.model, "_replicate_dynare_bugs", False)
+            and getattr(est, "uses_inversion_filter", lambda: False)()):
+        return "the inversion filter draws from Dynare's global random stream under replicate_dynare_bugs"
+    return None
+
+
+def _noting_warnings(est, chain, j, record):
+    """``chain(j, record)`` in a worker process, with what would be lost there: its warnings and the Dynare bugs it has reported."""
+    from . import dynare_bugs
+    with warnings.catch_warnings(record=True) as said:       # the filters in force stay
+        out = chain(j, record)
+    state = dynare_bugs._CURRENT.get()
+    return (out, [(str(w.message), w.category, w.filename, w.lineno) for w in said],
+            set(getattr(est.model, "_dynare_bug_seen", ())), set() if state is None else set(state.seen))
+
+
+def _pass_on(est, results):
+    """The warnings of the workers, issued here (each text once), and the chains' results."""
+    from . import dynare_bugs
+    state, given = dynare_bugs._CURRENT.get(), set()
+    for _, said, bugs, run_seen in results:
+        for text, category, filename, lineno in said:
+            if (text, category) not in given:
+                given.add((text, category))
+                warnings.warn_explicit(text, category, filename, lineno)
+        if hasattr(est.model, "_dynare_bug_seen"):
+            est.model._dynare_bug_seen |= bugs
+        if state is not None:
+            state.seen |= run_seen
+    return [r[0] for r in results]
+
+
+def run(est, chain, nblocks, workers, make_stopped, save=None, snaps=None, own_streams=False):
     """``[chain(j, record) for j in range(nblocks)]`` in ``workers`` processes; ``record`` is None without processes.  ``make_stopped(chains)``: the
     :class:`StoppedChains` when a process dies.  ``snaps[j]``: states of the random numbers that chain ``j`` keeps for Dynare's files."""
+    if workers > 1 and nblocks > 1:
+        why = carried_between_chains(est, own_streams)
+        if why is not None:
+            workers = 1
+            if (est.parallel_workers or 1) > 1:
+                warnings.warn(f"the chains run one after the other: {why}. The numbers are those of a serial run",
+                              ParallelFallbackWarning, stacklevel=3)
     if workers <= 1 or nblocks <= 1:
         return [chain(j, None) for j in range(nblocks)]
     first = make_stopped([])
     records = [Record(first.replic, len(first.names), 0 if snaps is None else len(snaps[j])) for j in range(nblocks)]
     try:
-        return map_forked(lambda j: chain(j, records[j]), range(nblocks), workers)
+        return _pass_on(est, map_forked(lambda j: _noting_warnings(est, chain, j, records[j]), range(nblocks), workers))
     except WorkerDied as exc:
         died = exc
     st = make_stopped([r.read() for r in records])
