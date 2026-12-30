@@ -83,7 +83,7 @@ def test_partial_information_names_drop_and_replic(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------ the particle and ensemble filters for a bound
-def bound(tmp_path, filt="particle", pre="", opt=""):
+def bound(tmp_path, filt="particle", pre="", opt="", run="mode_compute=0, cova_compute=0, mh_replic=0"):
     """(the run, its messages) of estimation at given values with obc_filter=filt"""
     from scipy.io import savemat
     r, x, w, c, y = np.random.default_rng(3), 2.0, 1.0, [], []
@@ -105,12 +105,12 @@ varobs c y; estimated_params; rho, 0.8, uniform_pdf, , , 0.6, 0.95; end;
 occbin_setup; options_.occbin.smoother.plot=false;
 {choose}
 {pre}
-estimation(datafile=d, nograph, mode_compute=0, cova_compute=0, mh_replic=0{opt});
+estimation(datafile=d, nograph, {run}{opt});
 """)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
-    return out, [str(w.message) for w in seen if "not used" in str(w.message) or "simulations only" in str(w.message)]
+    return out, [str(w.message) for w in seen if "not used" in str(w.message) or "simulations only" in str(w.message) or "has no smoother" in str(w.message)]
 
 
 @pytest.mark.parametrize("filt", ["particle", "enkf"])
@@ -168,3 +168,29 @@ def test_estimated_initial_states_name_the_replaced_start(tmp_path):
     assert sliced(tmp_path, base)[1] == []
     said = sliced(tmp_path, base + ", lik_init=4")[1]
     assert any(t.startswith("lik_init = 4: not used") for t in said), said
+
+
+@pytest.mark.parametrize("run, asked", [
+    ("mode_compute=4, mh_replic=0", ""),
+    ("mode_compute=4, mh_replic=0, smoother, filtered_vars", "(smoother, filtered_vars"),
+    ("mode_compute=4, mh_replic=20, mh_nblocks=1, smoother", "(smoother asked for)"),
+    ("mode_compute=0, cova_compute=0, mh_replic=0, smoother", "(smoother asked for)"),
+])
+def test_particle_filter_for_a_bound_keeps_the_estimation_and_says_what_is_missing(tmp_path, run, asked):
+    out, said = bound(tmp_path, run=run)
+    assert any("has no smoother" in t and asked in t for t in said), said
+    assert "SmoothedVariables" not in out.oo_
+    if "mode_compute=4" in run:
+        assert np.isfinite(out.oo_["posterior_mode"]["parameters"]["rho"])
+
+
+@pytest.mark.parametrize("filt", ["particle", "enkf"])
+@pytest.mark.parametrize("run", ["mode_compute=4, mh_replic=0, forecast=3", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3"])
+def test_occbin_forecast_is_refused_before_the_mode_search(tmp_path, filt, run, monkeypatch):
+    from pydyn.occbin_estimation import OccbinEstimation
+
+    def searched(*args, **kwargs):
+        raise AssertionError("the mode search ran")
+    monkeypatch.setattr(OccbinEstimation, "mode", searched)
+    with pytest.raises(ResultsError, match="forecasts of an OccBin model are not supported"):
+        bound(tmp_path, filt, run=run)

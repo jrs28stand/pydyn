@@ -842,6 +842,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # check_mode_file.m: xparam1 is the file's; these samplers compute no mode, so oo_ gets none
                     est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
+                if h_fc > 0 and not particle:
+                    self._refuse_forecast_that_would_fail(est, searches=str(est.options["mode_compute"]) != "0"
+                                                          or bool(est.options["mode_file"]) or smc or dime or slice_prior,
+                                                          chains=mh_replic > 0 or smc or dime or bool(self.opt_flag("load_mh_file")))
                 self._attach_prior_restrictions(est)
                 if getattr(m, "occbin_constraints", None) and not particle and str(est.options["mode_compute"]) == "0" \
                         and not ((mh_replic > 0 or smc or dime or self.opt_flag("load_mh_file")) and est.prior.is_bayesian):
@@ -1046,9 +1050,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_occbin_ppf(est)
             self._install_dataset_objects()
             return
-        posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
-                                              or self.opt_flag("filtered_vars") or h_fc > 0)
-        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # pydyn's particle filter for a bound has no smoother: the run ends with what it has (the mode search and the chains are
+        # not thrown away for it) and says what is missing
+        no_smoother = getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter
+        posterior_stats = not no_smoother and mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
+                                                                 or self.opt_flag("filtered_vars") or h_fc > 0)
+        bayes_smoother = not no_smoother and mc is not None and self.opt_flag("smoother") and not dime
         # an SMC sampler leaves mh_replic=0, so Dynare runs the classical smoother (and forecasts.run) after the posterior one and
         # overwrites its results
         if bayes_smoother and smc and dynare_bug("smc-smoother-overwritten", getattr(self.model, "_replicate_dynare_bugs", False),
@@ -1056,7 +1063,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             bayes_smoother = False
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
-        if bayes_smoother or (early and not self.opt_flag("smoother")):
+        if no_smoother:
+            if not (early and not self.opt_flag("smoother")):
+                self._warn_no_bound_smoother()
+            self._partial_dr(old_dr)
+        elif bayes_smoother or (early and not self.opt_flag("smoother")):
             # no classical smoother (dynare_estimation_1.m): nothing recomputes oo_.dr, which keeps what the commands
             # before estimation left, plus the state-space ordering of dynare_estimation_init
             self._partial_dr(old_dr)
@@ -1748,6 +1759,30 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                        "says nothing: nothing is written to oo_ for it. For these results estimate at order=1; for smoothed states "
                        "at order 2 use the ensemble smoother (pydyn.nonlinear_estimation.NonlinearEstimation with "
                        "filter_algorithm='enkf', then .smoother(theta)).", UserWarning)
+
+    def _warn_no_bound_smoother(self):
+        """obc_filter='particle' has no smoother: what a run of estimation therefore does not compute."""
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother")), ("filtered_vars", self.opt_flag("filtered_vars")),
+                                 ("filter_step_ahead", bool(self.opt("filter_step_ahead"))),
+                                 ("smoother_redux", self.opt_flag("smoother_redux"))) if on]
+        from .dynare_bugs import warn_outer
+        warn_outer("estimation: obc_filter='particle' has no smoother" + (f" ({', '.join(asked)} asked for)" if asked else "")
+                   + ": the run finishes without the smoothed and filtered variables and shocks (oo_.SmoothedVariables, "
+                   "SmoothedShocks, UpdatedVariables, FilteredVariables). The other results are not affected. For "
+                   "smoothed values use obc_filter='enkf'; OccbinEstimation(obc_filter='particle').run_filter(theta).filtered "
+                   "holds the filtered means.", UserWarning)
+
+    def _refuse_forecast_that_would_fail(self, est, searches, chains):
+        """A forecast that pydyn cannot make is refused here, not after the mode search and the chains.  ``searches``: the run
+        computes a mode or a sample (without that, dynare_estimation_1.m returns before the forecast unless smoother is set)."""
+        R = _R()
+        if not (searches or chains or self.opt_flag("smoother")):
+            return
+        if getattr(self.model, "occbin_constraints", None):
+            raise R.ResultsError("estimation: forecasts of an OccBin model are not supported by pydyn.dynare() (the linear "
+                                 "forecast would ignore occbin_constraints); leave the forecast option out")
+        if not chains and (not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information")):
+            raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
 
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
