@@ -1,2 +1,10 @@
 data from the GRID solution, NETWORK in the ensemble filter
  e (20 sets) median estimate / truth: GAMMAC 1.01 RHO 1.01 RHOM 0.94 M 0.98 su 1.00 sv 0.92 sm 1.03 | typical error 6% | rmse GAMMAC 12% | ll above truth 4 | coverage 0.91
+data from the GRID solution
+ b (20 sets) median estimate / truth: GAMMAC 1.29 RHO 1.01 RHOM 1.27 M 0.92 su 0.95 sv 1.03 sm 0.72 | typical error 11% | rmse GAMMAC 59% | ll above truth 69 | coverage 0.61
+ e (20 sets) median estimate / truth: GAMMAC 1.53 RHO 0.98 RHOM 1.05 M 0.94 su 1.01 sv 0.98 sm 0.93 | typical error 7% | rmse GAMMAC 54% | ll above truth 39 | coverage 0.79
+ d (2 sets) median estimate / truth: GAMMAC 1.08 RHO 0.94 RHOM 1.22 M 0.88 su 1.00 sv 1.07 sm 0.86 | typical error 8% | rmse GAMMAC 19% | ll above truth 109 | coverage 0.50
+data from pydyn's own order-2 solution (the study)
+ b (20 sets) median estimate / truth: GAMMAC 0.78 RHO 1.01 RHOM 1.12 M 0.98 su 0.98 sv 1.04 sm 0.82 | typical error 7% | rmse GAMMAC 28% | ll above truth 20 | coverage 0.69
+ e (20 sets) median estimate / truth: GAMMAC 0.95 RHO 0.99 RHOM 1.06 M 0.99 su 0.99 sv 0.91 sm 0.90 | typical error 5% | rmse GAMMAC 14% | ll above truth 3 | coverage 0.94
+ d (20 sets) median estimate / truth: GAMMAC 0.95 RHO 0.99 RHOM 1.02 M 0.99 su 0.99 sv 0.93 sm 0.96 | typical error 4% | rmse GAMMAC 11% | ll above truth 3 | coverage 0.97
