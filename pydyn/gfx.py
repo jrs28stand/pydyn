@@ -128,10 +128,12 @@ class Ledger:
 
 
 class Figure:
-    __slots__ = ("name", "calls", "saved", "formats", "suptitle")
+    """``size``: in inches; ``strip``: the height at the bottom, as a part of the figure's, that the panels leave to a legend with
+    ``axes`` of its own."""
+    __slots__ = ("name", "calls", "saved", "formats", "suptitle", "size", "strip")
 
-    def __init__(self, name=None):
-        self.name = name
+    def __init__(self, name=None, size=(8, 6), strip=None):
+        self.name, self.size, self.strip = name, size, strip
         self.calls = []
         self.saved = None
         self.formats = None
@@ -155,10 +157,11 @@ class Gfx:
         self._workers = 1
 
     # ---------------------------------------------------------------- recording
-    def figure(self, name=None):
+    def figure(self, name=None, **kw):
+        """``kw``: ``size`` and ``strip`` of :class:`Figure`."""
         if not self.enabled:
             return None
-        self._cur = Figure(name)
+        self._cur = Figure(name, **kw)
         self.figures.append(self._cur)
         return self._cur
 
@@ -177,7 +180,7 @@ class Gfx:
         self._rec("plot", None if x is None else np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), fmt, **kw)
 
     def bar(self, x, y, **kw):
-        """``colours``/``hatches``: of the series of a stacked bar chart, when not the default ones."""
+        """``colours``/``hatches``: of the series of a stacked bar chart, when not the default ones; ``width``: of its bars."""
         self._rec("bar", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
     def image(self, z, clim):
@@ -226,6 +229,12 @@ class Gfx:
     def set_xlim(self, lim):
         """``set(ax, 'xlim', lim)``: not a call Dynare's comparable record keeps."""
         self._rec("set_xlim", np.array(lim, float, ndmin=1))
+
+    def set_ylim(self, lim):
+        self._rec("set_ylim", np.array(lim, float, ndmin=1))
+
+    def set_xticks(self, at):
+        self._rec("set_xticks", np.array(at, float, ndmin=1))
 
     def axes(self, position):
         """``axes('Position', pos)``: a new set of axes at ``pos`` (normalised figure units)."""
@@ -404,7 +413,7 @@ class Gfx:
         import matplotlib
         matplotlib.use("Agg", force=False)
         import matplotlib.pyplot as plt
-        mf = plt.figure(figsize=(8, 6))
+        mf = plt.figure(figsize=fig.size)
         if fig.name:
             mf.suptitle(fig.name, fontsize=9)
         ax = None
@@ -460,7 +469,7 @@ class Gfx:
                             look = {"color": ax._get_patches_for_fill.get_next_color() if "colours" not in kw else kw["colours"][j]}
                             if "colours" in kw and kw["hatches"][j]:
                                 look.update(hatch=kw["hatches"][j], edgecolor="white")
-                            bars(ax, x, col, 0.8, bottom, **look)
+                            bars(ax, x, col, kw.get("width", 0.8), bottom, **look)
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
@@ -530,7 +539,10 @@ class Gfx:
                     lim = a[0]
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_xlim(lim)
-                elif kind == "ylim":
+                elif kind == "set_xticks":
+                    ax.set_xticks(a[0])
+                    ax.tick_params(axis="x", labelsize=8, labelrotation=90 if len(a[0]) > 4 else 0)
+                elif kind in ("ylim", "set_ylim"):
                     lim = a[0]
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_ylim(lim)
@@ -540,10 +552,12 @@ class Gfx:
             lo, hi = ax.get_xlim()
             ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
             ax.set_xlim(lo, hi)
-        if not any(c[0] == "axes" for c in fig.calls):
+        if fig.strip is not None or not any(c[0] == "axes" for c in fig.calls):
             from ._mplfast import ticks_once
-            with ticks_once(mf):
-                mf.tight_layout(rect=(0, 0, 1, 0.95) if fig.name else None)
+            with ticks_once(mf), warnings.catch_warnings():
+                if fig.strip is not None:                 # (the legend's axes are left out of the layout, and matplotlib says so)
+                    warnings.filterwarnings("ignore", message=".*not compatible with tight_layout")
+                mf.tight_layout(rect=(0, fig.strip or 0, 1, 0.95 if fig.name else 1))
         return mf
 
 

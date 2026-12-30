@@ -1403,6 +1403,11 @@ class _Core(CommandsMixin):
             self.write_options(st.get("options"))
         if kind in ("irf_calibration", "moment_calibration"):
             self._declare_calibration(st)
+        if kind == "shock_groups":                     # ShockGroupsStatement::writeOutput
+            for i, g in enumerate(st.get("groups") or [], 1):
+                at = f"shock_groups.{st.get('name') or 'default'}.group{i}"
+                self.set_M(at + ".label", str(g["group_name"]))
+                self.set_M(at + ".shocks", cellstr(g["shocks"], column=False))
         if kind == "set_time":
             d = _dates.Date.parse(st["period"])
             self.set_options("initial_period", _ml.DatesV(d.freq, [d.time]))
