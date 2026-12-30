@@ -217,7 +217,7 @@ def pages():
 def test_pages_drawn_in_the_same_axes(tmp_path, monkeypatch):
     """The pictures are those of new axes for every figure, whatever the page before held."""
     from PIL import Image
-    made = []
+    made, before = [], plt.get_fignums()
     for reuse in (True, False):
         g = pages()
         if not reuse:
@@ -229,7 +229,7 @@ def test_pages_drawn_in_the_same_axes(tmp_path, monkeypatch):
                 g._write_files(fig, [str(tmp_path / f"{reuse}{k}.png")])
         made.append(len(new))
         g.release()
-    assert made == [2, 6] and not plt.get_fignums()
+    assert made == [2, 6] and plt.get_fignums() == before
     for k in range(6):
         a, b = (np.asarray(Image.open(tmp_path / f"{reuse}{k}.png")) for reuse in (True, False))
         np.testing.assert_array_equal(a, b, err_msg=str(k))
