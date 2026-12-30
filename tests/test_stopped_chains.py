@@ -136,7 +136,7 @@ def test_file_without_save_and_loaded_chains(problem, two, monkeypatch, tmp_path
 def test_other_samplers_refuse_recover(problem):
     est, kw = _est(problem)
     with pytest.raises(Exception, match="recover: only"):
-        est.sample(method="slice", recover="x.npz", replic=5)
+        est.sample(method="hssmc", recover="x.npz", replic=5)
 
 
 EST = ("estimation(order=1, datafile='fsdat_simul', nobs=192, mode_compute=0, mode_file='mode_in', loglinear, %s mh_replic=%d, "

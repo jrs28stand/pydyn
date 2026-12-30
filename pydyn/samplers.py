@@ -570,12 +570,16 @@ def _pure(est):
     return type(est) in (Estimation, OccbinEstimation) and est._parallel_blocker() is None
 
 
+def _fixed_function(est):
+    """Whether the likelihood gives the same number for the same parameters whichever process evaluates it, and whenever."""
+    from .nonlinear_estimation import NonlinearEstimation
+    return _pure(est) or (type(est) is NonlinearEstimation and est._parallel_blocker() is None and est.particle.initialization != 2)
+
+
 def _point_workers(est, evaluations, r):
     """Processes for the evaluations of one step of a sampler (dime_mcmc, hssmc, online): ``parallel_workers`` (None: every core when the run has 5000
     evaluations or more; 1: none).  One where the kernel is not a fixed function of the parameters, or the random source cannot go back."""
-    from .nonlinear_estimation import NonlinearEstimation
-    fixed = _pure(est) or (type(est) is NonlinearEstimation and est._parallel_blocker() is None and est.particle.initialization != 2)
-    if not fixed or type(r) not in (OctaveRandom, NumpyRandom):
+    if not _fixed_function(est) or type(r) not in (OctaveRandom, NumpyRandom):
         return 1
     w = est.parallel_workers
     w = (_parallel.cpu_count() if evaluations >= 5000 else 1) if w is None else int(w)
@@ -1256,7 +1260,7 @@ def rotation_from_covariance(V):
 
 
 _EXTRA_KW = {"method", "rng", "random", "sampler_options", "rotation", "optimizer", "verbose", "sampler_bounds",
-             "kernel_bounds", "states", "resume", "snapshots", "init_prev", "init_stream", "recover"}
+             "kernel_bounds", "states", "resume", "snapshots", "init_prev", "init_stream", "recover", "dynare_start"}
 
 
 def dispatch(est, kw) -> bool:
@@ -1301,12 +1305,39 @@ def _global_stream_kept_on_stop(fn):
     return inner
 
 
+class _SharedGeneratorNeeded(Exception):
+    """A slice chain in a worker process needs a draw from the one generator that all chains share (rng='octave', exact mode): the
+    chains are then run one after the other."""
+
+
+#: evaluations of the posterior per parameter and draw of the slice sampler (six to eight), and per parameter of one mode search
+#: (``maximize``): only to decide whether starting worker processes repays itself
+_SLICE_EVALUATIONS, _MAXIMIZE_EVALUATIONS = 7, 100
+
+
+@contextlib.contextmanager
+def _bounded_support(est, trunc):
+    """``prior_trunc = trunc``, with the bounds that follow from it, for one look at ``est``; everything is put back."""
+    old = est.options["prior_trunc"], est.lb, est.ub
+    try:
+        est.options["prior_trunc"] = trunc
+        plb, pub = est.prior.bounds(trunc)
+        est.lb, est.ub = np.fmax(plb, getattr(est, "user_lb", old[1])), np.fmin(pub, getattr(est, "user_ub", old[2]))
+        yield
+    finally:
+        est.options["prior_trunc"], est.lb, est.ub = old
+
+
+def _note(text):
+    warnings.warn(text, UserWarning, stacklevel=4)
+
+
 @_global_stream_kept_on_stop
 def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None, drop=None,
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,
            init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None, states=None, resume=None,
-           snapshots=None, init_prev=None, init_stream=None, recover=None):
+           snapshots=None, init_prev=None, init_stream=None, recover=None, dynare_start=False):
     """Run ``method`` (default: the ``posterior_sampling_method`` option) for an :class:`~pydyn.estimation.Estimation`.
 
     Arguments as :meth:`Estimation.sample <pydyn.estimation.Estimation.sample>`; in addition:
@@ -1351,9 +1382,27 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         placed on the parameters both runs estimate) and ``new`` (a boolean per parameter: those that start from a draw around
         the mode, as in the several-chains search of ``posterior_sampler_initialization.m``, which a single chain also uses here).
 
+    ``dynare_start``
+        set by pydyn's own runs of ``.mod`` files: the slice sampler then starts where Dynare starts even though ``mode=`` is
+        passed (below), and nothing is said about it.
+
     Starting points (``posterior_sampler_initialization.m``): with one chain the mode (the prior mode for the slice
     sampler unless ``slice_initialize_with_mode``); with several, draws around the mode as for the random-walk sampler
     (``mh_init_scale_factor``), or for the slice sampler draws from the truncated priors. ``x0`` overrides them.
+
+    The slice sampler called from Python:
+
+    * ``mode=`` starts there: one chain at the mode, several around it with the proposal covariance (``cov``, else what
+      ``jumping_covariance`` selects, by default the inverse Hessian of the mode object), as with
+      ``slice_initialize_with_mode``.  Dynare's start (prior mode, or prior draws for several chains) is kept without ``mode=``,
+      with ``rng='octave'`` or in the exact mode, and where the sampler options say ``slice_initialize_with_mode`` 0; a
+      warning then says what happens.
+    * the rotated slice (``rotated`` 1) takes its directions from ``rotation=``, else from ``cov=`` or the inverse Hessian of
+      the mode object.
+    * with ``prior_trunc=0`` the call uses 1e-10, as ``dynare_estimation_init.m``, and leaves the object's options alone.
+    * arguments without effect (``jscale``, ``jumping_covariance``, ``init_scale_factor``, ``cov``, ...) are named in a warning.
+    * several chains run in worker processes (``parallel_workers``) when the run is long enough and the numbers are those of
+      running them one after the other; ``recover=`` works as for the random-walk sampler.
     """
     from . import posterior as _post
     o = est.options
@@ -1368,13 +1417,14 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     target = o["mh_tune_jscale"] if tune_jscale is None else tune_jscale
     if target is not None and target is not False:
         if method != RWMH:
-            warnings.warn("mh_tune_jscale is only available with Random Walk Metropolis Hastings!")
+            warnings.warn(("" if tune_jscale is None else "tune_jscale= has no effect here: ")
+                          + "mh_tune_jscale is only available with Random Walk Metropolis Hastings!")
         else:
             raise NotImplementedError("mh_tune_jscale with a Student proposal or rng='octave' is not implemented")
     spec = o["posterior_sampler_options"] if sampler_options is None else sampler_options
     opts = globals()["sampler_options"](method, spec, est)
-    if recover is not None and method not in (RWMH, IMH, TARB):
-        raise SamplerError(f"recover: only the random-walk, independent and tailored Metropolis-Hastings samplers run their chains in several processes "
+    if recover is not None and method not in (RWMH, IMH, TARB, SLICE):
+        raise SamplerError(f"recover: only the random-walk, slice, independent and tailored Metropolis-Hastings samplers run their chains in several processes "
                            f"and keep stopped chains, not {method}")
     if method == "online":
         if load is not None or save is not None:
@@ -1404,10 +1454,21 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     replic = int(o["mh_replic"] if replic is None else replic)
     drop = o["mh_drop"] if drop is None else drop
     trunc = o["prior_trunc"]
+    bounded = contextlib.nullcontext
+    if method == SLICE and not trunc:
+        trunc = 1e-10                              # dynare_estimation_init.m: slice requires bounded support
+        warnings.warn("slice requires bounded support: prior_trunc=1e-10 is used for this call (as Dynare's "
+                      "dynare_estimation_init.m sets it); the estimation object keeps prior_trunc=0", UserWarning, stacklevel=3)
+
+        def bounded():
+            return _bounded_support(est, 1e-10)
     mlb, mub = est.prior.bounds(trunc) if kernel_bounds is None else (np.asarray(kernel_bounds[0], float),
                                                                        np.asarray(kernel_bounds[1], float))
-    slb, sub = (tuple(np.array(b, float) for b in est.mcmc_sampler_bounds()) if sampler_bounds is None else
-                (np.asarray(sampler_bounds[0], float), np.asarray(sampler_bounds[1], float)))   # sampler_options.bounds
+    if sampler_bounds is None:                                                           # sampler_options.bounds
+        with bounded():
+            slb, sub = (np.array(b, float) for b in est.mcmc_sampler_bounds())
+    else:
+        slb, sub = np.asarray(sampler_bounds[0], float), np.asarray(sampler_bounds[1], float)
     istates = None
     if o.get("estimate_initial_states_endogenous_prior"):
         from .init_states import InitStates
@@ -1457,7 +1518,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             return est.rejection_log_posterior(x, thr, bounds=(mlb, mub))
     rej_pen = float(opts.get("fast_likelihood_evaluation_for_rejection_penalty", 10.0))
 
-    previous = None
+    previous, asked_blocks = None, nblocks
     if load is not None:
         previous = load if hasattr(load, "draws") else _post.load_chains(load)
         if list(previous.names) != list(est.names):
@@ -1471,6 +1532,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     from . import stopped_chains as _stopped
     stopped = None if recover is None else _stopped.read(recover, est.names, method, replic, nblocks, int(seed))
     cont = previous is not None or resume is not None or stopped is not None       # chains continued from stored points
+    stored = previous is not None or resume is not None          # the same, as the run that recover= repeats saw it
     chain_rand, init_rand, gen = _sources(rng, random, seed, nblocks, 0 if previous is None else previous.draws.shape[1],
                                           states)
     init_states = [r.get_state() for r in chain_rand] if all(hasattr(r, "get_state") for r in chain_rand) else None
@@ -1487,6 +1549,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     use_mh_cov = bool(opts.get("use_mh_covariance_matrix", 0))
     kind = o["mcmc_jumping_covariance"] if jumping_covariance is None else jumping_covariance
 
+    used = set()                                  # the arguments that took part (for the warnings of the slice sampler)
+
     def mode_covariance():
         return np.asarray(cov, float) if cov is not None else _post.jumping_covariance(est, kind, inv_h)
     V = None
@@ -1497,11 +1561,23 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             opts["mode"] = _load_modes(opts["mode_files"], est)
             opts["rotated"], opts["WR"] = 1, None
         multimodal = bool(opts.get("mode"))
-        with_mode = bool(opts["slice_initialize_with_mode"]) and not cont   # reset to 0 by load_mh_file
+        with_mode = bool(opts["slice_initialize_with_mode"]) and not stored   # reset to 0 by load_mh_file
+        # mode= passed from Python starts there (at_mode), unless the call reproduces Dynare or the options say otherwise
+        dynare_like = rng == "octave" or _rl.exact()
+        written_off = not opts["slice_initialize_with_mode"] and (
+            _has_key(spec, "slice_initialize_with_mode")
+            or "slice_initialize_with_mode" in (o.get("posterior_sampler_fields") or {}))
+        at_mode = (not dynare_start and mode is not None and not with_mode and not stored and x0 is None and init_prev is None
+                   and not dynare_like and not written_off)
+        no_covariance = cov is None and inv_h is None and isinstance(kind, str) and kind == "hessian"
+        if at_mode and nblocks > 1 and no_covariance:
+            raise SamplerError(f"slice: {nblocks} chains start around mode=, and the draws of their starting points need a covariance. "
+                               "Pass cov=..., or a mode object that has inv_hessian (mode=est.mode()), or "
+                               "jumping_covariance='prior_variance', or the starting points themselves as x0= (chains x parameters)")
         if with_mode and mode is None and cov is None:
             raise SamplerError('check_posterior_sampler_options:: The option "slice_initialize_with_mode" is inconsistent '
                                "with mode_compute=0 or empty mode_file.")
-        if not with_mode and not cont:
+        if not with_mode and not stored and not at_mode:
             # dynare_estimation_1.m with mh_posterior_mode_estimation: start at the prior mode (the prior mean for
             # uniform priors and where the mode is outside the bounds); invhess is the diagonal of the prior variances
             prior_start = True
@@ -1512,23 +1588,38 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             xmode[out] = est.prior.p1[out]
         if previous is not None and use_mh_cov:
             V = _mh_covariance(previous, drop)[1]
-        elif with_mode:
+        elif with_mode or (at_mode and nblocks > 1):
             V = mode_covariance()
+            used.add("covariance")
         elif multimodal:
             var = np.asarray(est.prior.p2, float) ** 2
             var[np.isinf(var)] = 1.0
             V = np.diag(var)
         if opts["rotated"] and not multimodal:
             if rotation is not None:
+                used.add("rotation")
                 V1 = np.asarray(rotation[0], float)
                 WR = None if rotation[1] is None else np.asarray(rotation[1], float)
-            elif V is None:
-                raise SamplerError("check_posterior_sampler_options:: Rotated slice cannot start: there is no previous "
-                                   "MCMC to load (with use_mh_covariance_matrix) or the Hessian at the mode is not "
-                                   "computed (use slice_initialize_with_mode)")
             else:
-                V1, WR = rotation_from_covariance(V)
-        if not opts["rotated"] and not with_mode and not cont:
+                Vr = V
+                if previous is not None and use_mh_cov:
+                    used.add("earlier chains")
+                elif Vr is None and not dynare_start and (cov is not None or inv_h is not None or jumping_covariance is not None
+                                                          or (at_mode and not no_covariance)):
+                    # called from Python: cov= or the mode object's Hessian give the directions without slice_initialize_with_mode
+                    Vr = mode_covariance()
+                    used.add("covariance")
+                    if np.linalg.eigvalsh(0.5 * (Vr + Vr.T)).min() <= 0:
+                        raise SamplerError("rotated slice: the covariance that gives the directions (cov=, or the inverse of the "
+                                           f"Hessian at the mode) is not positive definite. {est.NOT_PD_REMEDY}")
+                if Vr is None:
+                    raise SamplerError("check_posterior_sampler_options:: Rotated slice cannot start: there is no previous "
+                                       "MCMC to load (with use_mh_covariance_matrix) or the Hessian at the mode is not "
+                                       "computed (use slice_initialize_with_mode)"
+                                       + ("" if dynare_start else ". From Python: pass cov=..., a mode object that has inv_hessian "
+                                                                   "(mode=est.mode()) or rotation=(V1, WR)"))
+                V1, WR = rotation_from_covariance(Vr)
+        if not opts["rotated"] and not with_mode and not stored and not (at_mode and nblocks > 1):
             V = None                              # invhess = []: several chains start from prior draws
     elif previous is not None and use_mh_cov and stopped is None:
         V = _mh_covariance(previous, drop)[1]
@@ -1637,6 +1728,57 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                         trial += 1
                 if not validate:
                     raise SamplerError(f"I'm unable to find a starting value for block {j + 1}.")
+    if method == SLICE and not dynare_start:
+        if at_mode and nblocks == 1 and not cont and not np.isfinite(lp0[0]):
+            raise SamplerError("slice: the log posterior is not finite at mode=; pass another starting point as mode= or x0=")
+        drawn_at_start = not cont and x0 is None and not (nblocks == 1 and init_prev is None)
+        around = drawn_at_start and d is not None
+        rotation_from_V = "covariance" in used and V1 is not None
+        covariance_used = "covariance" in used and (around or rotation_from_V)
+        start_is_mode = not stored and x0 is None and (at_mode or with_mode)
+        if stopped is None and not stored and x0 is None and not at_mode and not with_mode:
+            if mode is not None:
+                why = ("with rng='octave' or in the exact mode the sampler starts where Dynare starts" if dynare_like
+                       else "the sampler options say slice_initialize_with_mode 0" if written_off
+                       else "mh_initialize_from_previous_mcmc gives the starting points")
+                _note(f"slice: mode= is not the starting point, because {why}"
+                      + (" (its Hessian still gives the directions of the rotated slice)" if rotation_from_V and cov is None else "")
+                      + ". To start at the mode put 'slice_initialize_with_mode',1 among the sampler options, or pass x0=")
+            if mode is not None or not dynare_like:
+                values = ", ".join(f"{v:.6g}" for v in lp0)
+                where = ("from the prior mode" if nblocks == 1 and init_prev is None else
+                         "from draws from the priors" if d is None else "from draws around the prior mode")
+                how = ("" if mode is not None else
+                       ". To start at the posterior mode pass mode=est.mode()" if not dynare_like else "")
+                _note(f"slice: the chains start {where}, as in Dynare; log posterior there: {values}{how}")
+        elif mode is not None and not start_is_mode and not (cov is None and covariance_used):
+            _note("slice: mode= has no effect here: " + ("continued chains start from their stored points" if cont else
+                                                       "x0= gives the starting points"))
+        if cov is not None and not covariance_used:
+            _note("slice: cov= has no effect here: it gives the directions of the rotated slice (without rotation=) and the spread of "
+                  "several starting points around the mode, and this call has neither")
+        if jumping_covariance is not None and not (covariance_used and cov is None):
+            _note("slice: jumping_covariance= has no effect here" + (": cov= is used" if cov is not None else ""))
+        if jscale is not None and not around:
+            _note("slice: jscale= has no effect here: the slice sampler has no jumping scale (it only widens the draws of several "
+                  "starting points around the mode)")
+        if init_scale_factor is not None and not around:
+            _note("slice: init_scale_factor= has no effect here: no starting point is drawn around the mode")
+        if rotation is not None and "rotation" not in used:
+            _note("slice: rotation= has no effect here: " + ("the multimodal slice takes its directions from the modes" if opts["rotated"]
+                                                           else "the sampler options do not set rotated 1"))
+        if x0 is not None and cont:
+            _note("slice: x0= has no effect here: continued chains start from their stored points")
+    if method == SLICE and not dynare_start:
+        if optimizer is not None:
+            _note("slice: optimizer= has no effect: it is the block optimiser of the tailored random block sampler")
+        if previous is not None and asked_blocks is not None and int(asked_blocks) != nblocks:
+            _note(f"slice: nblocks= has no effect with load=: the {nblocks} stored chains are continued")
+        for name, value in (("states", states), ("snapshots", snapshots)):
+            if value is not None and not (rng == "octave" and random is None):
+                _note(f"slice: {name}= has no effect without rng='octave'")
+        if init_stream is not None and istates is None:
+            _note("slice: init_stream= has no effect: no initial states are estimated")
     # TaRB optimiser
     if method == TARB:
         optimizer = optimizer or _tarb_optimizer(est, opts)
@@ -1665,6 +1807,17 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     neval = np.empty((nblocks, replic))
     prior_flags = [bool(opts.get("use_prior_draws", False))] * nblocks
     want = [set(int(c) for c in w) for w in snapshots] if snapshots is not None else [set()] * nblocks
+    # prior draws of a slice chain (use_prior_draws, a stuck parameter, a point without a posterior): with numpy random numbers every
+    # chain and draw has its own generator for the gamma, beta, ... priors; rng='octave' and the exact mode keep the one generator
+    # that the starting points and then the chains use in turn
+    own_generators = method == SLICE and random is None and rng != "octave" and not _rl.exact()
+    needs_generator = not bool(np.all(np.isin(est.prior.shape, (3, 5)))) if method == SLICE else False
+    before_draws = 0 if previous is None else previous.draws.shape[1]
+    if own_generators:
+        entropy = int(seed) if seed is not None else int(gen.integers(2 ** 63))
+    if stopped is not None and "generator" in stopped.extra:
+        gen.bit_generator.state = stopped.extra["generator"]
+    after_starts = gen.bit_generator.state
 
     def run_chain(j, record=None):
         # one chain: its own random source, its own outputs (so chains can run in parallel processes)
@@ -1675,7 +1828,15 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         aj, nj = np.empty(replic, acc.dtype), np.empty(replic)
         x, lp = starts[j].copy(), float(lp0[j])
 
+        made = [None, None]                        # (draw number, its generator)
+
         def pdraw(r=r):
+            if own_generators:
+                if made[0] != t:
+                    made[:] = t, np.random.default_rng(np.random.SeedSequence([entropy, 0x51CE, j, before_draws + t]))
+                return prior_draw(est.prior, mlb, mub, r, made[1])
+            if method == SLICE and needs_generator and record is not None:
+                raise _SharedGeneratorNeeded("a slice chain needs the generator that all chains share")
             return prior_draw(est.prior, mlb, mub, r, gen)
         first = 0
         if stopped is not None and stopped.done[j]:
@@ -1683,10 +1844,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             first = stopped.done[j]
             dj[:first], lj[:first], aj[:first], nj[:first] = (before[k] for k in ("draws", "log_posterior", "accepted", "neval"))
             x, lp = dj[first - 1].copy(), float(lj[first - 1])
+            prior_flags[j] = prior_flags[j] and bool(before.get("flag", 1))
             _stopped.unpack(before["state"], r)
             snap.update({int(v[0]): (v[1:626].copy(), v[626:].copy()) for v in before["snap"]})
             if record is not None:
-                record.save(first, dj, lj, aj, nj, r, snap)
+                record.save(first, dj, lj, aj, nj, r, snap, prior_flags[j])
         for t in range(first, replic):
             if method == SLICE and maximize is not None:
                 x = maximize(lambda v: est.objective(v, bounds=(mlb, mub)), np.array(x, float), np.arange(est.n), r, [0],
@@ -1756,24 +1918,56 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             if t + 1 in want[j]:
                 snap[t + 1] = r.get_state()
             if record is not None and (record.due() or t + 1 == replic):
-                record.save(t + 1, dj, lj, aj, nj, r, snap)
-        return dj, lj, aj, nj, r, prior_flags[j], snap
+                record.save(t + 1, dj, lj, aj, nj, r, snap, prior_flags[j])
+        tied = None if istates is None else (istates._tied, istates.saw_untied)
+        return dj, lj, aj, nj, r, prior_flags[j], snap, tied
 
     # chains in parallel processes when possible: each returns its generator, whose final state is copied back (the
     # last one continues Dynare's global stream), so the results are those of running the chains one after the other
     workers = est._parallel_workers(nblocks, replic) if hasattr(est, "_parallel_workers") else 1
-    if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
-        workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
+    if method == SLICE and hasattr(est, "_parallel_workers"):
+        # one draw of the slice sampler costs many evaluations: the decision goes by evaluations, not by draws
+        per_draw = (_MAXIMIZE_EVALUATIONS if maximize is not None else _SLICE_EVALUATIONS) * est.n
+        workers = est._parallel_workers(nblocks, replic * per_draw)
+        # one after the other where a chain leaves something for the next: a likelihood that depends on the evaluations before it,
+        # recorded random numbers (pydyn.replay), use_prior_draws with the shared generator
+        from . import replay
+        if workers > 1 and (_stopped.carried_between_chains(est, _swap) is not None
+                            or replay.current() is not None or not _parallel.available()
+                            or (not own_generators and needs_generator and any(prior_flags))):
+            workers = 1
+            if (est.parallel_workers or 1) > 1:
+                warnings.warn("slice: the chains run one after the other (with these options a chain depends on the ones before it, or "
+                              "no worker processes are available); the numbers are those of a serial run",
+                              _parallel.ParallelFallbackWarning, stacklevel=3)
+    if not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
+        workers = 1      # caller-supplied sources
 
     def make_stopped(chains):
-        return _stopped.StoppedChains(list(est.names), method, replic, int(seed), starts, lp0, d, np.asarray(js, float), float(base), xmode, chains)
+        out = _stopped.StoppedChains(list(est.names), method, replic, int(seed), starts, lp0, d, np.asarray(js, float), float(base),
+                                     xmode, chains)
+        if method == SLICE:
+            out.extra["generator"] = after_starts
+        return out
+
+    def one_after_the_other():
+        return [run_chain(j, None) for j in range(nblocks)]
     try:
-        results = _stopped.run(est, run_chain, nblocks, workers, make_stopped, save, want)
+        try:
+            results = _stopped.run(est, run_chain, nblocks, workers, make_stopped, save, want, own_streams=_swap)
+        except _SharedGeneratorNeeded:           # the workers' copies are dropped: nothing here has moved
+            results = one_after_the_other()
+        else:
+            # the slice sampler's test for tied initial states stays on once it has been met: a later chain that met an untied
+            # point on its own would not have, had it run after the chain that found the tie
+            ties = [r[7] for r in results]
+            if workers > 1 and istates is not None and any(a[0] and b[1] for i, a in enumerate(ties) for b in ties[i + 1:]):
+                results = one_after_the_other()
     finally:
         if _swap:
             est.global_rng = _global0                  # the caller copies the last chain's state into it (final_rng)
     rng_snapshots = []
-    for j, (dj, lj, aj, nj, rj, pf, sj) in enumerate(results):
+    for j, (dj, lj, aj, nj, rj, pf, sj, _) in enumerate(results):
         draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf
         rng_snapshots.append(sj)
         if rj is not chain_rand[j]:

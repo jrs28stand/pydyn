@@ -61,6 +61,7 @@ class InitStates:
         self.occbin = bool(getattr(est, "uses_piecewise_kalman_filter", lambda: False)())
         self.last_occbin_smoother = None
         self._tied = False
+        self.saw_untied = False                             # a solved point without a tie (pydyn.samplers: chains in processes)
         self.last_draw = None                               # the corrected draw's last call: proposals and acceptances by kind
         self.n_calls = {"pstar": 0, "set_init_state": 0, "draw": 0, "smoother": 0}
 
@@ -266,6 +267,7 @@ class InitStates:
         if not self._tied:
             Pstar, info = self.get_pstar(theta)
             self._tied = not info and len(self._range(Pstar)[1]) < len(self.mf0)
+            self.saw_untied = self.saw_untied or (not info and not self._tied)
         return self._tied and not dynare_bug("slice-initial-states-fixed-values", self.replicate_bugs)
 
     def _range(self, Pstar):
