@@ -2084,6 +2084,10 @@ class _FunctionsMixin:
         names = [a for a in args if isinstance(a, str)]
         if not names or len(names) != len(args):
             raise Unsupported("load with computed arguments", "file")
+        as_mat = "-mat" in names
+        names = [n for n in names if n != "-mat"]
+        if not names:
+            raise Unsupported("load: no file name", "file")
         fname = names[0]
         if any(n.startswith("-") for n in names) or (".." in fname and not fname.startswith("../")) or fname.startswith("/"):
             raise Unsupported("load with options or a path", "file")
@@ -2100,7 +2104,7 @@ class _FunctionsMixin:
             path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
-        table = None if path.suffix.lower() == ".mat" else _text_matrix(path)
+        table = None if as_mat or path.suffix.lower() == ".mat" else _text_matrix(path)
         if table is not None:                                # a text file of numbers: one matrix, named after the file
             if len(names) > 1 or not path.stem.isidentifier():
                 raise Unsupported(f"load: {path.name} is a text file; its variable is named after the file, which must be a name",

@@ -2387,6 +2387,11 @@ class Identification:
         messages += res["messages"]
         res["ide_hess"]["params"] = np.asarray(theta, float)
         store = {k: v for k, v in self.opts.items()}
+        # run.m: with estimated_params the TeX names are filled in with options_.TeX only (tex_sink is set then)
+        texs = self.tex_names() if not self.prior_exist or self.tex_sink is not None \
+            else [np.zeros((0, 0))] * len(self.names)
+        store["name_tex"] = np.empty((len(texs), 1), dtype=object)
+        store["name_tex"][:, 0] = texs
         point = {"ide_moments_point": res["ide_moments"], "ide_spectrum_point": res["ide_spectrum"],
                  "ide_minimal_point": res["ide_minimal"], "ide_hess_point": res["ide_hess"],
                  "ide_reducedform_point": res["ide_reducedform"], "ide_dynamic_point": res["ide_dynamic"],

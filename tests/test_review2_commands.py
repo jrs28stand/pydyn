@@ -361,3 +361,18 @@ identification(parameter_set=prior_mode, nograph);
     out = capsys.readouterr().out
     assert "info = 22" in out and "Found a random draw from the priors" in out
     assert "0.775537" in out and "0.138758" in out
+
+
+def test_identification_file_has_name_tex_and_load_takes_mat(tmp_path):
+    """TA-06 (Octave: a 2x1 cell of empties with estimated_params and without options_.TeX)."""
+    (tmp_path / "m.mod").write_text(_AR + """varobs x pio;
+estimated_params; rho, beta_pdf, 0.5, 0.2; stderr ex, inv_gamma_pdf, 0.5, 0.2; end;
+identification(nograph);
+s = load('m/identification/m_identif', '-mat');
+c = class(s.store_options_ident.name_tex);
+z = size(s.store_options_ident.name_tex);
+""")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)
+    assert r.vars["c"] == "cell" and np.array_equal(r.vars["z"], [[2, 1]])
