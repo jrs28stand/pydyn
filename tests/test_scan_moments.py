@@ -154,7 +154,7 @@ def sliced(tmp_path, opt):
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         out = pydyn.dynare(str(tmp_path / "m.mod"), quiet=True, nosave=True)
-    return out, [str(w.message) for w in seen if "no effect with the slice" in str(w.message) or "not used with estimate" in str(w.message)]
+    return out, [str(w.message) for w in seen if "no effect with the slice" in str(w.message) or "not used with estimate" in str(w.message) or "bounded support" in str(w.message)]
 
 
 def test_slice_sampler_names_what_it_does_not_read(tmp_path):
@@ -194,3 +194,19 @@ def test_occbin_forecast_is_refused_before_the_mode_search(tmp_path, filt, run, 
     monkeypatch.setattr(OccbinEstimation, "mode", searched)
     with pytest.raises(ResultsError, match="forecasts of an OccBin model are not supported"):
         bound(tmp_path, filt, run=run)
+
+
+def test_slice_sampler_says_that_a_written_prior_trunc_zero_becomes_1e_10(tmp_path):
+    text = "slice requires bounded support. Setting options_.prior_trunc=1e-10."
+    said = sliced(tmp_path, ", prior_trunc=0")[1]
+    assert sum(text in t for t in said) == 1, said
+    assert not any(text in t for t in sliced(tmp_path, "")[1])          # Dynare's default is 0 too: only its printed line
+
+
+def test_written_matlab_options_are_those_of_the_file(tmp_path):
+    from pydyn.options import written_matlab_options
+    (tmp_path / "w.mod").write_text("var x; varexo e; parameters r; r=0.5; model; x=r*x(-1)+e; end; shocks; var e; stderr 1; end;\n"
+                                    "options_.prior_trunc = 0; options_.particle.number_of_particles=7;\n"
+                                    "if options_.order == 2, disp(1); end;\nstoch_simul(irf=0, noprint, nograph);\n")
+    out = pydyn.dynare(str(tmp_path / "w.mod"), quiet=True, nosave=True)
+    assert written_matlab_options(out.model) == ["prior_trunc", "particle.number_of_particles"]

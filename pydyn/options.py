@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import warnings
 from operator import is_ as _is
 from pathlib import Path
@@ -396,6 +397,17 @@ def matlab_option(model, path, before=None, default=None):
         else:
             return default
     return default if value is None else value
+
+
+def written_matlab_options(model) -> list:
+    """The dotted names ``x`` of the ``options_.x = ...`` lines that the user's file itself holds, in the order written
+    (``matlab_options`` also holds the defaults of the structs a session fills, such as ``particle``)."""
+    found = {}
+    for st in getattr(model, "statements", ()):
+        if st.get("statementName") == "native":
+            for hit in re.finditer(r"(?:^|[;,])\s*options_\.([A-Za-z]\w*(?:\.\w+)*)\s*=(?!=)", str(st.get("string", "")), re.M):
+                found[hit.group(1)] = None
+    return list(found)
 
 
 def last_statement_index(model, *names):

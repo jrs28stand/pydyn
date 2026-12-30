@@ -810,6 +810,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 print("estimation: DIME requires no prior truncation. Resetting options_.prior_trunc=0.")
                 self.set_options("prior_trunc", _F(0.0))
                 left.update({"prior_trunc": _F(0.0)})
+        if method_ == "slice" and not float(self.opt("prior_trunc", 1e-10) or 0):        # dynare_estimation_init.m
+            text = "dynare_estimation_init: slice requires bounded support. Setting options_.prior_trunc=1e-10."
+            from .options import written_matlab_options
+            if "prior_trunc" in (st.get("options") or {}) or "prior_trunc" in written_matlab_options(self.model):
+                from .dynare_bugs import warn_outer        # a 0 the file wrote: a warning, which quiet=True does not hide
+                warn_outer(text, UserWarning)
+            else:                                          # 0 is Dynare's default: its printed line, on every slice run
+                print(f"\n{text}\n")
         if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
             left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
         if smc:
