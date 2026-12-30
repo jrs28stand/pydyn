@@ -61,7 +61,7 @@ if __name__ == "__main__":
     if what == "joint":
         out, info, tw = chain(P, tx(nm, th), N, 10 + c, log)
         X = out[:, :13]
-        np.savez_compressed(OUT / f"ansch_joint{order}_{c}.npz", x=X, info=info, warm_time=tw, a=P.a)
+        np.savez_compressed(OUT / f"ansch_joint{order}_{c}.npz", x=X, info=info, warm_time=tw)
         log("warm-up %.0f s" % tw)
         used = info[-1, 5] - info[0, 5]
     else:
