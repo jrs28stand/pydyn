@@ -985,7 +985,7 @@ class _SingularF(Exception):
     caller then fails (dsge_likelihood indexes a cell with it) and identification.analysis falls back to simulation."""
 
 
-def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15):
+def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15, a0=None, fixed_start=False):
     """The ``asymptotic`` Hessian of ``univariate_kalman_filter.m`` (no measurement error), with
     ``univariate_computeDLIK``/``univariate_computeDstate`` and ``univariate_kalman_filter_ss``: the filter dsge_likelihood.m
     switches to where the prediction error covariance is singular.  Same arguments and result as
@@ -995,11 +995,11 @@ def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_to
     pp = len(Z)
     QQ = R @ Q @ R.T
     nobs = Y.shape[1]
-    a = np.zeros(mm)
+    a = np.zeros(mm) if a0 is None else T @ a0       # dsge_likelihood.m: a_0_given_tm1 = T*a
     P = Pstar.copy()
     DP = np.zeros((mm, mm, k))
     lyap_T = _lyap_solver(T, qz, ct)                 # one Schur factor for all the parameters (lyapunov_symm.m, method 2)
-    for i in range(k):
+    for i in range(0 if fixed_start else k):         # compute_analytic_derivation_info: DP = 0 unless lik_init = 1
         rhs = DT[:, :, i] @ Pstar @ T.T + T @ Pstar @ DT[:, :, i].T + DOm[:, :, i]
         DP[:, :, i] = lyap_T(rhs)
     Da = np.zeros((mm, k))
@@ -1093,7 +1093,7 @@ def _rcond(F):
         return 0.0
 
 
-def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15):
+def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15, a0=None, fixed_start=False):
     """The ``asymptotic`` Hessian of ``kalman_filter.m`` (``analytic_Hessian='asymptotic'``) as ``dsge_likelihood.m`` returns it
     (``Hess = LIK1{3}``, the negative of the information matrix): multivariate filter with analytic score and
     ``Hesst = 2 Dv' iF Dv + vec(DF)' (iF kron iF) vec(DF)`` each period, then the steady-state filter once the gain has
@@ -1104,12 +1104,12 @@ def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, ri
     Z = np.asarray(Z, int)
     QQ = R @ Q @ R.T
     nobs = Y.shape[1]
-    a = np.zeros(mm)
+    a = np.zeros(mm) if a0 is None else T @ a0       # dsge_likelihood.m: a_0_given_tm1 = T*a
     P = Pstar.copy()
     # DP: derivatives of Pstar (lik_init=1): the first nsc are stderr/corr (no DT), the model ones have DT
     DP = np.zeros((mm, mm, k))
     lyap_T = _lyap_solver(T, qz, ct)                 # one Schur factor for all the parameters (lyapunov_symm.m, method 2)
-    for i in range(k):
+    for i in range(0 if fixed_start else k):
         rhs = DT[:, :, i] @ Pstar @ T.T + T @ Pstar @ DT[:, :, i].T + DOm[:, :, i]
         DP[:, :, i] = lyap_T(rhs)
     Da = np.zeros((mm, k))
@@ -1354,7 +1354,8 @@ class Identification:
     model parameters), the solution and the Jacobians at a point (:meth:`analysis`) and the statement itself
     (:meth:`run_point`)."""
 
-    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None, sample=None):
+    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None, sample=None,
+                 inherited=None):
         self.rng = rng
         #: the parameter names of the printed text, or None (nothing is printed); ``noprint`` silences dyntable's tables
         self.printer, self.noprint = None, False
@@ -1367,6 +1368,8 @@ class Identification:
         self.posterior_getter = posterior_getter           # get_posterior_parameters(type, est) of the running .mod file
         from .estimation import Estimation
         self.model = model
+        #: fields of options_ that run.m leaves in force (set by options_ lines or by an estimation before the statement)
+        self.inherited = dict(inherited or {})
         self.raw = dict(raw_options or {})
         self.varobs = list(model.varobs)
         if not self.varobs:
@@ -1402,7 +1405,9 @@ class Identification:
         inv[order_var] = np.arange(model.n_endo)
         self.indvobs = inv[[model._ie[v] for v in self.varobs]]
         self.nstatic, self.nspred = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
-        self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist)
+        self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist,
+                                           int(self.inherited.get("analytic_derivation_mode", 0)))
+        self._check_estimation_init()
         self._check_skewed_shocks()
         self.tex_sink = None          # set by pydyn.dynare() when options_.TeX is on: called as tex_sink(ident, pars, cosnJ)
         self.tittxt = ""              # options_ident.tittxt: the title text of the analysis at hand
@@ -1420,6 +1425,66 @@ class Identification:
             raise NotImplementedError("identification: order must be 1, 2 or 3 (Dynare's pruned state space goes up to order 3)")
         if self.opts["analytic_derivation_mode"] not in (0, 1, -1, -2):
             raise NotImplementedError("identification: analytic_derivation_mode must be 0, 1, -1 or -2")
+        if self.opts["order"] > 1:
+            from .results_oo import _hessian_eq_zero
+            if model.max_deriv_order < 2 or _hessian_eq_zero(model):
+                raise ValueError(f"order={self.opts['order']}: the second derivatives of the model are all zero; Dynare 7.2 stops too "
+                                 "(its solution has order 1 then): use order=1")
+        unused = self._unused_options()
+        if unused:
+            self.messages_init = list(getattr(self, "messages_init", [])) + unused
+
+    def option(self, name, default):
+        """``options_.<name>`` inside run.m: the statement's value, else the one in force, else ``default``."""
+        v = self.raw.get(name, self.inherited.get(name, default))
+        return default if v is None or np.size(v) == 0 else v
+
+    def _check_estimation_init(self):
+        """The errors of ``dynare_estimation_init.m``, which +identification/run.m calls, about ``options_`` and the initial values."""
+        if self.opts["analytic_derivation"]:
+            if self.inherited.get("diffuse_filter"):
+                raise ValueError("analytic derivation is incompatible with diffuse filter (options_.diffuse_filter is set, e.g. by an "
+                                 "estimation before the statement: give diffuse_filter to the identification statement)")
+            for k in ("fast_kalman_filter", "heteroskedastic_filter"):
+                if self.option(k, False):
+                    raise ValueError(f"estimation option conflict: analytic_derivation isn't available for {k}")
+        if self.prior_exist and self.est.prior.is_bayesian:
+            e = self.est
+            lb, ub = e.prior.bounds(float(self.option("prior_trunc", 1e-10)))
+            x = np.array(e.x0, float)
+            bad = (x < np.fmax(lb, e.user_lb)) | (x > np.fmin(ub, e.user_ub))
+            if bad.any():
+                raise ValueError(f"Initial value(s) of {', '.join(n for n, b in zip(e.names, bad) if b)} are outside parameter bounds.")
+
+    def _unused_options(self):
+        """One message per reason for the options of the statement that this run does not read (Dynare 7.2 is silent)."""
+        raw, o, said = self.raw, self.opts, {}
+
+        def unused(why, *names):
+            for k in names:
+                if k in raw and not any(k in v for v in said.values()):
+                    said.setdefault(why, []).append(k)
+        if not self.prior_exist:
+            unused("there is no estimated_params block", "parameter_set", "prior_mc", "prior_range", "prior_trunc")
+        elif not self.est.prior.is_bayesian:
+            unused("estimated_params has no priors", "parameter_set", "prior_mc", "prior_range", "prior_trunc")
+        if o["prior_mc"] <= 1:
+            unused("read only with prior_mc > 1 (and by the draws where the model does not solve)", "prior_range")
+        if not o["advanced"]:
+            unused("read only with advanced=1", "max_dim_cova_group")
+        if not o["checks_via_subsets"]:
+            unused("read only with checks_via_subsets=1", "max_dim_subsets_groups")
+        for f in ("no_identification_reducedform", "no_identification_moments"):
+            if f in raw and not o[f]:
+                unused("the strength and advanced analyses need it: give no_identification_strength too, without advanced=1", f)
+        filters = ("lik_init", "kalman_algo", "kalman_tol", "use_univariate_filters_if_singularity_is_detected")
+        if o["order"] > 1 or o["no_identification_strength"] or not self.prior_exist or not self.est.prior.is_bayesian:
+            unused("they concern the asymptotic Hessian, which is not computed here",
+                   *(k for k in filters if not (k == "lik_init" and o["lik_init"] == 3)))
+        unused("no filter of identification reads it", "diffuse_kalman_tol")
+        if not o["analytic_derivation"]:                    # with it, _check_estimation_init has refused the option
+            unused("identification has no filter with changing variances", "heteroskedastic_filter")
+        return [f"{', '.join(v)}: no effect here ({why})" for why, v in said.items()]
 
     def _check_skewed_shocks(self):
         """The checks of ``dynare_estimation_init.m``, which +identification/run.m calls, for skewed shocks."""
@@ -1984,10 +2049,13 @@ class Identification:
         est = self.est
         if not est.prior.is_bayesian:
             return None                   # prior_bounds.m: "unknown distribution shape (type 0)" for an ML estimation
-        lb, ub = est.prior.bounds(float(o.get("prior_trunc", 1e-10)))
+        lb, ub = est.prior.bounds(float(self.option("prior_trunc", 1e-10)))
         theta = np.asarray(theta, float)
         if np.any(theta < lb) or np.any(theta > ub):
             return None
+        lik_init = int(o["lik_init"])
+        if lik_init == 3 or self.inherited.get("endogenous_prior"):
+            return None                   # dsge_likelihood.m has no analytic derivatives for these: it fails
         Sigma = sol["Sigma"]
         if est._groups["cx"] and not _ispd(Sigma[np.ix_(est._Q_check, est._Q_check)]):
             return None
@@ -2007,25 +2075,54 @@ class Identification:
         DOm = d["dOm"][np.ix_(iv, iv)]
         DYss = np.hstack([np.zeros((len(iv), self.nsc)), d["dYss"][iv, :]])
         from . import reflapack as _rl
-        if _rl.exact():                   # dsge_likelihood.m: lyapunov_solver -> lyapunov_symm(T, R*Q*R'), Octave's arithmetic
-            from .kalman import lyapunov_symm_octave
-            Pstar = lyapunov_symm_octave(T, _rl.mtimes(_rl.mtimes(R, Sigma), R.T), float(o.get("qz_criterium", 1 + 1e-6)),
-                                         float(o.get("lyapunov_complex_threshold", 1e-15)))
+        QQt = R @ Sigma @ R.T
+
+        def lyapunov(Tm, Rm, Q):
+            if _rl.exact():               # dsge_likelihood.m: lyapunov_solver -> lyapunov_symm(T, R*Q*R'), Octave's arithmetic
+                from .kalman import lyapunov_symm_octave
+                return lyapunov_symm_octave(Tm, _rl.mtimes(_rl.mtimes(Rm, Q), Rm.T), float(o.get("qz_criterium", 1 + 1e-6)),
+                                            float(o.get("lyapunov_complex_threshold", 1e-15)))
+            return _lyap(Tm, Rm @ Q @ Rm.T, float(o.get("qz_criterium", 1 + 1e-6)), float(o.get("lyapunov_complex_threshold", 1e-15)))
+        harvey = float(self.option("Harvey_scale_factor", 10))
+        if lik_init == 2:
+            Pstar = harvey * np.eye(len(iv))
+            if harvey == 0:
+                Pstar = T @ Pstar @ T.T + QQt
+        elif lik_init == 4:
+            from .kalman import kalman_steady_state, KalmanSteadyStateError
+            try:
+                Pstar = kalman_steady_state(T, QQt, Z)
+            except KalmanSteadyStateError:
+                lik_init, Pstar = 1, lyapunov(T, R, Sigma)
+        elif lik_init == 5:
+            from .kalman import unit_root_initial_covariance
+            Pstar = unit_root_initial_covariance(T, R, Sigma, harvey, lyapunov)
         else:
-            Pstar = _lyap(T, R @ Sigma @ R.T, float(o.get("qz_criterium", 1 + 1e-6)), float(o.get("lyapunov_complex_threshold", 1e-15)))
+            Pstar = lyapunov(T, R, Sigma)
+        a0 = None
+        if m.declared.initial_state is not None:          # set_Kalman_starting_values.m: filter_initial_state
+            from .smoother import _initial_state
+            from .perturbation import dr_ordering
+            state_var = dr_ordering(m.lead_lag_incidence)[1]
+            x = _initial_state(m, list(m.endo_names), state_var, sol["ys"], sol["pp"], bool(self.inherited.get("loglinear")))
+            a0 = np.asarray(x, float)[self.order_var][iv]
         Yss_obs = sol["ys"][[m._ie[v] for v in self.varobs]]
         Y = data.T - Yss_obs[:, None]
+        kw = dict(qz=float(o.get('qz_criterium', 1 + 1e-6)), ct=float(o.get('lyapunov_complex_threshold', 1e-15)), a0=a0,
+                  fixed_start=lik_init != 1, presample=int(self.option("presample", 0)),
+                  kalman_tol=float(self.option("kalman_tol", 1e-10)), riccati_tol=float(self.option("riccati_tol", 1e-6)))
+        univariate = int(self.option("kalman_algo", 0)) == 2
         try:
-            Hess = asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, qz=float(o.get('qz_criterium', 1 + 1e-6)),
-                                   ct=float(o.get('lyapunov_complex_threshold', 1e-15)))
+            if univariate:
+                raise _SingularF()
+            Hess = asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, **kw)
         except _SingularF:
             # kalman_filter.m returns an infinite likelihood: dsge_likelihood switches to the univariate filter
-            if not self.raw.get("use_univariate_filters_if_singularity_is_detected", 1):
+            if not univariate and not self.option("use_univariate_filters_if_singularity_is_detected", 1):
                 raise NotImplementedError("identification: singular prediction error covariance with "
                                           "use_univariate_filters_if_singularity_is_detected=0 (not ported)") from None
             try:
-                Hess = univariate_asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, qz=float(o.get('qz_criterium', 1 + 1e-6)),
-                                   ct=float(o.get('lyapunov_complex_threshold', 1e-15)))
+                Hess = univariate_asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, **kw)
             except _NegativeVariance:
                 return None
         return -Hess
@@ -2139,7 +2236,7 @@ class Identification:
         the prior used for sampling (uniform on the supports for ``prior_range``)."""
         import copy
         e = self.est
-        lb, ub = e.prior.bounds(float(self.raw.get("prior_trunc", 1e-10)))
+        lb, ub = e.prior.bounds(float(self.option("prior_trunc", 1e-10)))
         pr = e.prior
         if self.opts["prior_range"]:
             pr = copy.copy(pr)
@@ -2180,7 +2277,8 @@ class Identification:
         files, as a list of dicts), ``clear_sto`` (delete earlier ones) and ``messages``."""
         o = self.opts
         theta, label = self.point()
-        messages = []
+        messages = list(getattr(self, "messages_init", []))
+        self._say(*messages)
         res = None
         self.tittxt = label
         self._say("", "======== Identification Analysis ========")
@@ -2265,6 +2363,10 @@ class Identification:
         opts_mc = dict(o, advanced=0)
         no_rf, no_mom = opts_mc["no_identification_reducedform"], opts_mc["no_identification_moments"]
         no_spec, no_min = opts_mc["no_identification_spectrum"], opts_mc["no_identification_minimal"]
+        if not o["normalize_jacobians"] and not (no_spec and no_min):
+            raise NotImplementedError("identification: prior_mc > 1 with normalize_jacobians=0 (Dynare 7.2 stops there with "
+                                      "'ind_dSPECTRUM' or 'ind_dMINIMAL' undefined): add no_identification_spectrum and "
+                                      "no_identification_minimal")
         # Dynare sets options_ident.checks_via_subsets = 0 after copying options_MC: the later reruns use it, the draws not
         opts_rerun = dict(opts_ident, checks_via_subsets=0)
         iteration = run_index = 0

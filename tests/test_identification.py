@@ -153,3 +153,69 @@ def test_refusals(stmt, word, tmp_path):
         with pytest.raises(Exception) as e:
             pydyn.dynare(tmp_path / "r.mod")
     assert word in str(e.value)
+
+
+# the settings run.m leaves in force, against Dynare 7.2 under Octave 8.4: the asymptotic Hessian of dsge_likelihood.m.  The
+# numbers are the diagonal of ide_hess_point.AHess of this model with data drawn as Dynare draws them.
+_SETTINGS_MOD = """var x pinf rr a; varexo e u v; parameters bet kap sig phi rho rhoa;
+bet=0.99; kap=0.1; sig=1.5; phi=1.5; rho=0.6; rhoa=0.8;
+model;
+x=x(+1)-(1/sig)*(rr-pinf(+1))+a;
+pinf=bet*pinf(+1)+kap*x+u;
+rr=rho*rr(-1)+(1-rho)*phi*pinf+v;
+a=rhoa*a(-1)+e;
+end;
+shocks; var e; stderr 0.5; var u; stderr 0.3; var v; stderr 0.2; end;
+estimated_params; stderr e, inv_gamma_pdf, 0.5, 2; stderr u, inv_gamma_pdf, 0.3, 2; kap, gamma_pdf, 0.12, 0.05;
+phi, normal_pdf, 1.6, 0.2; rho, beta_pdf, 0.5, 0.1; rhoa, beta_pdf, 0.7, 0.1; end;
+varobs x pinf rr;
+"""
+
+
+def _settings_run(tmp_path, pre="", opts="", name="s"):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "m.mod").write_text(_SETTINGS_MOD + pre + f"\nidentification(no_identification_spectrum,no_identification_minimal{opts});\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = pydyn.dynare(d / "m.mod", nograph=True, quiet=True)
+    h = loadmat(d / "m" / "identification" / "m_identif.mat", squeeze_me=True, struct_as_record=False)["ide_hess_point"]
+    return res, h
+
+
+@pytest.mark.parametrize("pre, opts", [
+    ("options_.presample=100;", ""), ("", ",lik_init=2"), ("", ",lik_init=4"), ("", ",lik_init=5"), ("", ",kalman_algo=2"),
+    ("options_.kalman_algo=2;", ""), ("filter_initial_state; rr(0)=1; end;", "")])
+def test_hessian_takes_the_settings_in_force(pre, opts, tmp_path):
+    """Each changes the Hessian (identical to Dynare's to 1e-11 where compared under Octave); before, none did."""
+    base = _settings_run(tmp_path, name="base")[1].AHess
+    got = _settings_run(tmp_path, pre, opts)[1].AHess
+    assert np.max(np.abs(got - base)) > 1e-6 * np.max(np.abs(base))
+
+
+@pytest.mark.parametrize("opts", [",lik_init=3", ",diffuse_filter"])
+def test_no_analytic_hessian_with_the_diffuse_filter(opts, tmp_path):
+    assert _settings_run(tmp_path, "", opts)[1].flag_score == 0          # Dynare: the simulated moment uncertainty
+
+
+@pytest.mark.parametrize("pre, opts, message", [
+    ("options_.diffuse_filter=1;", "", "incompatible with diffuse filter"),
+    ("options_.fast_kalman_filter=1;", "", "analytic_derivation isn't available for fast_kalman_filter"),
+    ("options_.heteroskedastic_filter=true;", "", "analytic_derivation isn't available for heteroskedastic_filter"),
+    ("", ",prior_trunc=0.4", "outside parameter bounds"),
+    ("", ",order=2", "second derivatives of the model are all zero"),
+    ("", ",prior_mc=3,normalize_jacobians=0,no_identification_reducedform", None)])
+def test_identification_stops_as_dynare(pre, opts, message, tmp_path):
+    if message is None:                       # normalize_jacobians needs no spectrum and no minimal system: these two are off
+        _settings_run(tmp_path, pre, opts)
+        return
+    with pytest.raises(pydyn.results.ResultsError, match=message):
+        _settings_run(tmp_path, pre, opts)
+
+
+def test_unused_identification_options_are_said(tmp_path):
+    res = _settings_run(tmp_path, "", ",max_dim_cova_group=1,no_identification_moments,diffuse_kalman_tol=1e-3")[0]
+    text = "\n".join(res.warnings)
+    for part in ("max_dim_cova_group: no effect here (read only with advanced=1)", "diffuse_kalman_tol: no effect here",
+                 "no_identification_moments: no effect here"):
+        assert "identification: " + part in text, res.warnings

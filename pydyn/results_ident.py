@@ -233,7 +233,8 @@ class IdentificationMixin:
                         raise R.ResultsError("identification: estim_params_ was assigned in the .mod file; only [] is "
                                              "supported")
                 ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors,
-                                       posterior_getter=self._get_posterior_parameters, sample=sample)
+                                       posterior_getter=self._get_posterior_parameters, sample=sample,
+                                       inherited=self._inherited_by_identification())
                 ident.max_bytes = float(self.opt("MaxNumberOfBytes", 1e8))
                 # run.m: options_.TeX = options_ident.TeX where the statement gives it (tex); else the global option stays
                 if ident.prior_exist and ident.est.prior.is_bayesian:
@@ -264,6 +265,14 @@ class IdentificationMixin:
         for k, f in enumerate(out["sto"], 1):
             self._write_identification_mat(f"{name}_identif_{k}.mat", f)
         self.plot_identification(ident, out)
+
+    def _inherited_by_identification(self):
+        """The fields of ``options_`` that run.m does not overwrite and dynare_estimation_init.m or dsge_likelihood.m read."""
+        names = ("presample", "kalman_algo", "kalman_tol", "riccati_tol", "Harvey_scale_factor", "diffuse_filter",
+                 "heteroskedastic_filter", "fast_kalman_filter", "endogenous_prior", "loglinear", "analytic_derivation_mode",
+                 "use_univariate_filters_if_singularity_is_detected", "prior_trunc")
+        values = {k: self.opt(k, None) for k in names}
+        return {k: v for k, v in values.items() if v is not None and np.size(v)}
 
     def _get_posterior_parameters(self, kind, est, prefix="posterior_"):
         """``get_posterior_parameters(kind, M_, estim_params_, oo_, options_)``: the estimated parameters in the order of
