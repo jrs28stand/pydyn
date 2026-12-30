@@ -94,7 +94,8 @@ class _Tensor:
             # t[l, rest] * zz[col(l), :], summed over the entries with the same leading indices
             t = np.asarray(t)
             tail = t.shape[1:]
-            q = (zz[col][:, :, None] * t.reshape(k, 1, -1)).reshape(k, -1)
+            wide = int(np.prod(tail))          # (k = 0, no derivative of this order, leaves -1 undetermined in reshape)
+            q = (zz[col][:, :, None] * t.reshape(k, 1, wide)).reshape(k, zz.shape[1] * wide)
             t = (w @ q).reshape((m, zz.shape[1]) + tail)
         out = np.zeros((self.n,) + t.shape[1:], dtype=t.dtype)
         out[self.rows] = t

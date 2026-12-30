@@ -640,12 +640,13 @@ class MomentsEstimation(Estimation):
         (MO._pruned_order3 if self.moment_order == 3 else MO._pruned_order2)(R, Q, self._obs_decl, opt, out)
         return out["E_y"], out["Var_y"], out["Var_yi"]
 
-    def theoretical_model_moments(self, ys, dr, Q):
+    def theoretical_model_moments(self, ys, dr, Q, H=None):
         """The GMM part of ``mom.objective_function``: the matched moments from the (pruned) state space."""
         E, V, Vi = self.pruned_moments(ys, dr, Q)
         o = self.mom
         pos = {int(v): k for k, v in enumerate(self._obs_decl)}
         out = np.empty(o["mom_nbr"])
+        noise = np.zeros(o["mom_nbr"])              # the calibrated measurement errors' part of contemporaneous second moments
         for j, (v, lags, powers) in enumerate(o["matched_moments"]):
             i1 = pos[int(v[0]) - 1]
             if powers.sum() == 1:
@@ -655,12 +656,18 @@ class MomentsEstimation(Estimation):
             lag = -int(lags[1])
             c = V[i1, i2] if not np.any(lags) else Vi[lag - 1][i1, i2]
             out[j] = c if o["prefilter"] else c + E[i1] * E[i2]
+            if H is not None and not np.any(lags):
+                noise[j] = H[i1, i2]
+        # measurement errors are independent over time and of the states: they are in no mean, lagged product or derivative.
+        # Dynare 7.2 leaves M_.H out of GMM's model moments (SMM adds simulated errors to its simulation)
+        if np.any(noise != 0) and not dynare_bug("mom-gmm-calibrated-measurement-error", self.replicate, self.model):
+            out = out + noise
         return out
 
     def _moment_distance(self, theta, ys, params, dr, Q, H):
         o = self.mom
         try:
-            model = self.theoretical_model_moments(ys, dr, Q) if self.method == "GMM" else self.simulated_model_moments(ys, dr, Q, H)
+            model = self.theoretical_model_moments(ys, dr, Q, H) if self.method == "GMM" else self.simulated_model_moments(ys, dr, Q, H)
         except np.linalg.LinAlgError as exc:
             raise _Rejected(f"model moments: {exc}", 178, 0.1) from None
         derivs = None

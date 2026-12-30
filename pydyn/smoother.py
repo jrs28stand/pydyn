@@ -1962,9 +1962,9 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         try:
             if enkf:
                 sm = estimation.occbin_smoother(np.asarray(theta, float))
-            elif estimation is not None:
+            elif estimation is not None and len(estimation.data) == Yd.shape[1]:
                 sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
-            else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
+            else:       # calib_smoother (dynare_estimation_init.m checks first), and dsge_var, whose smoother has the VAR's initial rows
                 mapping = occ.get("likelihood.IVF_shock_observable_mapping")
                 mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
                 mapping = _of.ivf_shocks(model, np.diag(np.asarray(Q, float)) != 0, mapping, list(varobs))

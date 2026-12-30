@@ -1312,6 +1312,20 @@ the sample of the run; `replicate_dynare_bugs=True` reads `_prior.mat`.
 When the last weighting matrix is not the optimal one, `Jtest.m` evaluates the objective again with the optimal matrix and takes the value that was minimised,
 which with `penalized_estimator` includes the distance of the parameters from their priors. pydyn takes the distance of the moments only; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-mom-gmm-calibrated-measurement-error"></a>
+## GMM leaves out calibrated measurement errors (`mom-gmm-calibrated-measurement-error`)
+
+`shocks; var y; stderr 0.3; end;` with `y` observed says that the data hold `y` plus noise. `method_of_moments(mom_method=SMM)` adds
+that noise to its simulation; with `mom_method=GMM` Dynare 7.2 computes the model's moments without it, and without a message, while
+it refuses *estimated* measurement errors with GMM. The estimates then make the structural shocks carry the noise. In a model with
+`var y; stderr 0.3;`, Octave gives the same `E[y*y]` (0.0270157) with and without the line, the error variance being 0.09.
+
+pydyn adds the variances and covariances of the calibrated errors (`M_.H`) to the contemporaneous second moments of the observed
+variables, centred or not, at orders 1, 2 and 3. Means and products of different periods do not contain them, and they do not depend on
+the estimated parameters, so the analytic derivatives are unchanged; the weighting matrix, the J test and the standard errors follow
+from the corrected moments. Estimated measurement errors stay refused with GMM, as in Dynare. `replicate_dynare_bugs=True` reproduces
+Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-mom-smm-variance-factor"></a>
 ## SMM's correction for simulation noise (`mom-smm-variance-factor`)
 
@@ -2594,3 +2608,26 @@ to the weight of the ensemble in the adaptive proposal. `oo_.lprob`, the mode an
 `options_.particle.resampling.threshold` times the number of periods. Liu and West (2001) recompute it every period: with a frozen
 variance the cloud of parameters settles at that variance instead of the posterior's. pydyn never freezes it;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when Dynare would freeze before the last period.
+
+<a id="dynare-bug-occbin-conditional-likelihood-drops-bound"></a>
+## `conditional_likelihood` with OccBin (`occbin-conditional-likelihood-drops-bound`)
+
+For a model with `occbin_constraints`, `estimation(..., conditional_likelihood)` makes `dynare_estimation_1.m` take
+`dsge_conditional_likelihood_1`, the likelihood of the model **without the constraint**, and nothing says so: the estimates are those
+of the file with the constraint deleted (Octave, a consumption function capped at a bound: mode (0.6000, 0.6135) with and without the
+block; (0.6508, 0.5846) with OccBin's piecewise Kalman filter). With OccBin's inversion filter it is the other way round: the inversion
+filter is taken and `conditional_likelihood` is ignored.
+
+The two settings cannot both be honoured, so pydyn stops and says what to remove, with every likelihood for the constraint, the
+inversion filter and pydyn's `obc_filter='enkf'` and `'particle'` included. `replicate_dynare_bugs=True` reproduces Dynare (the smoother
+stays OccBin's, as there); the two pydyn filters have no Dynare run to reproduce and stop in both modes. With
+`options_.occbin.likelihood.status = false` the file asks for the likelihood without the constraint itself, and it runs. Ruled by Jacob
+on 30 December 2026.
+
+<a id="dynare-bug-occbin-dsge-var-drops-bound"></a>
+## `dsge_var` with OccBin (`occbin-dsge-var-drops-bound`)
+
+`estimation(..., dsge_var=...)` of a model with `occbin_constraints` takes `dsge_var_likelihood`, whatever OccBin filter is set (the
+inversion filter too): the DSGE-VAR likelihood has no constraint, and nothing says so. pydyn stops and says what to remove;
+`replicate_dynare_bugs=True` reproduces Dynare. As above for `obc_filter='enkf'` and `'particle'` and for
+`options_.occbin.likelihood.status = false`. Ruled by Jacob on 30 December 2026.

@@ -31,7 +31,7 @@ MEASUREMENT_ERROR = "partial_information_measurement_error"
 #: options of stoch_simul that stoch_simul.m does not use with partial_information: name -> (default, what happens)
 _UNUSED = {"periods": 0, "simul_replic": 1, "hp_filter": 0, "one_sided_hp_filter": 0, "bandpass.indicator": False,
            "conditional_variance_decomposition": None, "pruning": False, "k_order_solver": False, "dr_cycle_reduction": False,
-           "dr_logarithmic_reduction": False}
+           "dr_logarithmic_reduction": False, "drop": 100, "replic": 50}
 
 
 def _R():
