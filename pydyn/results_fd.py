@@ -115,13 +115,20 @@ class ForecastDecompMixin:
                 field(src, ("controlled_exo_variables", "Mean", exo[[c is None for c in cexo].index(True)]))     # Dynare stops
             cexo = [np.zeros_like(known[0]) if c is None else c for c in cexo]
         stored = {i: field(src, where + (endo[i],), stop=False) for i in range(len(endo))}
+        path, added = self._sd_run_forecast(ft, ps, stored)
         means = {i: x for i, x in stored.items() if x is not None and i in i_var}
         rest = [i for i in range(len(endo)) if i not in means]
+        # the smoothed variables of a decomposition are deviations from their means and trends; an estimation puts these into its forecasts
+        trends = {} if added is None else {i: added[:, i] for i in range(len(endo)) if np.any(added[:, i])}
+        if any(i in means for i in trends) and dynare_bug("forecast-decomposition-trend", rep, m):
+            trends = {}
+        means = {i: x - trends[i] if i in trends else x for i, x in means.items()}
         own = {}
         if rest and any(x is not None for x in stored.values()):
-            own = self._sd_other_forecasts(res, ft, ps, stored, rest, rep)
+            own = self._sd_other_forecasts(ft, stored, rest, path, rep)
+            own = {i: x - trends[i] if i in trends else x for i, x in own.items()}
             # Dynare: zero for the variables that are not in the list, an error for those of the list that the forecast does not hold
-            if (any(i in i_var for i in rest) or any(np.any(x != ys[i]) for i, x in own.items())) and \
+            if (any(i in i_var for i in rest) or any(np.any(np.abs(x - ys[i]) > 1e-14 * max(1.0, abs(ys[i]))) for i, x in own.items())) and \
                     dynare_bug("forecast-decomposition-list", rep, m):
                 own = {}
         for i in i_var:
@@ -154,30 +161,38 @@ class ForecastDecompMixin:
             ys = np.where(log_mask(self.model), np.log(np.where(ys > 0, ys, 1.0)), ys)
         return ys
 
-    def _sd_other_forecasts(self, res, ft, ps, stored, rest, replicate=False):
+    def _sd_run_forecast(self, ft, ps, stored):
+        """``(path, added)`` of the forecast of this run that is in ``stored``, one column per variable: the path itself, and the trends
+        and data means that it holds (None: none).  ``(None, None)`` when the forecast in oo_ is another one, or was changed."""
+        key = "conditional_forecast" if ft == "conditional" else "forecast" if ps in ("calibration", "mle_mode") else "MeanForecast"
+        run = self.__dict__.get("_sd_paths", {}).get(key)
+        if run is None:
+            return None, None
+        if "smoothed" in run:                            # estimation(forecast=N) at the mode: its smoother and horizon
+            from .forecast import forecast_at
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    fc = forecast_at(self.model, smoothed=run["smoothed"], horizon=run["horizon"], var_list=list(self.model.endo_names),
+                                     shift_bands=True)
+            except (NotImplementedError, ValueError, KeyError):
+                return None, None
+            run = {"mean": fc.path + fc.added, "added": fc.added}
+        path = run["mean"]
+        for i, x in stored.items():
+            if x is not None and (len(x) != len(path) or np.any(np.abs(x - path[:, i]) > 1e-9 * np.maximum(1, np.abs(x)))):
+                return None, None
+        return path, run.get("added")
+
+    def _sd_other_forecasts(self, ft, stored, rest, path, replicate=False):
         """``{index: path}`` for the variables ``rest``: what the stored forecast holds, else the path of the same run (from the
         same starting state, with the same rules).  NaN, with a warning, where neither is there."""
         out = {i: stored[i] for i in rest if stored[i] is not None}
         missing = [i for i in rest if i not in out]
         if not missing:
             return out
-        have = {i: x for i, x in stored.items() if x is not None}
-        L = len(next(iter(have.values())))
-        path = None
-        if ft == "unconditional":
-            path = self.__dict__.get("_sd_paths", {}).get("forecast" if ps in ("calibration", "mle_mode") else "MeanForecast")
-            if isinstance(path, tuple):                      # estimation(forecast=N) at the mode: its smoother and horizon
-                from .forecast import forecast_at
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        fc = forecast_at(self.model, smoothed=path[0], horizon=path[1], var_list=list(self.model.endo_names), shift_bands=True)
-                    path = np.column_stack([fc.Mean[v] for v in self.model.endo_names])
-                except (NotImplementedError, ValueError, KeyError):
-                    path = None
-        # the forecast in oo_ must be the one the path belongs to
-        if path is None or len(path) != L or any(len(x) != L or np.any(np.abs(x - path[:, i]) > 1e-9 * np.maximum(1, np.abs(x)))
-                                                 for i, x in have.items()):
+        if path is None:
+            L = len(next(x for x in stored.values() if x is not None))
             path = np.full((L, len(stored)), np.nan)
             names = list(self.model.endo_names)
             from .dynare_bugs import warn_outer
@@ -217,6 +232,6 @@ class ForecastDecompMixin:
         if gap.size and np.any(gap > 1e-7 * np.maximum(size, 1e-3)):
             last = self._sd_initial_date + (len(res.smoothed) - 1)
             when = str(last) if getattr(self, "_sd_sample_date", None) is not None else f"period {len(res.smoothed)}"
-            trends = bool(np.any(res.TrendCoeffs)) and getattr(self.model, "_replicate_dynare_bugs", False)
+            trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)
             warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind,
-                             trends=trends)
+                             trends=bool(trends))

@@ -263,6 +263,93 @@ def test_the_forecasts_of_an_estimation(tmp_path, ml):
     assert np.abs(fd(b)[0, -1, 40]) > 1e-3
 
 
+ML = "estimated_params; stderr ea, 0.01, 0.0001, 1; end;\n"
+TRENDS = CASES["trends"]
+
+
+# Dynare's initial values of y in the first forecast period (Octave 8.4, Dynare 7.2)
+@pytest.mark.parametrize("trends, options, theirs", [
+    (TRENDS, "", 0.041), ("", ", prefilter=1", -0.004169), (TRENDS, ", prefilter=1, first_obs=5", 0.013410)])
+@pytest.mark.parametrize("listed", ["y p r a", "r"])
+def test_trends_and_means_after_an_estimation(tmp_path, trends, options, theirs, listed):
+    first = ", first_obs=5" if "first_obs" in options else ""
+    est = f"estimation(datafile=q, order=1, mode_compute=4%s, smoother, nograph{options}) {listed};\n"
+    sd = SD.replace("calibration", "mle_mode" + first)
+    if listed == "r" and "prefilter" in options:                    # Dynare's forecast needs the observed variables in the list
+        listed = "y p"
+        est = est.replace(" r;", " y p;")
+    text = BASE + trends + ML + est % ", forecast=8"
+    a, w = run(tmp_path / "a", text + FORECAST.replace("calibration", "mle_mode" + first).replace("y p r a;", listed + ";"))
+    s, _ = run(tmp_path / "s", BASE + trends + ML + est % "" + SET + sd)
+    np.testing.assert_allclose(fd(a), z(s), rtol=0, atol=1e-14)
+    assert ids(w).count("forecast-decomposition-trend") == (listed != "r")
+    if listed == "y p r a":
+        b, w = run(tmp_path / "b", text + FORECAST.replace("calibration", "mle_mode" + first), replicate_dynare_bugs=True)
+        assert "forecast-decomposition-trend" in ids(w)
+        assert fd(b)[0, -2, -8] == pytest.approx(theirs, abs=2e-6)
+    # the forecast command after the estimation: no trend in it
+    if "prefilter" not in options:
+        _, w = run(tmp_path / "c", text + "forecast(periods=8, nograph) y p r a;\n" + FORECAST.replace("calibration", "mle_mode" + first))
+        assert "forecast-decomposition-trend" not in ids(w)
+
+
+def test_trends_and_means_after_a_metropolis(tmp_path):
+    est = EST + ("estimation(datafile=q, order=1, mode_compute=4, forecast=8, smoother, nograph, mh_nblocks=1, mh_replic=200%s) y p r a;\n"
+                 ) + FORECAST.replace("calibration", "posterior_mean")
+    out = {}
+    for name, trends, options in (("a", TRENDS, ", prefilter=1"), ("b", TRENDS, "")):
+        r, w = run(tmp_path / name, BASE + trends + est % options)
+        assert ids(w).count("forecast-decomposition-trend") == 1
+        assert np.abs(fd(r)[:, -2, 40:]).max() < 2e-3                                   # the mean of the draws is not the path at their mean
+        old, _ = run(tmp_path / (name + "r"), BASE + trends + est % options, replicate_dynare_bugs=True)
+        out[name] = fd(old)[0, -2, 40]
+    assert out["a"] == pytest.approx(0.0166, abs=2e-3) and out["b"] == pytest.approx(0.041, abs=2e-3)
+
+
+def test_trends_in_a_conditional_forecast(tmp_path):
+    text = BASE + TRENDS + ML + ("estimation(datafile=q, order=1, mode_compute=4, first_obs=1, smoother, nograph) y p r a;\n"
+        "conditional_forecast_paths; var r; periods 1:4; values 0.03; var y; periods 1:4; values 0.01; var a; periods 1:4; values 0.005; end;\n"
+        "conditional_forecast(parameter_set=mle_mode, controlled_varexo=(ep, ey, ea), periods=8, replic=10);\n"
+        ) + FORECAST.replace("unconditional", "conditional").replace("calibration", "mle_mode")
+    a, w = run(tmp_path / "a", text)
+    assert ids(w) == ["forecast-decomposition-trend"] and np.abs(fd(a, "conditional")[:, -2, 40:]).max() < 1e-6
+    np.testing.assert_allclose(fd(a, "conditional")[0, -1, 40:44], 0.01 - 0.001 * np.arange(41, 45), atol=1e-12)
+    b, _ = run(tmp_path / "b", text, replicate_dynare_bugs=True)
+    assert fd(b, "conditional")[0, -2, 40] == pytest.approx(0.041, abs=1e-6)
+
+
+@pytest.mark.parametrize("trends", ["", TRENDS])
+@pytest.mark.parametrize("log", [False, True])
+def test_smoother2histval_with_prefilter(tmp_path, trends, log):
+    """The forecast from the starting values continues the sample, and Dynare's starting values (Octave: y -0.021642)."""
+    base, data, names = BASE, None, "y p r a"
+    if log:
+        names = "y p a"
+        base = ("var y p a; varexo ea ey ep; model; a = a(-1)^0.8*exp(ea); y = y(-1)^0.5*a*exp(ey); p = p(-1)^0.6*y^0.3*exp(ep); end;\n"
+                "initval; a = 1; y = 1; p = 1; end; shocks; var ea; stderr 0.01; var ey; stderr 0.01; var ep; stderr 0.005; end;\n"
+                "steady; varobs y p;\noptions_.loglinear = true;\n")
+        data = {k: c * np.exp(Q[k]) for k, c in (("y", 1.02), ("p", 1.03))}
+    base += trends + "options_.prefilter = 1;\n"
+    calib, fc = CALIB.replace("y p r a", names), FORECAST.replace("y p r a", names)
+    text = base + calib + f"smoother2histval;\noptions_.prefilter = 0;\nforecast(periods=8, nograph) {names};\noptions_.prefilter = 1;\n"
+    a, w = run(tmp_path / "a", text + fc, data=data)
+    assert ids(w).count("smoother2histval-prefilter") == 1 and not said(w, ForecastDecompositionWarning)
+    text_, = [str(x.message) for x in w if "#dynare-bug-smoother2histval-prefilter" in str(x.message)]
+    assert "in the units of the model" in text_ and "at the level of the data" in text_
+    s, _ = run(tmp_path / "s", base + SET + SD.replace("y p r", "y p"), data=data)
+    np.testing.assert_allclose(fd(a), z(s), rtol=0, atol=1e-14)
+    b, w = run(tmp_path / "b", text + fc, data=data, replicate_dynare_bugs=True)
+    assert "smoother2histval-prefilter" in ids(w) and "smoother2histval does not help" in said(w, ForecastDecompositionWarning)[0]
+    raw = float(np.ravel(b.oo_["SmoothedVariables"]["y"])[-1])
+    assert np.ravel(b.M_["endo_histval"])[0] == (np.exp(raw) if log else raw) and (log or raw == pytest.approx(-0.021642, abs=1e-6))
+    # an outfile holds the same values; without prefilter nothing changes
+    r, w = run(tmp_path / "c", base + calib + "smoother2histval(outfile=h);\n", data=data)
+    assert "smoother2histval-prefilter" in ids(w)
+    saved = loadmat(next((tmp_path / "c").rglob("h.mat")), simplify_cells=True)
+    row = np.concatenate([np.ravel(v) for k, v in saved.items() if k == "DATA__"])
+    assert row[0] == np.ravel(a.M_["endo_histval"])[0]
+
+
 def _logs(tmp_path, log, statements, **kw):
     """The log-linear model of the check in Octave, in levels with loglinear, or written in logs."""
     head = "var y p a; varexo ea ey ep; parameters rho; rho = 0.8;\n"

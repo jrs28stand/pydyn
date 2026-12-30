@@ -54,13 +54,15 @@ Where Dynare 7.2 goes wrong and pydyn does not (each with a `DynareBugWarning`; 
 | [variables that are not in the list](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-list) | forecast of zero, "Initial values" minus the sum of the shocks | every variable has its own forecast, also if the `forecast` command left it out |
 | [`loglinear`](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-loglinear) | "Initial values" off by log(steady state) - steady state | right |
 | [`observation_trends` with `smoother2histval`](DYNARE_BUGS.md#dynare-bug-smoother2histval-observation-trends) | the forecast starts from the series with its trend | the trend is taken out |
+| [`prefilter` with `smoother2histval`](DYNARE_BUGS.md#dynare-bug-smoother2histval-prefilter) | the observed variables start with the mean of the data | they start around the steady state |
+| [`observation_trends` or `prefilter`, after `estimation(forecast=N)` or `conditional_forecast` with estimated parameters](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-trend) | trend and mean of the data in "Initial values" | taken out |
 | [`forecast_type=conditional` with some shocks controlled](DYNARE_BUGS.md#dynare-bug-conditional-decomposition-all-shocks) | stops | the other shocks are zero |
 | [the red line](DYNARE_BUGS.md#dynare-bug-forecast-decomposition-line) | one period late (unconditional), outside the figure with dates | between the sample and the forecast |
 
 In Dynare, name every variable that you want to use later, and every shock in `controlled_varexo`.
 
-After `estimation(forecast=8)` the stored forecast of an observed variable holds its `observation_trends`, in Dynare as in pydyn, and the decomposition puts the
-trend into "Initial values". Use the setting in models with trends.
+**Units.** A decomposition is in deviations: means and trends are taken out, in the sample and in the forecast. After `estimation(forecast=8)` the forecasts themselves (`oo_.forecast`, `oo_.MeanForecast`) are at
+the level of the data, with the trends and, with `prefilter`, the mean of the data. After `smoother2histval;` the forecasts are in the units of the model, without either.
 
 ## A future that is partly known
 

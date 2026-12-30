@@ -145,6 +145,8 @@ class ConditionalForecastMixin:
                 raise R.ResultsError(f"conditional_forecast: {exc}") from None
             raise
         self._store_cf(cf)
+        mean = np.column_stack([cf.cond["Mean"][v] for v in m.endo_names])
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "conditional_forecast": {"mean": mean, "added": cf.added}}
 
     def _cf_calibration_ready(self):
         R = _R()

@@ -794,6 +794,9 @@ _LIST = [
     _b("forecast-decomposition-loglinear",
        "with loglinear, shock_decomposition(forecast_type=...) subtracts the steady state in levels from a forecast in logs: the difference goes "
        "to the initial values"),
+    _b("forecast-decomposition-trend",
+       "shock_decomposition(forecast_type=...) after an estimation: its forecasts hold the observation trends and, with prefilter, the mean of "
+       "the data, which the smoothed variables of the decomposition do not: they go to the initial values"),
     _b("conditional-decomposition-all-shocks",
        "shock_decomposition(forecast_type=conditional) stops unless controlled_varexo names every shock of the model"),
     _b("forecast-decomposition-line",
@@ -802,6 +805,10 @@ _LIST = [
     _b("smoother2histval-observation-trends",
        "smoother2histval takes the observation trends into the starting values of the model's variables: a forecast from them does not continue "
        "the sample"),
+    _b("smoother2histval-prefilter",
+       "with prefilter, smoother2histval puts the mean of the data into the starting values of the observed variables, where the model has its "
+       "steady state. Without it, forecasts from these starting values are in the units of the model, without the mean of the data; "
+       "estimation(forecast=...) gives forecasts at the level of the data"),
     _b("csv-empty-cells-octave",
        "under Octave, Dynare reads empty cells of a .csv data file as zeros, without a message; noted only, pydyn reads them as missing",
        noted=True),

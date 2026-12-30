@@ -2256,6 +2256,16 @@ Octave with a log-linear model and the same model written in logs: smoothed vari
 -2.6137 = log(4) - 4 instead of 0.0000, for `unconditional` and `conditional`, and after `estimation(loglinear, forecast=8)`. pydyn subtracts the log of the steady state.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
+<a id="dynare-bug-forecast-decomposition-trend"></a>
+## Trends and data means in the forecasts of an estimation (`forecast-decomposition-trend`)
+
+After `estimation(forecast=N)`, `oo_.forecast` (after a Metropolis `oo_.MeanForecast`) gives the observed variables at the level of the data: with their `observation_trends` and, with
+`prefilter`, with the mean of the data. `conditional_forecast` with estimated parameters adds the trends too. The smoothed variables of a decomposition are deviations without either, but
+`shock_decomposition.m` subtracts only the steady state from the forecast, so "Initial values" jumps where the forecast starts. Octave, first forecast period of `y`: 0.0410 with a trend of 0.001
+and 40 observations (0.0000 in the period before), the same for the conditional forecast; -0.0042, the mean of the data, with `prefilter`; 0.0134 with both and `first_obs=5`. pydyn takes trend and mean out,
+so that the sample and the forecast are both deviations; the result is that of `forecast_periods`. With `prefilter` the trend that is taken out is the one without its mean over the sample.
+A forecast in `oo_` that is not the one of this run, or was changed, is used as it is. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-conditional-decomposition-all-shocks"></a>
 ## `forecast_type=conditional` with some of the shocks controlled (`conditional-decomposition-all-shocks`)
 
@@ -2281,6 +2291,15 @@ reached at the end of the sample becomes a deviation from the steady state that 
 simult_", `+forecasts/run.m`, line 130), and so does `conditional_forecast` with estimated parameters. pydyn takes it out here too, also with `outfile`; the forecast is then that of the model's
 variables, without the trend. The manual says only that the smoothed values are used, so `replicate_dynare_bugs=True` is there for those who want the values as they are stored. Ruled by Jacob
 on 30 December 2026.
+
+<a id="dynare-bug-smoother2histval-prefilter"></a>
+## `smoother2histval` with `prefilter` (`smoother2histval-prefilter`)
+
+With `prefilter` the smoother works on data without their mean, and `oo_.SmoothedVariables` gets the mean back for the observed variables only. `smoother2histval.m` copies these values into the starting
+values of the model, where the observed variables have their steady state (zero) and the other variables are around theirs. In a test (Octave) `y` starts at -0.0216, of which -0.0042 is the mean
+of the data. Dynare's own forecast after an estimation takes the mean out and puts the steady state in ("takes care of prefiltering", `+forecasts/run.m`, lines 119 to 127). pydyn does the same here, also with
+`outfile` and in logs under `loglinear`. **Forecasts from these starting values are in the units of the model, without the mean of the data; `estimation(forecast=...)` gives them
+at the level of the data.** `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-csv-empty-cells-octave"></a>
 ## Empty cells of a .csv file under Octave (`csv-empty-cells-octave`)

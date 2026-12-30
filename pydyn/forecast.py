@@ -223,6 +223,7 @@ class Forecast:
     replic: int = 0
     task: str = "simul"
     path: np.ndarray = field(default=None, repr=False)      # (periods, n_endo): the mean of every variable, without trends
+    added: np.ndarray = field(default=None, repr=False)     # (periods, n_endo): what forecast_at adds to the observed variables
 
     def as_oo(self) -> dict:
         """``oo_.forecast`` as nested plain dicts."""
@@ -515,6 +516,18 @@ def _dr_from_rules(sol, G, H, ys_c):
             "order": 1, "pruning": False}
 
 
+def _added_to_observed(res, horizon, start=1):
+    """``(periods, n_endo)``: the trends, and under prefilter the mean of the data in place of the steady state, that Dynare adds
+    to the forecasts of the observed variables, for the periods ``start`` .. ``horizon`` after the sample."""
+    out = np.zeros((horizon + 1 - start, len(res.endo_names)))
+    mf, first = np.asarray(res.obs_index, int), int(res.options_first_obs)
+    tc = np.asarray(res.TrendCoeffs, float)[mf]
+    out[:, mf] = np.outer(first + res.nobs - 1 + np.arange(start, horizon + 1), tc)
+    if int(res.options.get("prefilter", 0)) == 1:
+        out[:, mf] += np.asarray(res.obs_constant, float) - _smoothed_pieces(res)[2][mf] - tc * np.mean(np.arange(first, first + res.nobs))
+    return out
+
+
 @scoped
 def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=None, mcmc=None, data=None,
                 horizon=None, conf_sig=None, var_list=None, smoothed=None, shift_bands=None, **smoother_options):
@@ -622,6 +635,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
             ci_me = ci_me + adj[..., None]
     out = _pack(model, var_list, ivar, yf, ci, ci_me, horizon, conf_sig, 1, varobs, Hme, y0, method, 0, "smoother")
     out.path = np.array(path[1:1 + horizon], float)
+    out.added = _added_to_observed(res, horizon)
     if model.n_exo_det:
         for i, nm in enumerate(model.exo_det_names):
             out.Exogenous[nm] = np.array(ex_det[ml:ml + horizon, i], float)
@@ -651,6 +665,7 @@ class PosteriorForecast:
     mean_draws: np.ndarray = field(default=None, repr=False)   # (draws, horizon, n_endo) when keep_draws
     point_draws: np.ndarray = field(default=None, repr=False)
     me_draws: np.ndarray = field(default=None, repr=False)     # (draws, horizon, n_obs)
+    added: np.ndarray = field(default=None, repr=False)        # (horizon, n_endo): trends and prefilter means in the forecasts
 
 
 def _stats(draws, names_idx, names, mh_conf_sig):
@@ -715,6 +730,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
     mean_d = np.full((B, horizon, n), np.nan)
     point_d = np.full((B, horizon, n), np.nan)
     me_d = np.full((B, horizon, len(obs_names)), np.nan)
+    added = np.zeros((horizon, n))
     any_me = False
     # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4
     qz_local = [smoother_options.pop("qz_criterium", None) or float(estimation.options["qz_criterium"])]
@@ -743,6 +759,9 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
             paths[1][t + 1] = G @ paths[1][t] + B1 @ e[:, t]
         t_idx = (first_obs - 1) + gend + np.arange(1 - ml, horizon + 1)         # (1-maxlag:horizon)
         out = []
+        added[:, mf] += np.outer(t_idx[ml:], tc) / B
+        if prefilter:
+            added[:, mf] += (res.obs_constant - tc * np.mean(np.arange(first_obs, first_obs + gend))) / B
         for path in paths:
             if prefilter:
                 path[:, mf] += res.obs_constant[None, :]
@@ -773,7 +792,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         sel = [v for v in obs_names if v in var_list]
         res_me = _stats(me_d, [obs_names.index(v) for v in sel], sel, mh_conf_sig)
     return PosteriorForecast(var_list=var_list, horizon=horizon, mh_conf_sig=float(mh_conf_sig), draws=B,
-                             MeanForecast=res_mean, PointForecast=res_point, PointForecastME=res_me, params=params,
+                             MeanForecast=res_mean, PointForecast=res_point, PointForecastME=res_me, params=params, added=added,
                              mean_draws=mean_d if keep_draws else None, point_draws=point_d if keep_draws else None,
                              me_draws=me_d if (keep_draws and any_me) else None)
 
@@ -810,6 +829,7 @@ class ConditionalForecast:
     initial_state: np.ndarray
     parameter_set: object
     endo_names: list
+    added: np.ndarray = field(default=None, repr=False)     # (periods + 1, n_endo): the observation trends in the forecasts
 
     def as_oo(self) -> dict:
         return {"cond": self.cond, "uncond": self.uncond, "controlled_exo_variables": self.controlled_exo_variables,
@@ -1107,7 +1127,8 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
                                controlled_variables_index=cv_dr, instruments=controlled_varexo,
                                graph={"title": title, "fname": getattr(model, "fname", getattr(model, "name", ""))},
                                periods=periods, replic=replic, conf_sig=conf_sig, paths=mcv, trend=trend_full,
-                               initial_state=init, parameter_set=parameter_set, endo_names=endo)
+                               initial_state=init, parameter_set=parameter_set, endo_names=endo,
+                               added=_added_to_observed(res, periods, 0) if estimated else None)
 
 
 # ====================================================================== what the graphs draw

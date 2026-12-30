@@ -86,6 +86,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """oo_.SmoothedVariables, ... as matlab/kalman/store_smoother_results.m writes them (columns, T x 1)."""
         R = _R()
         m = self.model
+        self._smooth_prefilter = int(res.options.get("prefilter", 0) or 0) == 1
         self._smooth_res = res                      # what forecasts.run(..., 'smoother') starts from
         sel = self._selected_variables()            # None, or (names, declaration-order columns of the k-step arrays)
         for f in ("Smoother", "SmoothedVariables", "UpdatedVariables", "FilteredVariables",
@@ -1182,7 +1183,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except (NotImplementedError, ValueError, KeyError) as exc:
             raise R.ResultsError(f"estimation: forecast: {exc}") from None
         self._store_forecast(fc)
-        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": (res, horizon)}
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": {"smoothed": res, "horizon": horizon}}
 
     def _forecast_struct(self, fc):
         R = _R()
@@ -1465,6 +1466,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         for i, v in enumerate(endo)]
             init = np.stack([init_state(r) for r in smoothers])[:, None, :]
             self._store_pm3("Init_State", init, vl, cols, mcs, parent="Smoother")
+            self._smooth_prefilter = int(smoothers[0].options.get("prefilter", 0) or 0) == 1
             self._store_pm3("Constant", stack(lambda r: r.Constant, endo, True), vl, cols, mcs)
             trend = np.stack([np.column_stack([np.asarray(r.Trend[v], float) if v in obs else np.full(gend, np.nan)
                                                for v in endo]) for r in smoothers])    # NaN where the variable is not observed
@@ -1496,7 +1498,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: posterior forecasts: {exc}") from None
         idx = {v: m._ie[v] for v in var_list}
         self._store_pm3("MeanForecast", pf.mean_draws, vl, [idx[v] for v in vl], mcs)
-        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "MeanForecast": np.mean(pf.mean_draws, axis=0)}
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "MeanForecast": {"mean": np.mean(pf.mean_draws, axis=0), "added": pf.added}}
         # the point forecasts add a path of shocks drawn for each sub-draw: the draws behind the values are the (parameter draw,
         # shock path) pairs, all distinct, so the values have no repeats to correct for (correction 1)
         own = None if self._pm3_repeats is None else _post_kd.repeated_draws(np.arange(B, dtype=float)[:, None], est)
@@ -2140,7 +2142,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     s[v] = R.col(x)
                 out[key] = s
         self.set_oo("forecast", out)
-        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": fc.path}
+        self._sd_paths = {**self.__dict__.get("_sd_paths", {}), "forecast": {"mean": fc.path}}
         self.fig_forecast(fc)
 
     def _print_mode(self, est, mode, no_density):
