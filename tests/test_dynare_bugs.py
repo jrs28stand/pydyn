@@ -62,6 +62,8 @@ PLUMBING = {
     ("results_post.py", 'if n < len(est.varobs) and (filt != "nlkf" or getattr(self.model, "_replicate_dynare_bugs", False)):'),
     # hands the rule to the compiled solver; curb_note calls dynare_bug where the two rules have differed
     ("occbin_kernel.py", 'return 0 if not on else 2 if getattr(ob.model, "_replicate_dynare_bugs", False) else 1'),
+    # a tolerance for equal likelihoods (rounding), agreed with JDyn; not a bug with a corrected version
+    ("occbin_filter.py", 'self.tie = 0.0 if _rl.exact() or getattr(ob.model, "_replicate_dynare_bugs", False) else TIE'),
     # only what a warning says
     ("results_fd.py", "if not replicate:                                # (Dynare's zeros are taken)"),
     ("results_fd.py", 'trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)'),

@@ -364,3 +364,54 @@ def test_curb_retrench_does_not_depend_on_rounding_far_after_the_spell(tmp_path,
         case = (DATA / "ob1a" / "ob1a.mod").read_text()
         (tmp_path / "c.mod").write_text(case)
         assert float(pydyn.dynare(str(tmp_path / "c.mod"), quiet=True, nosave=True).oo_["occbin"]["simul"]["error_flag"]) == 0
+
+
+# ------------------------------------------------------------------------------------------ two regime sequences with the same likelihood
+def at_the_floor(tmp_path, seed):
+    """An estimation with observations of the rate only where it is at its floor: there the likelihood does not depend on how long the bound is
+    expected to bind.  ro is r with rounding errors (1.1*0.7*y - 0.77*y)."""
+    head = (HEAD.replace("relax rn>rlb;", "relax rn>rlb+0.003;").replace("rho=0.6", "rho=0.85").replace("rn a u;", "rn a u ro wa;")
+            .replace("a=ra*a(-1)+ey;", "a=ra*a(-1)+ey;\nwa=0.7*y;\nro=r+1.1*wa-0.77*y;").replace("u=0; end;", "u=0; ro=0; wa=0; end;"))
+    m = run(tmp_path, "", head=head)[0].model
+    rng = np.random.default_rng(seed)
+    x = Occbin(m).simulate(rng.standard_normal((60, 3)) * [.012, .003, .002], periods=60).piecewise[:60]
+    d = {v: x[:, m.endo_names.index(v)].copy() for v in ("y", "ro", "p")}
+    low = d["ro"] <= -0.01 + 1e-12
+    d["ro"] += rng.standard_normal(60) * 5e-4
+    d["y"][low] = d["p"][low] = np.nan
+    (tmp_path / "q.m").write_text("".join(f"{v}=[{' '.join('NaN' if z != z else '%.12g' % z for z in w)}]';\n" for v, w in d.items()))
+    return run(tmp_path, "shocks; var ro; stderr 0.0005; var y; stderr 0.001; var p; stderr 0.0005; end;\nvarobs y ro p;\n"
+               "estimated_params; ka, 0.03, , , normal_pdf, 0.03, 0.005; ra, .8, , , beta_pdf, .8, .05; si, 1.5, , , normal_pdf, 1.5, .1; end;\n"
+               "occbin_setup;\nestimation(datafile=q, mode_compute=0, mh_replic=0, cova_compute=0, nograph);\n", head=head)[0].model
+
+
+@pytest.mark.parametrize("seed", [0, 4])
+def test_rounding_does_not_choose_between_regimes_of_the_same_likelihood(tmp_path, seed, monkeypatch):
+    from pydyn import occbin_filter, occbin_kernel
+    from pydyn.occbin_estimation import OccbinEstimation
+    m = at_the_floor(tmp_path, seed)
+
+    def values():
+        e, rng = OccbinEstimation(m), np.random.default_rng(0)
+        x0 = np.array(e.x0)
+        return np.array([e.log_likelihood(x0 * (1 + 1e-10 * rng.standard_normal(3))) for _ in range(20)])
+    kept = values()
+    assert np.ptp(kept) < 1e-6
+    with monkeypatch.context() as mp:                                    # Dynare's comparison: the 15th digit decides
+        mp.setattr(occbin_filter, "TIE", 0.0)
+        assert np.ptp(values()) > 1e-2
+    m._replicate_dynare_bugs = True
+    assert np.ptp(values()) > 1e-2
+    m._replicate_dynare_bugs = False
+
+    def none(*a, **k):
+        raise occbin_kernel.GiveUp("test")
+    monkeypatch.setattr(occbin_kernel, "Pkf", none)                       # the Python code
+    np.testing.assert_allclose(values()[:5], kept[:5], atol=1e-7)
+
+
+def test_lowest_of_a_cycle_with_a_tolerance():
+    from pydyn.occbin_filter import _first_lowest, _lower
+    assert _first_lowest([3.0, 1.0 + 1e-12, 1.0], 1e-9) == 1 and _first_lowest([3.0, 1.0 + 1e-12, 1.0], 0.0) == 2
+    assert _first_lowest([np.inf, np.inf], 1e-9) == 0
+    assert _lower(1.0, np.inf, 1e-9) and not _lower(np.inf, np.inf, 1e-9) and not _lower(-500.0 - 1e-8, -500.0, 1e-9) and _lower(-500.1, -500.0, 1e-9)

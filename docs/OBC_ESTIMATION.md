@@ -54,6 +54,14 @@ the decompositions and `calib_smoother(parameter_set=...)`, and `smoother2histva
 earlier `calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
 `replicate_dynare_bugs=True` and a run with no mode search and no chain.
 
+**Two regime sequences with the same likelihood.** The piecewise Kalman filter tries several regime sequences in a period and keeps the one
+with the best likelihood. Where a period's data do not tell two sequences apart (for instance only the policy rate is observed, and it is at its floor:
+the data say nothing about how long the bound will bind), the two likelihoods differ in the 15th digit, and Dynare's `alt.lik < best.lik`
+lets rounding choose. The next periods start from the chosen state, so the likelihood can jump by up to 2 points when a parameter
+moves by 1e-10. pydyn counts likelihoods that agree to 1e-9 (relative) as equal and keeps the first candidate, also for the best sequence of a
+cycle. In Octave mode and with `replicate_dynare_bugs=True` it compares as Dynare. This removes the jumps from rounding only: which of two such
+sequences is the right one the data do not say.
+
 ## 1. The estimation option, several equations, failing trial points
 
 ### 1a. `obc_method`, `obc_horizon`, `obc_selection` on `OccbinEstimation`

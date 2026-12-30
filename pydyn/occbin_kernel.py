@@ -432,7 +432,7 @@ def _options(sim, ob):
 class _Pkf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "one_state")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip", "cyc")] + [("log2pi", _d), ("tol", _d)]
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip", "cyc")] + [("log2pi", _d), ("tol", _d), ("tie", _d)]
                 + [(k, _i) for k in ("guess", "relax", "relax_tol", "predicted")])
 
 
@@ -497,7 +497,7 @@ class Pkf:
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
                       int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim, ctx.ob),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
-                      None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol),
+                      None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol), float(ctx.tie),
                       int(bool(o["filter.guess_regime"])), int(bool(o["filter.use_relaxation"])), int(o["filter.use_relaxation_tol_period"]), int(predicted))
         self.next = 1
 

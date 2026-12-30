@@ -846,6 +846,23 @@ def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, 
 
 
 # ====================================================================== piecewise Kalman filter
+#: Where a period's data do not tell two regime sequences apart (only the rate is observed, and it is at its floor: the length of the spell does
+#: not matter), their likelihoods differ in the last digits only, and without a tolerance rounding would choose the state that the next periods start from
+TIE = 1e-9
+
+
+def _lower(a, b, tie):
+    """``a < b``, by more than ``tie`` relative to ``b`` (at least 1)."""
+    return bool(a < b and (tie == 0.0 or not np.isfinite(b) or b - a > tie * max(1.0, abs(b))))
+
+
+def _first_lowest(values, tie):
+    """The position of the first value that is not more than ``tie`` above the lowest one."""
+    v = np.asarray(values, float)
+    i = int(np.argmin(v))
+    return i if tie == 0.0 or not np.isfinite(v[i]) else next(j for j in range(i + 1) if not _lower(v[i], v[j], tie))
+
+
 class _PKFContext:
     """What the piecewise Kalman filter needs besides the filter quantities: the solver, the state
     space (``r``: declaration indices of the filter states, in Dynare's decision-rule order), the
@@ -869,6 +886,9 @@ class _PKFContext:
         self.n = ob.n
         self.one_state = periodic_solution_state(options, ob.model) == "last_update"
         self.kalman_tol = float(options.get("kalman_tol", 1e-10))
+        #: likelihoods of two regime sequences that agree to this (relative) count as equal, and the first one stays; 0: Dynare's ``<``
+        from . import reflapack as _rl
+        self.tie = 0.0 if _rl.exact() or getattr(ob.model, "_replicate_dynare_bugs", False) else TIE
         #: (n_exo, n_exo, T + 1) with heteroskedastic_filter: period t (0-based) is predicted with Qv[:, :, t]
         self.Qv = None
         #: smoother: the forecast steps of each update (options_.nk) and whether their covariances are kept
@@ -1157,7 +1177,7 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
                 is_periodic = True
                 if o["filter.periodic_solution"]:
                     i0 = hits[0]
-                    im = int(np.argmin(lik_hist[i0:]))
+                    im = _first_lowest(lik_hist[i0:], ctx.tie)
                     sim["periods"] = max(sim["periods"], _max_start(regimes0))
                     sim["maxit"] = 1
                     flag, out2 = ctx.solver.solve(shocks, init, sim, init_regime=[regime_hist[i0 + im]])
@@ -1234,7 +1254,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
             if alt.error_flag == 0 and alt.regimes != best.regimes:
                 likvec.append(alt.lik)
                 regvec.append(alt.regimes[0])
-            if alt.error_flag == 0 and alt.lik < best.lik:
+            if alt.error_flag == 0 and _lower(alt.lik, best.lik, ctx.tie):
                 best = alt
         else:
             if t > int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]):
@@ -1267,7 +1287,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
             if regR[0] not in regvec:
                 likvec.append(resR.lik)
                 regvec.append(regR[0])
-            if resR.error_flag == 0 and resR.lik < best.lik:
+            if resR.error_flag == 0 and _lower(resR.lik, best.lik, ctx.tie):
                 best = resR
         brute = loss_fn = False
     if (brute and (info0 and info1)) or (brute_extra and (info0 or info1)):
@@ -1294,7 +1314,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
             if use.regimes[0] not in regvec:
                 regvec.append(use.regimes[0])
                 likvec.append(use.lik)
-            if use.lik < best.lik:
+            if _lower(use.lik, best.lik, ctx.tie):
                 best = use
     if loss_fn and (info0 or info1):
         res_f = _findmin(ctx, step)
@@ -1303,7 +1323,7 @@ def _engine(ctx: _PKFContext, t, step: _Step, regimes_pair) -> _Update:
             if c.error_flag == 0 and c.regimes[0] not in regvec:
                 regvec.append(c.regimes[0])
                 likvec.append(c.lik)
-            if c.error_flag == 0 and c.lik < best.lik:
+            if c.error_flag == 0 and _lower(c.lik, best.lik, ctx.tie):
                 best = c
     if len(likvec) > 1:
         lv = np.asarray(likvec, float)
