@@ -51,3 +51,16 @@ def test_compiled_equals_python(monkeypatch):
             np.testing.assert_array_equal(python[0], compiled[0])
             np.testing.assert_array_equal(python[1], compiled[1])
     assert used > 90 and codes.get(0, 0) > 60 and len(codes) > 1, (used, codes)
+
+
+@pytest.mark.parametrize("n", [21, 30])
+def test_large_sylvester_fallback(n):
+    """v = d + g v h with an explosive h (where doubling fails): Schur bases instead of an (n^2 x n^2) system."""
+    from pydyn.optimal_policy import _sylvester_hessenberg_schur
+    rng = np.random.default_rng(n)
+    d, h = rng.normal(size=(n, n)), rng.normal(size=(n, n)) / 3
+    g = 0.99 * h.T
+    v = _sylvester_hessenberg_schur(d, g, h)
+    np.testing.assert_allclose(v, d + g @ v @ h, atol=1e-9 * np.abs(v).max())
+    K = np.eye(n * n) - np.kron(h.T, g)
+    np.testing.assert_allclose(v.ravel(order="F"), np.linalg.solve(K, d.ravel(order="F")), rtol=1e-6, atol=1e-8 * np.abs(v).max())

@@ -993,6 +993,13 @@ def _sylvester_hessenberg_schur(d, g, h):
     """Fallback of discretionary_policy_engine: v = d + g v h (solved directly)."""
     n, m = d.shape
     from scipy import linalg
+    if n * m > 400:                                            # n**3: column by column in the Schur bases of g and h
+        S, U = linalg.schur(g, output="complex")
+        T, W = linalg.schur(h, output="complex")
+        rhs, x, eye = U.conj().T @ d @ W, np.zeros((n, m), complex), np.eye(n)
+        for j in range(m):
+            x[:, j] = linalg.solve_triangular(eye - T[j, j] * S, rhs[:, j] + S @ (x[:, :j] @ T[:j, j]))
+        return (U @ x @ W.conj().T).real
     # vec(v) = vec(d) + (h' kron g) vec(v)
     K = np.eye(n * m) - np.kron(h.T, g)
     return linalg.solve(K, d.reshape(-1, order="F")).reshape(n, m, order="F")
