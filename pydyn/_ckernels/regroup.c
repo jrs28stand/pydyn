@@ -935,6 +935,28 @@ int pydyn_first_order(int n, int k, const double *fm, int64_t m0, int64_t m1, co
                       int64_t p0, int64_t p1, const double *fu, int64_t u0, int64_t u1, const unsigned char *lag, const unsigned char *lead,
                       double qz, double zt, double *G, double *H, double *gx, double *eig, int *cnt, double *rcond, int regroup);
 
+/* perturbation._balanced_equations: rows whose largest elements differ by more than UNBALANCED times are divided by the power of two next to
+ * their largest element (w: n numbers of workspace) */
+#define UNBALANCED 1e3
+static void balance(double *J, bint n, bint nc, double *w)
+{
+    double lo = INFINITY, hi = 0.0;
+    for (bint i = 0; i < n; i++) {
+        double m = 0.0;
+        for (bint j = 0; j < nc; j++) { const double v = fabs(J[i * nc + j]); if (!isfinite(v)) return; if (v > m) m = v; }
+        w[i] = m;
+        if (m < lo) lo = m;
+        if (m > hi) hi = m;
+    }
+    if (!(lo > 0.0) || !(hi > UNBALANCED * lo)) return;
+    for (bint i = 0; i < n; i++) {
+        int e;
+        frexp(w[i], &e);
+        const double d = ldexp(1.0, 1 - e);
+        for (bint j = 0; j < nc; j++) J[i * nc + j] *= d;
+    }
+}
+
 /* Estimation._solve_from_steady_state in one call: the dynamic Jacobian from its nnz non-zeros (positions pos in the n x (3 n + k) matrix), the
  * first-order solution, the columns of G that are no states (ist) set to zero, and with loglinear (ys not NULL) the scaling by ys (1 where logd is
  * 0): the same operations in the same order.  0: G, H are set; 1: the Python code has to run; 2, 3, 5: no solution, with eig, cnt and rcond as
@@ -949,6 +971,7 @@ int pydyn_rg_solution(int n_, int k_, int nnz, const double *vals, const int64_t
     double *gx = J + n * nc, *sc = gx + n * n, *inv = sc + n;
     memset(J, 0, sizeof(double) * (size_t)(n * nc));
     for (int i = 0; i < nnz; i++) J[pos[i]] = vals[i];
+    balance(J, n, nc, sc);
     st = pydyn_first_order(n_, k_, J, nc, 1, J + n, nc, 1, J + 2 * n, nc, 1, J + 3 * n, nc, 1, NULL, NULL, qz, zt, G, H, gx, eig, cnt, rcond, 1);
     if (!st) {
         for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) if (!ist[j]) G[i * n + j] = 0.0;

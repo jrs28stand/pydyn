@@ -1274,7 +1274,6 @@ def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
         raise NonlinearFilterError("gaussian_mixture_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
     _refuse_missing(Y, opts.replicate_bugs)
-    _one_dimension(rf, opts, states=False)
     if opts.mixture_structural_shocks:
         dynare_bug("gmf-shock-mixture-variance", opts.replicate_bugs)
     dynare_bug("gmf-component-covariances", opts.replicate_bugs)
@@ -1283,6 +1282,7 @@ def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
     if int(opts.mixture_structural_shocks) > 1:
         raise NonlinearFilterError("gaussian_mixture_filter: mixtures for the structural shocks are not implemented (Dynare 7.2's do "
                                    "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in docs/DYNARE_BUGS.md)")
+    _one_dimension(rf, opts, states=False)
     from . import nonlinear_filters_corrected as nlc
     return nlc.gaussian_mixture_filter(rf, Y, start, opts, rng)
 
@@ -1294,6 +1294,7 @@ def _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng):
     if da == "montecarlo":
         raise NotImplementedError("gaussian_mixture_filter with distribution_approximation=montecarlo (importance sampling "
                                   "and the EM fit of the mixture) is not implemented")
+    _one_dimension(rf, opts, states=False)
     mf0, mf1 = rf.mf0, rf.mf1
     T = Y.shape[1]
     n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
