@@ -220,3 +220,20 @@ def test_functions_of_dates_and_series_errors(expr, message):
     from pydyn.matlab import run
     with pytest.raises(Exception, match=message):
         run(_OBJECTS + f"r = {expr};")
+
+
+@pytest.mark.parametrize("block", [
+    "epilogue;\ng = x - x(-1);\nh = exp(g);\nend;\n",
+    "epilogue; g=x-x(-1); h=exp(g); end;\n",
+    "x_dummy = 1; epilogue; g = x - x(-1); // end;\n h = exp(g); end;\n",
+    "epilogue;\n/* end; */ g = x - x(-1);\nh = exp(g); end\n;\n",
+])
+def test_epilogue_block_on_any_lines(block):
+    """TB-4: ``end;`` need not start a line."""
+    from pydyn.epilogue import parse
+    assert [(n, e.replace(" ", "")) for n, e in parse(_AR + block)] == [("g", "x-x(-1)"), ("h", "exp(g)")]
+
+
+def test_epilogue_names_that_contain_end():
+    from pydyn.epilogue import parse
+    assert [n for n, _ in parse("epilogue; trend = x; x_end = trend; endo = x_end; end;")] == ["trend", "x_end", "endo"]

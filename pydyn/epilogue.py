@@ -42,7 +42,8 @@ import numpy as np
 from .dynare_bugs import dynare_bug
 from .expr import NAMESPACE, Translator
 
-_BLOCK = re.compile(r"(?ims)^\s*epilogue\s*;(.*?)^\s*end\s*;")
+# ``epilogue; ... end;`` wherever the lines break: ``end`` is a statement of its own, not a part of a name
+_BLOCK = re.compile(r"(?i)(?:\A|(?<=[;\n]))[ \t\r]*epilogue\s*;((?:[^;]*;)*?)\s*end\s*;")
 
 
 def _strip_comments(text):
