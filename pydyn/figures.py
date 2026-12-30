@@ -495,12 +495,13 @@ class FiguresMixin:
             start = (x[gend - added] if data is None else x[0] + (data["sample_end"].time - d0.time + 1) / freq) + 1 / freq / 2
             if not x[0] + 1 / freq < start < x[-1]:                 # none of them, or nothing else, is drawn
                 start = None if start > x[-1] else x[0]
+        line = None if start is None or start == x[0] else start       # the red line
         if ft and draw:
             # graph_decomp.m counts in periods from the first (options_.plot_shock_decomp.forecast_length), whatever the axis shows
-            line = gend - length + 1.5
-            seen = [v is not None and x[0] < v < x[-1] + 1 / freq for v in (line, start)]
-            if (any(seen) and (not all(seen) or abs(line - start) > 1e-9)) and dynare_bug("forecast-decomposition-line", rep, self.model):
-                start = line
+            theirs = gend - length + 1.5
+            seen = [v is not None and x[0] < v < x[-1] + 1 / freq for v in (theirs, line)]
+            if (any(seen) and (not all(seen) or abs(theirs - line) > 1e-9)) and dynare_bug("forecast-decomposition-line", rep, self.model):
+                line = theirs
         last = "Initial values"
         # in the initial-condition decomposition the last band is what the initial values leave: the shocks
         if init_cond and (xls or draw) and not dynare_bug("initval-decomposition-label", rep, self.model):
@@ -553,8 +554,8 @@ class FiguresMixin:
                 g.plot([xmin, xmax], [0, 0], "--", linewidth=1, color=[0.7, 0.7, 0.7])
                 if ymin + ss[j - 1] < 0 and ymax + ss[j - 1] > 0:
                     g.plot([xmin, xmax], ss[j - 1] * np.array([-1.0, -1.0]), "k--", linewidth=1)
-            if start is not None and start > x[0]:        # the red line where the forecast starts
-                g.plot([start, start], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
+            if line is not None:                          # the red line where the forecast starts
+                g.plot([line, line], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
             g.set_xlim([xmin, xmax])
             g.axes([0.75, 0.1, 0.2, 0.8])
             g.axis_off()

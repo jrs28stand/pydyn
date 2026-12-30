@@ -2242,7 +2242,7 @@ this changes the numbers: with data from 1990Q3 a "year" is the third quarter to
 <a id="dynare-bug-forecast-decomposition-list"></a>
 ## Variables that are not in the list of `shock_decomposition(forecast_type=...)` (`forecast-decomposition-list`)
 
-`shock_decomposition.m` (lines 162 to 175) fills the forecast periods for the variables of the command's list only. For the others the total is 0 and "Initial values" is minus
+`shock_decomposition.m` (lines 158 to 166) fills the forecast periods for the variables of the command's list only. For the others the total is 0 and "Initial values" is minus
 the sum of the shocks: in the model of `tests/data/q2a/r0.mod`, `... forecast_type=unconditional) r;` gives `y` 0 in the first forecast period instead of -0.0192 (Octave). The
 auxiliary variables are never in a list. pydyn gives every variable its own forecast: the one in `oo_`, or, for a variable that the forecast command left out,
 the path of the same run from the same starting state. A variable that is in this list but not in that of the forecast command is computed too (Dynare stops). If the forecast in `oo_` does not
@@ -2251,7 +2251,7 @@ come from this run, or was changed, such variables are NaN and a `ForecastDecomp
 <a id="dynare-bug-forecast-decomposition-loglinear"></a>
 ## `forecast_type` with `loglinear` (`forecast-decomposition-loglinear`)
 
-The forecast is in logs, but `shock_decomposition.m` (lines 165 and 170) subtracts `dr.ys` in levels, so the total is off by log(ys) - ys, and "Initial values" with it. Checked in
+The forecast is in logs, but `shock_decomposition.m` (lines 160 and 165) subtracts `dr.ys` in levels, so the total is off by log(ys) - ys, and "Initial values" with it. Checked in
 Octave with a log-linear model and the same model written in logs: smoothed variables, forecast and contributions of the shocks agree, and the initial values of `y` (steady state 4) are
 -2.6137 = log(4) - 4 instead of 0.0000, for `unconditional` and `conditional`, and after `estimation(loglinear, forecast=8)`. pydyn subtracts the log of the steady state.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
@@ -2278,7 +2278,7 @@ sample and the first of the forecast, for both types and on the calendar, also w
 `oo_.SmoothedVariables` holds the observed variables with their trends, and `smoother2histval.m` copies them into the starting values of the model's variables, which have no trend. The trend
 reached at the end of the sample becomes a deviation from the steady state that dies out. In a test (Octave; trends of 0.04 and 0.08 at the last observation) the first forecast of
 `y` and `p` is -0.0333 and -0.0167 instead of -0.0533 and -0.0707. After an estimation, Dynare's own forecast takes the trend out first ("subtract trend, which is not subtracted by
-simult_", `+forecasts/run.m`, line 128), and so does `conditional_forecast` with estimated parameters. pydyn takes it out here too, also with `outfile`; the forecast is then that of the model's
+simult_", `+forecasts/run.m`, line 130), and so does `conditional_forecast` with estimated parameters. pydyn takes it out here too, also with `outfile`; the forecast is then that of the model's
 variables, without the trend. The manual says only that the smoothed values are used, so `replicate_dynare_bugs=True` is there for those who want the values as they are stored. Ruled by Jacob
 on 30 December 2026.
 
@@ -2286,8 +2286,8 @@ on 30 December 2026.
 ## Empty cells of a .csv file under Octave (`csv-empty-cells-octave`)
 
 `load_csv_file_data.m` reads the numbers with `csvread` under Octave, which gives 0 for an empty cell, without a message: missing observations become observations of zero. A file whose last four
-rows are empty gives a smoothed `y` of 0 there instead of -0.0192, -0.0163, -0.0135 and -0.0110. Under MATLAB the function takes another way, `importdata`, whose documentation says that empty cells
-become NaN; that has not been run here. pydyn reads empty cells as missing in every mode, so there is nothing to switch and no warning. For Dynare under Octave, write `NaN` in the empty
+rows are empty gives a smoothed `y` of 0 there instead of -0.0192, -0.0163, -0.0135 and -0.0110. Under MATLAB the function takes another way (`importdata`), so this fault is not there; what `importdata` makes of empty cells is not in its
+documentation and has not been tested here. pydyn reads empty cells as missing in every mode, so there is nothing to switch and no warning. For Dynare, write `NaN` in the empty
 cells. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-initval-decomposition-label"></a>

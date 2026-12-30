@@ -119,7 +119,7 @@ class ForecastDecompMixin:
         rest = [i for i in range(len(endo)) if i not in means]
         own = {}
         if rest and any(x is not None for x in stored.values()):
-            own = self._sd_other_forecasts(res, ft, ps, stored, rest, say=not rep)
+            own = self._sd_other_forecasts(res, ft, ps, stored, rest, rep)
             # Dynare: zero for the variables that are not in the list, an error for those of the list that the forecast does not hold
             if (any(i in i_var for i in rest) or any(np.any(x != ys[i]) for i, x in own.items())) and \
                     dynare_bug("forecast-decomposition-list", rep, m):
@@ -150,9 +150,9 @@ class ForecastDecompMixin:
             ys = np.where(log_mask(self.model), np.log(np.where(ys > 0, ys, 1.0)), ys)
         return ys
 
-    def _sd_other_forecasts(self, res, ft, ps, stored, rest, say=True):
+    def _sd_other_forecasts(self, res, ft, ps, stored, rest, replicate=False):
         """``{index: path}`` for the variables ``rest``: what the stored forecast holds, else the path of the same run (from the
-        same starting state, with the same rules).  NaN, with a warning (``say``), where neither is there."""
+        same starting state, with the same rules).  NaN, with a warning, where neither is there."""
         out = {i: stored[i] for i in rest if stored[i] is not None}
         missing = [i for i in rest if i not in out]
         if not missing:
@@ -178,7 +178,7 @@ class ForecastDecompMixin:
             names = list(self.model.endo_names)
             from .dynare_bugs import warn_outer
             from .forecast_decomp import ForecastDecompositionWarning
-            if say:
+            if not replicate:                                # (Dynare's zeros are taken)
                 warn_outer(f"shock_decomposition(forecast_type={ft}): there is no forecast of {', '.join(names[i] for i in missing)}. The forecast in "
                            "oo_ was not computed in this run, or it was changed. These variables and their \"Initial values\" are NaN in the forecast "
                            "periods; the contributions of the shocks are given. To have all numbers, name the variables in the command that computes "
@@ -213,5 +213,6 @@ class ForecastDecompMixin:
         if gap.size and np.any(gap > 1e-7 * np.maximum(size, 1e-3)):
             last = self._sd_initial_date + (len(res.smoothed) - 1)
             when = str(last) if getattr(self, "_sd_sample_date", None) is not None else f"period {len(res.smoothed)}"
+            trends = bool(np.any(res.TrendCoeffs)) and getattr(self.model, "_replicate_dynare_bugs", False)
             warn_other_start(gap, [endo[i] for i in idx], when, histval, self._sd_forecast_length, kind,
-                             trends=bool(np.any(res.TrendCoeffs)) and getattr(self.model, "_replicate_dynare_bugs", False))
+                             trends=trends)
