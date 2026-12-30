@@ -131,4 +131,4 @@ def test_derivatives_are_those_of_the_corrected_autocovariances():
                 np.testing.assert_allclose(got["dVar_yi"][lag][:, :, p], fd, rtol=1e-6, atol=1e-8)
         dynare = system(g, Sigma, derivs, replicate=True)
     assert max(np.abs(a - b).max() for a, b in zip(dynare["Var_yi"], got["Var_yi"])) > 1e-5
-    np.testing.assert_array_equal(dynare["Var_y"], got["Var_y"])
+    np.testing.assert_allclose(dynare["Var_y"], got["Var_y"], rtol=1e-13)                  # summed in another order

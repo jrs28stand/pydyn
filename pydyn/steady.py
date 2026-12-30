@@ -13,6 +13,7 @@
 """Steady-state computation."""
 from __future__ import annotations
 
+import bisect
 import math
 import os
 import re
@@ -316,20 +317,43 @@ def _from_steady_state_model(model, params, x=None):
     return _from_steady_state_model_interpreted(model, params, x, y)
 
 
-def _from_steady_state_model_interpreted(model, params, x, y):
-    kept = model.__dict__.get("_ssm_codes")
-    if kept is None or kept[0] != id(model.steady_state_model):
-        kept = model._ssm_codes = (id(model.steady_state_model), Translator(_resolver(model)), {})
-    _, tr, codes = kept
+def _block_statements(model):
+    """The steady_state_model block for :func:`_from_steady_state_model_interpreted`: ``(code, first, names)``.  ``code`` runs statement by
+    statement in one name space, as evaluating the texts one after the other does; ``first[k]`` is the line on which statement ``k`` begins;
+    ``fail``: the statements that cannot be translated, with their errors."""
+    tr, lines, first, fail = Translator(_resolver(model)), [], [], {}
+    for k, (lhs, rhs) in enumerate(model.steady_state_model):
+        first.append(len(lines) + 1)
+        multiple = isinstance(lhs, (list, tuple))
+        if not multiple and (not isinstance(lhs, str) or not lhs.isidentifier()):
+            lines.append(f"_BAD_({k})")
+            continue
+        try:
+            text = tr(_pkg(model, rhs)).lstrip(" \t")
+            compile(text, "<string>", "eval")                                            # one expression, as eval() asks for
+        except Exception as exc:                 # noqa: BLE001 - raised when its turn comes: a statement before it may stop the block
+            fail[k] = exc
+            lines.append(f"_BAD_({k})")
+            continue
+        if multiple:                                                                    # [a, b] = f(...)
+            lines += [f"with _NARGOUT_({len(lhs)}):", f"    _V_ = ({text}", "    )", f"_MANY_({k}, _V_)"]
+        elif lhs in model._ie:
+            lines.append(f"_Y_[{model._ie[lhs]}] = ({text})")
+        elif lhs in model._ip:
+            lines.append(f"_P_[{model._ip[lhs]}] = ({text})")
+        else:
+            lines.append(f"{safe_name(lhs)} = ({text})")
+    return compile("\n".join(lines) + "\n", "<steady_state_model>", "exec"), first, fail
 
-    def value(rhs):
-        code = codes.get(rhs)
-        if code is None:
-            code = codes[rhs] = compile(tr(_pkg(model, rhs)).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
-        return eval(code, ns)  # noqa: S307 - model expression
+
+def _from_steady_state_model_interpreted(model, params, x, y):
+    block = model.steady_state_model
+    kept = model.__dict__.get("_ssm_codes")
+    if kept is None or kept[0] is not block:
+        kept = model._ssm_codes = (block, *_block_statements(model))
+    _, code, first, fail = kept
     ns = dict(NAMESPACE)
     ns.update(model.functions)
-    ns.update(_Y_=y, _X_=x, _P_=params)
 
     def store(lhs, val):
         if lhs in model._ie:
@@ -339,25 +363,30 @@ def _from_steady_state_model_interpreted(model, params, x, y):
         else:
             ns[safe_name(lhs)] = val
 
-    for lhs, rhs in model.steady_state_model:
-        try:
-            if isinstance(lhs, (list, tuple)):          # [a, b] = f(...)
-                with matlab.nargout(len(lhs)):
-                    vals = value(rhs)
-                if not isinstance(vals, (list, tuple)) or len(vals) < len(lhs):
-                    raise SteadyStateError(f"steady_state_model: {rhs[:60]} does not return {len(lhs)} values")
-                for name, val in zip(lhs, vals):
-                    store(name, val)
-                continue
-            if not isinstance(lhs, str) or not lhs.isidentifier():
-                raise NotImplementedError(f"multiple-output steady-state assignment: {lhs}")
-            val = value(rhs)
-        except matlab.Unsupported as exc:
+    def many(k, vals):
+        lhs, rhs = block[k]
+        if not isinstance(vals, (list, tuple)) or len(vals) < len(lhs):
+            raise SteadyStateError(f"steady_state_model: {rhs[:60]} does not return {len(lhs)} values")
+        for name, val in zip(lhs, vals):
+            store(name, val)
+
+    def bad(k):
+        if k in fail:
+            raise fail[k]
+        raise NotImplementedError(f"multiple-output steady-state assignment: {block[k][0]}")
+
+    ns.update(_Y_=y, _X_=x, _P_=params, _NARGOUT_=matlab.nargout, _MANY_=many, _BAD_=bad)
+    try:
+        exec(code, ns)  # noqa: S102 - generated from the model
+    except (matlab.Unsupported, matlab.MatlabError) as exc:
+        tb = exc.__traceback__
+        while tb is not None and tb.tb_frame.f_code is not code:
+            tb = tb.tb_next
+        rhs = block[bisect.bisect_right(first, tb.tb_lineno) - 1][1]
+        if isinstance(exc, matlab.Unsupported):
             raise SteadyStateCodeError(f"steady_state_model: a MATLAB function called in {rhs[:60]!r} cannot be "
-                                   f"interpreted ({exc}); pass a Python function in Model(..., functions=...)") from None
-        except matlab.MatlabError as exc:
-            raise SteadyStateCodeError(f"steady_state_model: MATLAB error in {rhs[:60]!r}: {exc}") from None
-        store(lhs, val)
+                                       f"interpreted ({exc}); pass a Python function in Model(..., functions=...)") from None
+        raise SteadyStateCodeError(f"steady_state_model: MATLAB error in {rhs[:60]!r}: {exc}") from None
     return y, params
 
 
