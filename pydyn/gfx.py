@@ -277,6 +277,11 @@ class Gfx:
     def set_xticks(self, at):
         self._rec("set_xticks", np.array(at, float, ndmin=1))
 
+    def level_labels(self, offset):
+        """The labels of the y axis are its values plus ``offset``, at round values of the sum (graph_decomp.m with ``steadystate``: ticks and
+        labels that it works out from the axes MATLAB has drawn; not one of the calls that are compared)."""
+        self._rec("level_labels", float(offset))
+
     def axes(self, position):
         """``axes('Position', pos)``: a new set of axes at ``pos`` (normalised figure units)."""
         self._rec("axes", np.array(position, float, ndmin=1))
@@ -625,6 +630,14 @@ class Gfx:
                     lim = a[0]
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_xlim(lim)
+                elif kind == "level_labels":
+                    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+                    class Levels(MaxNLocator):
+                        def tick_values(self, lo, hi, _ss=a[0]):
+                            return super().tick_values(lo + _ss, hi + _ss) - _ss
+                    ax.yaxis.set_major_locator(Levels(nbins=8, steps=[1, 2, 2.5, 5, 10]))
+                    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos, ss=a[0]: f"{round(v + ss, 12) + 0.0:.4g}"))
                 elif kind == "set_xticks":
                     ax.set_xticks(a[0])
                     ax.tick_params(axis="x", labelsize=8, labelrotation=90 if len(a[0]) > 4 else 0)

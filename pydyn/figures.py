@@ -595,6 +595,7 @@ class FiguresMixin:
                 g.plot([xmin, xmax], [0, 0], "--", linewidth=1, color=[0.7, 0.7, 0.7])
                 if ymin + ss[j - 1] < 0 and ymax + ss[j - 1] > 0:
                     g.plot([xmin, xmax], ss[j - 1] * np.array([-1.0, -1.0]), "k--", linewidth=1)
+                g.level_labels(ss[j - 1])
             if line is not None:                          # the red line where the forecast starts
                 g.plot([line, line], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
             g.set_xlim([xmin, xmax])
