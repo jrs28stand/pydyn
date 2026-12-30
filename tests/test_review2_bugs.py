@@ -114,3 +114,24 @@ def test_gsa_negative_explosive_roots(tmp_path, replicate):
     # Octave: 10 stable, 10 indeterminate (every draw with rho > 1, all explosive), egg(:,j) = -4, -3, 0.5, 1.6187
     assert np.ravel(r.vars["n"]).tolist() == ([10, 10, 10] if replicate else [10, 0, 10])
     np.testing.assert_allclose(np.ravel(r.vars["egg"]).real, [-4, -3, 0.5, 1.6187] if replicate else [0.5, 1.6187, -3, -4], atol=5e-5)
+
+
+_OLS = """// --+ options: json=compute, stochastic +--
+var y w; varexo x u e;
+parameters c; c=0.5;
+model;
+[name='e1'] y = 0.123456789*x + c*u + e;
+[name='e2'] w = 0.5*x;
+end;
+xx=(1:20)'; uu=mod(7*(1:20)',11)+1;
+ds=dseries([0.123456789*1e4*xx+2*uu, 1e4*xx, uu], '2000Q1', {'y','x','u'});
+dyn_ols(ds, {}, {'e1'});
+chat=M_.params(1);
+"""
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_constant_of_an_estimated_equation_is_not_rounded(tmp_path, replicate):
+    with pytest.warns(DynareBugWarning, match="five significant digits"):
+        r = _run(tmp_path, _OLS, replicate=replicate)
+    assert float(r.vars["chat"]) == pytest.approx(1.9575666024 if replicate else 2.0, abs=1e-9)      # Octave: 1.9575666024

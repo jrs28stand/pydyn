@@ -42,6 +42,10 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("ols-constant-rounded",
+       "parse_ols_style_equation.m takes a number that multiplies a series to text with num2str and back: dyn_ols, sur, "
+       "surgibbs, olsgibbs and the pooled estimators use it rounded to five significant digits (other numbers of the "
+       "equation to the six of the preprocessor's JSON output)"),
     _b("gsa-negative-unstable-roots",
        "gsa/stability_mapping.m sorts the roots of a draw by value, not by modulus, when they are all real: with a negative "
        "explosive root an explosive draw is counted as indeterminacy"),

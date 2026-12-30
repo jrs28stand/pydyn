@@ -2662,3 +2662,13 @@ stable ones. Octave 8.4 / Dynare 7.2 on `x = rho*x(-1)+e` with `rho` uniform on 
 `z(+1) = -4*z+b`: every draw with `rho > 1` is explosive, and Dynare counts all of them as indeterminacy. pydyn sorts by modulus
 (infinite roots of either sign last); the columns of `egg` in `<fname>_prior.mat` / `_mc.mat` are in that order too.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
+<a id="dynare-bug-ols-constant-rounded"></a>
+## Constants in an equation to be estimated are rounded (`ols-constant-rounded`)
+
+`parse_ols_style_equation.m` moves a term such as `0.123456789*x` to the left hand side with `str2double(num2str(value))`, and
+`num2str` keeps five significant digits (0.12346). `dyn_ols`, `sur`, `surgibbs`, `olsgibbs`, `pooled_ols` and `pooled_fgls` all read
+their equations with it. The syntax tree of the preprocessor's JSON output already holds every number to six significant digits,
+so a constant term such as `3.14159265` is 3.14159 there. Octave 8.4 / Dynare 7.2, `y = 0.123456789*x + c*u` with `y` built as
+`0.123456789*x + 2*u` and `x` of the order of 1e4: `c` = 1.9575666 (right: 2). pydyn uses the numbers as written; `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on
+30 December 2026.

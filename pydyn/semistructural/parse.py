@@ -17,6 +17,7 @@ Dynare drops the term's minus sign there (bug ``ols-term-sign-dropped``)."""
 from __future__ import annotations
 
 import json
+import re
 import warnings
 
 import numpy as np
@@ -143,14 +144,35 @@ def get_equations_by_tags(eqs, tagname, tagvalue):
 
 def get_ast(json_dir, eqtags):
     """get_ast.m: the syntax trees of the equations with the given tags (all of them when ``eqtags`` is empty)."""
-    ast = load_json(json_dir).get("abstract_syntax_tree")
+    js = load_json(json_dir)
+    ast = js.get("abstract_syntax_tree")
     if ast is None:
         error("The JSON output of the preprocessor has no abstract syntax tree")
     if isinstance(ast, dict):
         ast = [ast]
+    model = js.get("model")
+    for e in ast if isinstance(model, list) else ():
+        if isinstance(e.get("number"), int) and 0 <= e["number"] < len(model):
+            _numbers_as_written(e["AST"], model[e["number"]])
     if eqtags:
         ast = get_equations_by_tags(ast, "name", eqtags)
     return ast
+
+
+def _numbers_as_written(tree, equation):
+    """The syntax tree of the preprocessor's JSON output holds numbers to six significant digits; the text of the equation has
+    them in full.  Each number node gets ``written``, the literal of the text that rounds to its value."""
+    text = f"{equation.get('lhs', '')} {equation.get('rhs', '')}"
+    literals = [float(x) for x in re.findall(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", text)]
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if node["node_type"] == "NumConstNode":
+            v = float(node["value"])
+            same = {x for x in literals if f"{x:.6g}" == f"{v:.6g}"}
+            if len(same) == 1:
+                node["written"] = same.pop()
+        stack.extend(node[k] for k in ("arg2", "arg1", "arg") if isinstance(node.get(k), dict))
 
 
 def handle_constant_eqs(ast):
@@ -219,10 +241,19 @@ class Parser:
     def constant(self, value, name):
         return DSeries(np.full((self.ds.nobs, 1), value), [name], self.ds.init)
 
+    def number(self, node, moved=False):
+        """The value of a number of an equation.  Dynare has the six digits of the JSON output, and five where the number is
+        ``moved`` to the left hand side (str2double(num2str(value)))."""
+        dyn = float(_num2str(_value(node))) if moved else _value(node)
+        right = node.get("written", _value(node))
+        if right != dyn and dynare_bug("ols-constant-rounded", self.replicate_bugs, self.run):
+            return dyn
+        return right
+
     def eval_node(self, node, line):
         ds, t = self.ds, node["node_type"]
         if t == "NumConstNode":
-            return self.constant(_value(node), "const")
+            return self.constant(self.number(node), "const")
         if t == "VariableNode":
             name = node["name"]
             if node["type"] == "endogenous" or (node["type"] == "exogenous" and name in ds.names):
@@ -384,7 +415,7 @@ class Parser:
                         else:
                             pname = n["name"]
                         if n["node_type"] == "NumConstNode":
-                            lhssub = add(lhssub, scale(psign * float(pname), column(Xtmp, pname)))
+                            lhssub = add(lhssub, scale(psign * self.number(n, moved=True), column(Xtmp, pname)))
                             Xtmp = remove(Xtmp, pname)
                         else:
                             Xtmp = assign(Xtmp, pname, scale(psign, column(Xtmp, pname)))
