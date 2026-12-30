@@ -338,7 +338,7 @@ The same with 103 quarters of which the four of 2020 are missing (19 quarters ar
 
 ### Forecasts and smoothing
 
-The nonlinear filters have no smoother and no forecast. When one of the three options is on and `smoother`, `filtered_vars`, `filter_step_ahead` or `forecast` is asked for, the run stops
+The nonlinear filters have no smoother and no forecast. When one of the three options or the `filter_initial_state` block is there and `smoother`, `filtered_vars`, `filter_step_ahead` or `forecast` is asked for, the run stops
 before the mode search. The ensemble filter has a smoother, which honours the options: `NonlinearEstimation(..., filter_algorithm="enkf").smoother(theta)`. Its variables are without the
 trend; the trend is in `.trend`.
 

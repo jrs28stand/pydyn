@@ -72,6 +72,10 @@ PLUMBING = {
     ("occbin.py", 'if np.isinf(self.max_rule_size) or getattr(self.model, "_replicate_dynare_bugs", False):'),
     # the inversion filter ignores filter_initial_state in Dynare: a warning of its own (docs: occbin-initial-state-moved-twice)
     ("occbin_filter.py", 'if getattr(model, "_replicate_dynare_bugs", False) and np.any(given):'),
+    # conditional_likelihood and dsge_var ignore the block too: not registered, waiting for a ruling (proposed: initial-state-block-ignored)
+    ("estimation.py", '"state. " + ("It is ignored here too (replicate_dynare_bugs)." if rep else'),
+    ("estimation.py", "if rep:"),
+    ("dsge_var.py", 'if not getattr(m, "_replicate_dynare_bugs", False):'),
     ("estimation.py", 'if o["conditional_likelihood"] and replicate:'),
     ("estimation.py", '+ ("It is ignored here too (replicate_dynare_bugs)." if replicate else "pydyn adds the prior to the posterior."),'),
     ("estimation.py", '"" if ep.replicate else " (endogenous_prior_finite_sample = true allows them)"))'),
