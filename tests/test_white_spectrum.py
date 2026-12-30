@@ -1,13 +1,11 @@
 """The spectrum of the pruned solution at order 3 (identification's criterion).  Dynare's takes the innovations of the state space as
-uncorrelated with the lagged state, which they are not at order 3; ``identification._WHITE_SPECTRUM`` (off: not ruled on) uses the state space
-with white innovations.  Its spectrum has to integrate to the variance and to have the autocovariances as Fourier coefficients."""
+uncorrelated with the lagged state, which they are not at order 3; pydyn uses the state space with white innovations (bug pruned-order3-spectrum).  Its spectrum has to integrate to the variance and to have the autocovariances as Fourier coefficients."""
 import warnings
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from pydyn import identification as ident
 from pydyn.pruned_octave import pruned_system
 from test_bug_pruned_order3_autocovariances import rules
 from test_identification_order import DATA, run
@@ -92,13 +90,12 @@ def test_derivatives(nx):
             assert_allclose(r["d" + k][..., p], (up[k] - down[k]) / (2 * h), rtol=0, atol=1e-7 * max(1, np.abs(r["d" + k]).max()), err_msg=k)
 
 
-def test_identification_with_the_switch(tmp_path, monkeypatch):
+def test_identification(tmp_path):
     """An and Schorfheide's model: the analytic criterion against numerical derivatives."""
     dirs = [tmp_path / k for k in "abc"]
     for d in dirs:
         d.mkdir()
-    dynare = run(dirs[0], "id3")
-    monkeypatch.setattr(ident, "_WHITE_SPECTRUM", True)
+    dynare = run(dirs[0], "id3", replicate_dynare_bugs=True)
     white = run(dirs[1], "id3")
     text = (DATA / "id3.mod").read_text().replace("grid_nbr=10", "grid_nbr=10, analytic_derivation_mode=-1")
     numerical = run(dirs[2], "id3", text)
@@ -106,7 +103,6 @@ def test_identification_with_the_switch(tmp_path, monkeypatch):
     scale = np.sqrt(np.outer(*2 * (np.maximum(np.diag(white[k]), 1e-12 * white[k].max()),)))
     assert np.max(np.abs(white[k] - numerical[k]) / scale) < 1e-5
     assert np.max(np.abs(white[k] - dynare[k]) / scale) > 1e-2
-    assert_allclose(white["dMOMENTS"], dynare["dMOMENTS"], rtol=1e-12)
 
 
 ZERO = """var x y z; varexo e w; parameters rho m; rho = 0.8; m = 0;
@@ -121,8 +117,7 @@ identification(order=3, parameter_set=calibration, grid_nbr=50);
 
 
 @pytest.mark.parametrize("white, rank", [(False, 3), (True, 4)])
-def test_the_rank_can_change(tmp_path, monkeypatch, white, rank):
+def test_the_rank_can_change(tmp_path, white, rank):
     """``m`` moves the mean response to ``x(-1)`` by ``m*var(e)``.  Dynare's spectrum does not see it at ``m = 0`` ("m is not identified!"),
     its moments criterion does (rank 4)."""
-    monkeypatch.setattr(ident, "_WHITE_SPECTRUM", white)
-    assert list(run(tmp_path, "zero", ZERO)["ranks"][:2]) == [4, rank]
+    assert list(run(tmp_path, "zero", ZERO, replicate_dynare_bugs=not white)["ranks"][:2]) == [4, rank]

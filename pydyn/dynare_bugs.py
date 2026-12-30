@@ -640,6 +640,9 @@ _LIST = [
        "pruned_state_space_system.m at order 3 leaves the covariance of the later xf(-1)*u*u terms with today's shocks out of the "
        "autocovariances: theoretical and posterior autocorrelations, GMM's lagged moments and their derivatives are wrong",
        "pydyn.pruned_octave.pruned_system(..., replicate_dynare_bugs=True)"),
+    _b("pruned-order3-spectrum",
+       "identification(order=3): the spectrum criterion takes the innovations of the pruned state space as uncorrelated with the lagged state, so "
+       "that the spectrum does not add up to the variance; the ranks and the list of parameters that are not identified can be wrong"),
     _b("hssmc-final-resampling-log-posterior",
        "hssmc.m resamples the particles after the last stage when that stage did not, but not their log posteriors and likelihoods, which "
        "then belong to other particles: the posterior mode and the log posteriors of subdraws are wrong"),

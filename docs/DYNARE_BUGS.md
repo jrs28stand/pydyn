@@ -1713,6 +1713,25 @@ change. `replicate_dynare_bugs=True` gives Dynare's numbers. The warning fires o
 The finite-sample variances of the endogenous prior (a pydyn feature) already used the complete autocovariances.
 
 
+<a id="dynare-bug-pruned-order3-spectrum"></a>
+## The identification spectrum at order 3 (`pruned-order3-spectrum`)
+
+**What Dynare does.** The spectrum criterion of `identification(order=3)` (`+identification/get_jacobians.m`, `numerical_objective.m`) computes the spectral density of the
+pruned state space as for white innovations. At order 3 they are not: they contain `xf(-1)*u*u`, whose mean given the past is `xf(-1)*Sigma_e` (the cause of
+`pruned-order3-autocovariances` too). `pruned_state_space_system.m` allows for it in the variance and says so in a comment. The integral of the spectrum therefore misses the variance.
+
+| Order 3, Dynare's own functions under Octave | `Var_y` | Integral of the spectrum |
+|---|---|---|
+| `y = exp(x)`, `x` an AR(1) | 0.280896 (exact) | 0.259821 |
+| `as2007`, y | 120.2 | 188.2 |
+| `as2007`, p | 0.775 | 1.074 |
+
+At order 2 the two agree. The verdict rarely changes. In `y = x(-1) + m*x(-1)*e^2 + w` at `m = 0` Dynare's spectrum says that `m` is not identified, while its moments criterion in the
+same run says that everything is; the corrected spectrum agrees with the moments.
+
+**What pydyn does.** The conditional mean goes into the matrices of the state space, after which the innovations are white and the usual formula holds, with the same sizes. The integral
+is the variance and the Fourier coefficients are the autocovariances. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-smc-estimated-params-bounds"></a>
 ## `estimated_params` bounds in `hssmc`, `dsmh` and `dime` (`smc-estimated-params-bounds`)
 
