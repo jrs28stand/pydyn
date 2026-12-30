@@ -433,7 +433,7 @@ class OccbinEstimation(Estimation):
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
                 extra = f"; news solver: {ivf.failure_info['primary']} ({ivf.failure_info['advice']})" if ivf.failure_info else ""
-                raise _Rejected(f"inversion filter failed in period {ivf.error_period} (info {ivf.error_code}){extra}",
+                raise _Rejected(f"inversion filter failed in period {ivf.error_period} (info {ivf.error_code}){extra}{self._explosion(ob)}",
                                 ivf.error_code, 1000.0)
             Qv = self._ivf_variances(Q)
             try:
@@ -481,12 +481,24 @@ class OccbinEstimation(Estimation):
         self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
-                            f"(occbin error {res.error_code}; info 320)", 320, 0.1)
+                            f"(occbin error {res.error_code}; info 320){self._explosion(ctx.ob)}", 320, 0.1)
         if not np.isfinite(res.LIK):
             raise _Rejected("the likelihood is NaN or Inf (info 320)", 320, 0.1)
         if filt is _of.piecewise_kalman_filter and not res.rejected_at:
             self._periodic_counts.add(bool(len(res.periodic_periods)))
         return res
+
+    def _explosion(self, ob):
+        """The end of a failure's message where a regime guess had exploding rules; a warning the first time that this rejects a vector."""
+        if ob.last_explosion is None:
+            return ""
+        said = self.model.__dict__.setdefault("_rule_explosion_said", [])
+        if not said:
+            said.append(1)
+            from .dynare_bugs import warn_outer
+            warn_outer(f"A parameter vector is rejected because {ob.explosion_text()}. In an estimation this is one failed evaluation among many; pydyn says it "
+                       "once. The setting is options_.occbin.likelihood.max_rule_size, OccbinEstimation(occbin={'likelihood.max_rule_size': ...}); see docs/OBC_ESTIMATION.md.", UserWarning)
+        return "; " + ob.explosion_text()
 
     def _news_solver(self, ob):
         """The filter's solver at ``ob``: None (OccBin's own) or the news-shock solver."""

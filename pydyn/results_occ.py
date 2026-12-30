@@ -387,6 +387,8 @@ class OccbinMixin:
             return typ(a[0])
         out = {n: num(n, int) for n in ("periods", "maxit", "check_ahead_periods", "periodic_solution_threshold", "algo_truncation")}
         out["max_check_ahead_periods"] = num("max_check_ahead_periods", float)
+        if "max_rule_size" in s:                       # pydyn's own
+            out["max_rule_size"] = num("max_rule_size", float)
         out.update({n: num(n, bool) for n in ("curb_retrench", "periodic_solution", "periodic_solution_strict",
                                               "reset_check_ahead_periods_in_new_period", "reset_regime_in_new_period")})
         out["init_regime"] = _regimes(g("init_regime"), k)

@@ -23,7 +23,7 @@ from .expr import NAMESPACE, Translator
 _i, _d, _vp, _q = ctypes.c_int, ctypes.c_double, ctypes.c_void_p, ctypes.c_int64
 CALLBACK = ctypes.CFUNCTYPE(None, _i, ctypes.POINTER(_d))
 KMAX = 3
-NEED_REG, NEED_RULE, GIVE_UP = -1, -2, -3
+NEED_REG, NEED_RULE, GIVE_UP, EXPLODED = -1, -2, -3, -4
 _ready = [None]
 
 
@@ -66,6 +66,9 @@ def _library():
             L.pydyn_occ_limit.restype = L.pydyn_occ_store.restype = None
             L.pydyn_occ_limit.argtypes = [_vp, _q]
             L.pydyn_occ_store.argtypes = [_vp, _vp]
+            L.pydyn_occ_largest.restype = L.pydyn_occ_exploded.restype = None
+            L.pydyn_occ_largest.argtypes = [_vp, _d]
+            L.pydyn_occ_exploded.argtypes = [_vp, _i, _i]
             L.pydyn_occ_find.restype = _i
             L.pydyn_occ_find.argtypes = [_vp, _vp, _i]
             L.pydyn_occ_simulate.restype = _i
@@ -200,6 +203,7 @@ class Core:
         self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, len(leads), leads.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
                                  a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, ob.memo_limit,
                                  ctypes.cast(self._cb, _vp))
+        L.pydyn_occ_largest(self.h, 1e10 if ob.rule_limit is None else min(1e10, ob.max_rule_size))
         self._keep, self._rules, self._regimes, self._nodes = {}, {0: (ob.P, ob.Q, np.zeros(n))}, {0: (((0,), (1,)),) * k}, {}
         self._nodes[self._regimes[0]] = 0
 
@@ -242,6 +246,8 @@ class Core:
         ob = self.ob
         if status == GIVE_UP:
             raise GiveUp
+        if status == EXPLODED:                           # a given regime
+            ob.rule_too_large()
         w = (_i * 2)()
         self.L.pydyn_occ_need(self.h, w)
         parent, code = w[0], w[1]
@@ -256,11 +262,13 @@ class Core:
             if self.L.pydyn_occ_regime(self.h, code, p, (_q * 8)(*st)):
                 raise GiveUp
             return
-        from .occbin import _regime_solve
-        C, B, A, J, D = mats
-        T_next, _, C_next = self.rule(parent)
+        from .occbin import OccbinExplosionError
         n = ob.n
-        sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
+        try:
+            sol = ob.solve_rule(mats, self.rule(parent), self.L.pydyn_occ_len(self.h, parent) + 1)
+        except OccbinExplosionError:                     # the kernel goes on with the next guess, or returns the code 314
+            self.L.pydyn_occ_exploded(self.h, parent, code)
+            return
         T, R, c = np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + ob.n_exo]), sol[:, -1].copy()
         if self.L.pydyn_occ_put(self.h, parent, code, T.ctypes.data, R.ctypes.data, c.ctypes.data) < 0:
             raise GiveUp

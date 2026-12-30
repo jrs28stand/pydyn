@@ -44,7 +44,7 @@ import numpy as np
 from . import options as _opt
 from .dynare_bugs import dynare_bug
 from .kalman import _rcond
-from .occbin import Occbin, OccbinError
+from .occbin import Occbin, OccbinError, OccbinExplosionError, check_rule_size
 
 LOG2PI = np.log(2 * np.pi)
 
@@ -126,6 +126,7 @@ DEFAULTS = {
     "likelihood.maxit": 30,
     "likelihood.max_number_of_iterations": 10,
     "likelihood.max_check_ahead_periods": np.inf,
+    "likelihood.max_rule_size": 1e10,                # pydyn's own (Occbin.rule_limit)
     "likelihood.number_of_initial_periods_with_extra_regime_guess": 0,
     "likelihood.periods": 3,
     "likelihood.check_ahead_periods": 200,
@@ -167,6 +168,7 @@ DEFAULTS = {
     "smoother.linear_smoother": True,
     "smoother.maxit": 30,
     "smoother.max_check_ahead_periods": np.inf,
+    "smoother.max_rule_size": 1e10,
     "smoother.max_number_of_iterations": 10,
     "smoother.periods": 3,
     "smoother.check_ahead_periods": 200,
@@ -224,7 +226,7 @@ MANUAL_NAMES = {
     "smoother_piecewise_kalman_filter": None,            # = smoother_inversion_filter false
     "filter_use_relaxation": "filter.use_relaxation",
 }
-for _k in ("periods", "maxit", "check_ahead_periods", "max_check_ahead_periods", "curb_retrench",
+for _k in ("periods", "maxit", "check_ahead_periods", "max_check_ahead_periods", "max_rule_size", "curb_retrench",
            "periodic_solution"):
     MANUAL_NAMES[f"likelihood_{_k}"] = f"likelihood.{_k}"
     MANUAL_NAMES[f"smoother_{_k}"] = f"smoother.{_k}"
@@ -334,6 +336,8 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     for k in ("likelihood.max_check_ahead_periods", "smoother.max_check_ahead_periods"):
         if o[k] is None:
             o[k] = np.inf
+    for k in ("likelihood.max_rule_size", "smoother.max_rule_size"):
+        o[k] = check_rule_size(o[k], "options_.occbin." + k)
     periodic_solution_state(o, model)
     return o
 
@@ -393,7 +397,7 @@ def _sim_kwargs(o: dict, prefix: str) -> dict:
     dsge_likelihood.m, DSGE_smoother.m): simul options with the ``prefix`` ones on top."""
     return dict(periods=int(o[f"{prefix}.periods"]), maxit=int(o[f"{prefix}.maxit"]),
                 check_ahead_periods=int(o[f"{prefix}.check_ahead_periods"]),
-                max_check_ahead_periods=o[f"{prefix}.max_check_ahead_periods"],
+                max_check_ahead_periods=o[f"{prefix}.max_check_ahead_periods"], max_rule_size=o.get(f"{prefix}.max_rule_size", 1e10),
                 curb_retrench=bool(o[f"{prefix}.curb_retrench"]),
                 periodic_solution=bool(o[f"{prefix}.periodic_solution"]),
                 periodic_solution_threshold=int(o["simul.periodic_solution_threshold"]),
@@ -687,6 +691,8 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
         ivf_shocks(ob.model, variance, err_index, [ob.model.endo_names[i] for i in obs_idx])
     n = ob.n
     sim = _sim_kwargs(o, "likelihood")
+    if hasattr(ob, "set_max_rule_size"):
+        ob.set_max_rule_size(sim["max_rule_size"])
     solver = _Solver(ob) if solver is None else solver      # e.g. pydyn.obc_filter.NewsFilterSolver(ob)
     tolf, maxit_solve = float(o["solver.solve_tolf"]), int(o["solver.maxit"])
     resids = np.zeros((T, nobs))
@@ -826,6 +832,7 @@ class _PKFContext:
         self.k = ob.k
         self.base = base_regime(ob.k)
         self.sim = _sim_kwargs(options, prefix)
+        ob.set_max_rule_size(self.sim["max_rule_size"])
         self.T0 = ob.P[np.ix_(self.r, self.r)]
         self.R0 = ob.Q[self.r, :]
         self.mm = len(self.r)
@@ -1050,7 +1057,11 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     if regimes0 is not None:
         regimes0 = list(regimes0)
         if guess_regime:
-            T2, R2, C2 = ctx.rule(ctx.solver.regime_rule(regimes0[0], ctx.sim))
+            try:
+                T2, R2, C2 = ctx.rule(ctx.solver.regime_rule(regimes0[0], ctx.sim))
+            except OccbinExplosionError:
+                fail.error_flag = 314
+                return fail
             r1 = _shift_regime(regimes0[0])
             regimes0 = [regimes0[0], r1, _shift_regime(r1)]
         else:

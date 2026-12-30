@@ -57,7 +57,8 @@ static gesv_t f_gesv;
 static getrf_t f_getrf;
 void pydyn_occ_set(void *gesv, void *getrf) { f_gesv = (gesv_t)gesv; f_getrf = (getrf_t)getrf; }
 
-enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3 };
+enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3, EXPLODED = -4 };   /* EXPLODED: the rule of a guess is too large (options max_rule_size) */
+enum { TOO_LARGE = 314 };                               /* the error code of a period whose regime guess has such a rule (pydyn's own) */
 #define OBS 32                                   /* observed series that the fast update takes; more: Python */
 enum { KMAX = 3 };
 
@@ -88,6 +89,7 @@ typedef struct {
     int64_t trims;
     int *live, nlive, caplive;               /* the nodes whose rules are in the store (without node 0) */
     int need_node, need_code;
+    double largest;                          /* a rule with a larger entry is Python's to compute (occbin.Occbin.solve_rule) */
     double *red;                             /* exact = 0: work space of solve_reduced() */
     double *work, *x; int capx;              /* x: (ncv + 6 k + 8 + stack) columns of capx rows */
     int depth;
@@ -127,7 +129,7 @@ static int has_rows(const occ_t *o, const node_t *v) { return (o->exact ? v->T :
 /* the child of a node for a regime, with memory for both parts of its rule: a new one (number o->nn, not yet counted) or one that has lost them */
 static node_t *new_node(occ_t *o, int parent, int code)
 {
-    const int old = parent < 0 ? 0 : o->nd[parent].child[code];
+    const int old = parent < 0 ? 0 : o->nd[parent].child[code];      /* (never -1: make_rule) */
     if (!old && o->nn == o->capn) {
         o->capn = o->capn ? 2 * o->capn : 64;
         o->nd = (node_t *)realloc(o->nd, sizeof(node_t) * (size_t)o->capn);
@@ -255,6 +257,7 @@ occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int n
         o->wlast = (double *)xmalloc(sizeof(double) * (size_t)(ncv * m + 1));
         for (int i = 0; i < ncv; i++) for (int j = 0; j < m; j++) o->wlast[i * m + j] = P[cv[i] * n + s[j]];
     }
+    o->largest = 1e10;
     return o;
 }
 
@@ -422,6 +425,7 @@ static int make_rule(occ_t *o, int parent, int code)
     const int n = o->n, nx = o->nx, m = o->m;
     const reg_t *g = o->reg + code;
     if (!g->known) { o->need_node = parent; o->need_code = code; return NEED_REG; }
+    if (o->nd[parent].child[code] < 0) return EXPLODED;
     node_t *v = new_node(o, parent, code);
     const node_t *u = o->nd + parent;
     double *M = o->work, *X = M + n * n, *w = X + n * (n + nx + 1), *y = w + n * n;
@@ -458,7 +462,7 @@ solved:
     if (!bad) {
         double mx = 0.0; int nan = 0;
         for (bint i = 0; i < n * nr; i++) { double a = fabs(X[i]); if (a > mx) mx = a; if (isnan(a)) nan = 1; }
-        bad = !nan && mx > 1e10;
+        bad = !nan && mx > o->largest;
     }
     if (bad) {                                           /* (as it was before) */
         free(v->T); v->T = NULL;
@@ -494,7 +498,7 @@ static int ensure(occ_t *o, int node)
 /* a rule computed by Python (T: n x n) */
 int pydyn_occ_put(occ_t *o, int parent, int code, const double *T, const double *R, const double *c)
 {
-    if (o->nd[parent].child[code] && o->nd[o->nd[parent].child[code]].T) return o->nd[parent].child[code];
+    if (o->nd[parent].child[code] > 0 && o->nd[o->nd[parent].child[code]].T) return o->nd[parent].child[code];
     node_t *v = new_node(o, parent, code);
     for (int i = 0; i < o->n; i++) for (int j = 0; j < o->m; j++) v->T[o->exact ? i * o->m + j : j * o->n + i] = T[i * o->n + o->s[j]];
     memcpy(v->R, R, sizeof(double) * (size_t)(o->n * o->nx));
@@ -502,6 +506,10 @@ int pydyn_occ_put(occ_t *o, int parent, int code, const double *T, const double 
     compact(o, v);
     return stored(o, v, 1);
 }
+
+/* Occbin.max_rule_size: above `largest` Python looks at the rule; the rule of this child is too large */
+void pydyn_occ_largest(occ_t *o, double largest) { o->largest = largest; }
+void pydyn_occ_exploded(occ_t *o, int parent, int code) { o->nd[parent].child[code] = -1; }
 
 int pydyn_occ_ensure(occ_t *o, int node) { return ensure(o, node); }
 /* a new limit; nothing of an earlier call is needed any more */
@@ -555,7 +563,7 @@ static int find(occ_t *o, const uint8_t *b, int L)
         int c = b[i];
         if (i == T - 1) c = o->k == 1 ? 1 : (c ? c : 2);
         int ch = o->nd[node].child[c];
-        if (!ch || !(i ? has_rows(o, o->nd + ch) : o->nd[ch].T != NULL)) { ch = make_rule(o, node, c); if (ch < 0) return ch; }
+        if (ch <= 0 || !(i ? has_rows(o, o->nd + ch) : o->nd[ch].T != NULL)) { ch = make_rule(o, node, c); if (ch < 0) return ch; }
         node = ch;
     }
     return node;
@@ -742,7 +750,7 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
         used = it - 1;
         memcpy(HIST(r, used), r->bi, (size_t)L); r->hL[used] = L;
         node = find(o, r->bi, L);
-        if (node < 0) return node;
+        if (node < 0) return node == EXPLODED ? TOO_LARGE : node;
         grow_x(o, L);
         path(o, node, y0, u, L);
         /* Occbin.check */
@@ -840,7 +848,7 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
                 r->L = r->hL[best];
                 memcpy(r->bi, HIST(r, best), (size_t)r->L);
                 r->chosen = 1; r->selected = best + 1;
-                if (best < it - 1) { used = best; node = find(o, r->bi, r->L); if (node < 0) return node; }
+                if (best < it - 1) { used = best; node = find(o, r->bi, r->L); if (node < 0) return node == EXPLODED ? TOO_LARGE : node; }
             }
         }
     }
@@ -905,7 +913,7 @@ int pydyn_occ_simulate(occ_t *o, const opt_t *op, int S, const double *shocks, c
             }
             if (r->bi[r->L - 1]) { st = 312; goto done; }
             int nd = find(o, r->bi, r->L);
-            if (nd < 0) { st = nd; goto done; }
+            if (nd < 0) { st = nd == EXPLODED ? TOO_LARGE : nd; goto done; }
             hist[sp] = nd;
             cur = o->nd[cur].parent >= 0 ? o->nd[cur].parent : 0;
             if ((nd = ensure(o, cur)) < 0) { st = nd; goto done; }
@@ -1457,7 +1465,7 @@ static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, c
     else {
         if (r->bi[r->L - 1]) return PYTHON;
         q->regs[1] = find(o, r->bi + 1, r->L - 1);
-        if (q->regs[1] < 0) return q->regs[1];
+        if (q->regs[1] < 0) return q->regs[1] == EXPLODED ? TOO_LARGE : q->regs[1];
     }
     if (ng > 1) q->regs[1] = g[1];
     q->regs[2] = ng > 2 ? g[2] : o->nd[q->regs[1]].parent < 0 ? 0 : o->nd[q->regs[1]].parent;
@@ -1643,7 +1651,7 @@ static int engine(const alg_t *z, int t, const double *T0, const double *R0, con
         if ((c->brute && info0 && info1) || (c->brute_extra && (info0 || info1))) {
             uint8_t buf[32];
             algo_t *q = b[2], *q2 = b[3];
-#define GUESS(q_) do { int nd_ = find(o, buf, 32); if (nd_ < 0) return nd_; TRY(algo(z, 1, &nd_, NULL, NULL, NULL, q_)); info2 = st; } while (0)
+#define GUESS(q_) do { int nd_ = find(o, buf, 32); if (nd_ == EXPLODED) { info2 = TOO_LARGE; break; } if (nd_ < 0) return nd_; TRY(algo(z, 1, &nd_, NULL, NULL, NULL, q_)); info2 = st; } while (0)
             if (o->k == 1) {
                 for (int kk = 1; kk < 6; kk++) {
                     memset(buf, 0, 32); mark(buf, 1, kk, 0);
