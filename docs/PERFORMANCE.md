@@ -83,6 +83,16 @@ the step before had a solution, pydyn draws ahead as if it had, and goes back wh
 What changed in the numbers of the default mode: `kalman_algo=5` where the covariance matrix of the variables is singular (0.04 log points on this model; the old
 numbers were wrong, see there); all else in the last digits (relative 1e-9 or less; the heteroskedastic smoother 1e-7, where the old order had the larger error against
 80-bit arithmetic).
+## Round of 30 December 2026: semi-structural tools, user functions, discretionary policy, block models
+
+No result changes in either mode. CPU seconds, default mode.
+
+| Area | What changed | Example |
+|---|---|---|
+| `options_` looked at before every command called from MATLAB code (user functions per draw, parameter sweeps) | the leaves are compared in C and only the written ones are copied (`results._Snapshot`) | `prior_posterior_function` 4.0 -> 2.1 s; 300 x `stoch_simul` on Smets-Wouters 0.81 -> 0.68 s |
+| `discretionary_policy` | the fixed-point loop in C with the same products, solves and inverses; 8 equations 0.34 -> 0.15 ms a solution, 40 equations 4.8 -> 2.9 ms | `dennis_1_estim` 5.3 -> 3.4 s |
+| Block-decomposed perfect foresight | the stacked Jacobian without a `coo_matrix` every period; lighter `sparse()` | `lola_solve_one_boundary_mfs1` to `mfs3`: 17 / 15 / 12 -> 14 / 11 / 7 s |
+| `surgibbs` | symmetrisation before `chol` without two `np.triu` | 20,000 draws 1.3 -> 1.0 s |
 
 ## Principle: bit for bit, or behind an option
 

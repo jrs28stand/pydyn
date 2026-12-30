@@ -282,3 +282,90 @@ int pydyn_lyapunov_np(int n_, int k_, const double *U, const double *T, const do
     free(w);
     return st;
 }
+
+/* The loop of optimal_policy.discretionary_policy_engine in the default mode (discretionary_policy_engine.m of Dynare 7.2, Copyright (C)
+ * 2007-2026 Dynare Team), with numpy's products (in the layouts numpy would see: a transposed view is given by its strides), solve, inverse,
+ * 1-norm (column sums row after row) and NaN-propagating maxima.  All arrays are C-contiguous; n equations (auxiliary ones included), m
+ * instruments.  H (n x n) and F (m x n) hold the initial rule on entry and the last one on return; A3DPD (m x n) and Dinv (n x n) are those
+ * of the last iteration.  Returns 1 (converged), 2 (too many iterations), 3 (NaN); 0: the Python code has to run (a singular matrix, a
+ * Sylvester solution that is not finite). */
+static void dp_mm(bint m, bint n, bint p, const double *A, const double *B, double *C) { pydyn_c_matmul(m, n, p, A, n, 1, B, p, 1, C); }
+
+static double dp_norm1(bint n, const double *A, double *col)
+{
+    for (bint j = 0; j < n; j++) col[j] = fabs(A[j]);
+    for (bint i = 1; i < n; i++) for (bint j = 0; j < n; j++) col[j] += fabs(A[i * n + j]);
+    double x = col[0];
+    for (bint j = 1; j < n; j++) if (col[j] > x || col[j] != col[j]) x = col[j];
+    return x;
+}
+
+int pydyn_discretion(int n_, int m_, const double *A00, const double *A11, const double *A22, const double *A33, const double *A44,
+                     const double *WW, const double *Q, double beta, double tol, int maxit, double *H, double *F, double *A3DPD,
+                     double *Dinv, int *iterations)
+{
+    const bint n = n_, m = m_, nn = n * n, nm = n * m, mm = m * m;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(12 * nn + 6 * nm + 2 * mm + n + 8));
+    if (!w) return 0;
+    double *P = w, *g = P + nn, *h = g + nn, *t = h + nn, *v = t + nn, *D = v + nn, *t2 = D + nn, *I = t2 + nn, *H1 = I + nn, *WQ = H1 + nn;
+    double *g2 = WQ + nn, *h2 = g2 + nn, *bF = h2 + nn, *F1 = bF + nm, *u = F1 + nm, *u2 = u + nm, *X = u2 + nm, *Y = X + nm;
+    double *Z = Y + nm, *S = Z + mm, *col = S + mm;
+    int code = 0, it = 0;
+    for (bint i = 0; i < nn; i++) I[i] = 0.0;
+    for (bint i = 0; i < n; i++) I[i * n + i] = 1.0;
+    for (;;) {
+        it++;
+        /* WQ = WW + beta * F.T @ Q @ F */
+        for (bint i = 0; i < nm; i++) bF[i] = beta * F[i];                    /* beta * F.T: F's memory, read by columns */
+        pydyn_c_matmul(n, m, m, bF, 1, n, Q, m, 1, u);
+        dp_mm(n, m, n, u, F, t);
+        for (bint i = 0; i < nn; i++) WQ[i] = WW[i] + t[i];
+        /* v = d + g v h by doubling, g = beta * H.T (by columns), h = H */
+        for (bint i = 0; i < nn; i++) { g[i] = beta * H[i]; P[i] = WQ[i]; h[i] = H[i]; }
+        bint g0 = 1, g1 = n;
+        double *gc = g, *gn = g2, *hc = h, *hn = h2;
+        for (int k = 0; k < maxit; k++) {
+            pydyn_c_matmul(n, n, n, gc, g0, g1, P, n, 1, t);
+            dp_mm(n, n, n, t, hc, v);
+            for (bint i = 0; i < nn; i++) P[i] += v[i];
+            double a = dp_norm1(n, v, col), b = dp_norm1(n, P, col);
+            if (a <= tol * b) break;
+            pydyn_c_matmul(n, n, n, gc, g0, g1, gc, g0, g1, gn);
+            { double *s = gc; gc = gn; gn = s; } g0 = n; g1 = 1;
+            dp_mm(n, n, n, hc, hc, hn);
+            { double *s = hc; hc = hn; hn = s; }
+        }
+        for (bint i = 0; i < nn; i++) if (!isfinite(P[i])) goto done;
+        /* D = A00 - A22 @ H - A44 @ F */
+        dp_mm(n, n, n, A22, H, t);
+        dp_mm(n, m, n, A44, F, t2);
+        for (bint i = 0; i < nn; i++) D[i] = (A00[i] - t[i]) - t2[i];
+        if (pydyn_np_solve((int)n, (int)n, D, n, 1, I, n, 1, Dinv)) goto done;
+        /* A3DPD = A33.T @ Dinv.T @ P @ Dinv */
+        pydyn_c_matmul(m, n, n, A33, 1, m, Dinv, 1, n, u);
+        dp_mm(m, n, n, u, P, u2);
+        dp_mm(m, n, n, u2, Dinv, A3DPD);
+        /* F1 = -solve(Q + A3DPD @ A33, A3DPD @ A11) */
+        dp_mm(m, n, m, A3DPD, A33, Z);
+        for (bint i = 0; i < mm; i++) S[i] = Q[i] + Z[i];
+        dp_mm(m, n, n, A3DPD, A11, X);
+        if (pydyn_np_solve((int)m, (int)n, S, m, 1, X, n, 1, F1)) goto done;
+        for (bint i = 0; i < nm; i++) F1[i] = -F1[i];
+        /* H1 = Dinv @ (A11 + A33 @ F1) */
+        dp_mm(n, m, n, A33, F1, t);
+        for (bint i = 0; i < nn; i++) t[i] = A11[i] + t[i];
+        dp_mm(n, n, n, Dinv, t, H1);
+        double NQ = 0.0;
+        int nan = 0;
+        for (bint i = 0; i < nn; i++) { double d = fabs(H1[i] - H[i]); if (d != d) nan = 1; else if (d > NQ) NQ = d; }
+        for (bint i = 0; i < nm; i++) { double d = fabs(F1[i] - F[i]); if (d != d) nan = 1; else if (d > NQ) NQ = d; }
+        int rc = nan ? 3 : it > maxit ? 2 : NQ < tol ? 1 : 0;
+        memcpy(H, H1, sizeof(double) * (size_t)nn);
+        memcpy(F, F1, sizeof(double) * (size_t)nm);
+        if (rc) { code = rc; break; }
+    }
+done:
+    *iterations = it;
+    free(w);
+    return code;
+}

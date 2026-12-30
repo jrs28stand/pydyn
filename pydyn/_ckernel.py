@@ -204,6 +204,8 @@ def lib():
     L.pydyn_univariate_filter.argtypes = ([_i] * 5 + [_vp] * 4 + [_q, _q] + [_vp] * 5 + [_i, _d, _d, _d, _vp])
     L.pydyn_ad_full.restype = _i
     L.pydyn_ad_full.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
+    L.pydyn_discretion.restype = _i
+    L.pydyn_discretion.argtypes = [_i, _i] + [_vp] * 7 + [_d, _d, _i] + [_vp] * 5
     L.pydyn_set_scipy_lapack.restype = None
     L.pydyn_set_scipy_lapack.argtypes = [_vp] * 8
     L.pydyn_first_order.restype = _i
@@ -952,6 +954,24 @@ def lyap_loop(T, B, cthr):
     X = np.zeros((n, n), order="F")
     st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
     return None if st else X
+
+
+def discretion(A00, A11, A22, A33, A44, WW, Q, H0, F0, beta, tol, maxit):
+    """The default-mode loop of ``optimal_policy.discretionary_policy_engine`` (``_ckernels/perturbation.c``, the same bits):
+    ``(rcode, iterations, H1, F1, A3DPD, Dinv)``, or None when the Python code has to run."""
+    L = lib()
+    if L is None:
+        return None
+    n, m = A00.shape[0], Q.shape[0]
+    arrays = [(A00, (n, n)), (A11, (n, n)), (A22, (n, n)), (A33, (n, m)), (A44, (n, m)), (WW, (n, n)), (Q, (m, m))]
+    if n == 0 or m == 0 or H0.shape != (n, n) or F0.shape != (m, n) \
+            or any(a.shape != shape or a.dtype != np.float64 or not a.flags.c_contiguous for a, shape in arrays + [(H0, (n, n)), (F0, (m, n))]):
+        return None
+    H, F = H0.copy(), F0.copy()
+    A3DPD, Dinv, it = np.empty((m, n)), np.empty((n, n)), ctypes.c_int()
+    code = L.pydyn_discretion(n, m, *[a.ctypes.data for a, _ in arrays], float(beta), float(tol), int(maxit), H.ctypes.data,
+                              F.ctypes.data, A3DPD.ctypes.data, Dinv.ctypes.data, ctypes.byref(it))
+    return None if code == 0 else (code, it.value, H, F, A3DPD, Dinv)
 
 
 def np_solve(a, b):

@@ -39,6 +39,7 @@ import copy
 import json
 import operator
 import io
+import itertools
 import re
 import time as _time
 import warnings
@@ -198,30 +199,65 @@ def flatten(s, prefix="", out=None):
     return out
 
 
-def _nodes(s):
-    """What :func:`_unchanged` compares a struct with: its fields, their values (None for a struct) and the same of the structs below it."""
-    vals, kids = list(s.values()), []
-    for i, v in enumerate(vals):
-        if isinstance(v, Struct):
-            kids.append((i, _nodes(v)))
-            vals[i] = None
-    return list(s), vals, kids
+class _Snapshot:
+    """The fields and the very leaf objects of a struct and of the structs below it, to find out what has been written since.  ``options_`` has
+    about a hundred structs and is looked at before every statement and every command called from MATLAB code (once or more per draw of a
+    user function), so the leaves are compared in C (``map``) and only the structs are walked in Python."""
+    __slots__ = ("kids", "prefixes", "structs", "keys", "lens", "vals", "_names")
 
+    def __init__(self, s):
+        structs, prefixes, kids = [s], [""], []
+        for i, d in enumerate(structs):                  # (parent's number, field) of every struct below ``s``; the list grows as it is read
+            for k in itertools.compress(d, map(isinstance, d.values(), itertools.repeat(Struct))):
+                kids.append((i, k))
+                structs.append(d[k])
+                prefixes.append(prefixes[i] + k + ".")
+        self.kids, self.prefixes, self.structs, self._names = kids, prefixes, structs, None
+        self.keys = list(itertools.chain.from_iterable(structs))
+        self.lens = list(map(len, structs))
+        self.vals = list(itertools.chain.from_iterable(map(dict.values, structs)))
 
-def _unchanged(s, node):
-    """Whether struct ``s`` has the fields, in the order, and the very same leaves as the struct ``node`` was made of.  The structs themselves
-    may be others (``struct_set`` copies them) or the same ones changed in place: every field is looked at."""
-    keys, vals, kids = node
-    if list(s) != keys:
-        return False
-    if not kids:
-        return all(map(operator.is_, s.values(), vals))
-    now = list(s.values())
-    for i, kid in kids:
-        if not isinstance(now[i], dict) or not _unchanged(now[i], kid):
-            return False
-        now[i] = None
-    return all(map(operator.is_, now, vals))
+    def names(self):
+        """The dotted name of every field, None where it holds a struct."""
+        if self._names is None:
+            fields, structs = iter(self.keys), set(self.kids)
+            self._names = [None if (i, k) in structs else self.prefixes[i] + k
+                           for i, n in enumerate(self.lens) for k in itertools.islice(fields, n)]
+        return self._names
+
+    def diff(self, s, adopt=False):
+        """``[(dotted name, value)]`` of the leaves of ``s`` that are not the very objects of the snapshot; None if a struct has other fields
+        or another order of them, or a field has become or stopped being a struct.  The structs themselves may be others (``struct_set``
+        copies them) or the same ones changed in place.  ``adopt``: the snapshot is of ``s`` afterwards (unless None is returned)."""
+        structs = self.structs
+        if s is structs[0] and list(map(len, structs)) == self.lens and all(map(operator.is_, itertools.chain.from_iterable(
+                map(dict.values, structs)), self.vals)) and list(itertools.chain.from_iterable(structs)) == self.keys:
+            return []                                        # nothing was written, the structs below included: no loop in Python
+        structs = [s]
+        for i, k in self.kids:
+            d = structs[i].get(k)
+            if not isinstance(d, Struct):
+                return None
+            structs.append(d)
+        if list(map(len, structs)) != self.lens or list(itertools.chain.from_iterable(structs)) != self.keys:
+            return None
+        now = list(itertools.chain.from_iterable(map(dict.values, structs)))
+        changed = []
+        if not all(map(operator.is_, now, self.vals)):
+            names = self.names()
+            for j in itertools.compress(range(len(now)), map(operator.is_not, now, self.vals)):
+                if names[j] is not None:
+                    if isinstance(now[j], Struct):
+                        return None
+                    changed.append((names[j], now[j]))
+            if adopt:
+                self.vals = now
+        if adopt:
+            self.structs = structs
+        return changed
+
+    def unchanged(self, s):
+        return self.diff(s) == []
 
 
 def _same_objects(a, b):
@@ -983,16 +1019,26 @@ class _Core(CommandsMixin):
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
         # file would leave them (pydyn.smoother._resolve_options)
+        m._smoother_live = self._live_options()
+
+    def _live_options(self):
+        """The options_ fields of ``pydyn.smoother.LIVE_OPTIONS`` as the model takes them; worked out again only when one of them was written."""
         from .smoother import LIVE_OPTIONS
-        live = {}
-        for k in LIVE_OPTIONS:
-            v = self.opt(k)
-            if k in ("first_obs", "nobs") and (v is None or (np.ndim(v) == 0 and v != v)):
-                v = 1 if k == "first_obs" else None
-            live[k] = v if v is None or isinstance(v, (list, str)) else (bool(v) if isinstance(v, (bool, np.bool_)) else float(v))
-        live["skewed_kalman"] = {k: self.opt("skewed_kalman." + k) for k in ("prune_tol", "mvnlogcdf", "rank_deficiency_transform")
-                                 if self.opt("skewed_kalman." + k) is not None}
-        m._smoother_live = live
+        csn = ("prune_tol", "mvnlogcdf", "rank_deficiency_transform")
+        flat = self._flat_options()
+        read = [flat.get(k) for k in LIVE_OPTIONS] + [flat.get("skewed_kalman." + k) for k in csn]
+        last = self.__dict__.get("_live_last")
+        if last is None or len(last[0]) != len(read) or not all(map(operator.is_, last[0], read)) \
+                or any(isinstance(v, np.ndarray) and v.size > 1 for v in read):       # a vector may have been written into
+            live = {}
+            for k in LIVE_OPTIONS:
+                v = self.opt(k)
+                if k in ("first_obs", "nobs") and (v is None or (np.ndim(v) == 0 and v != v)):
+                    v = 1 if k == "first_obs" else None
+                live[k] = v if v is None or isinstance(v, (list, str)) else (bool(v) if isinstance(v, (bool, np.bool_)) else float(v))
+            live["skewed_kalman"] = {k: self.opt("skewed_kalman." + k) for k in csn if self.opt("skewed_kalman." + k) is not None}
+            last = self._live_last = (read, live)
+        return {k: list(v) if type(v) is list else dict(v) if type(v) is dict else v for k, v in last[1].items()}
 
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
@@ -1067,9 +1113,16 @@ class _Core(CommandsMixin):
     def _flat_options(self):
         """``flatten(options_)``; the dict made last (nobody writes to it) while options_ has the same leaves."""
         last = self.__dict__.get("_flat_last")
-        if last is None or not _unchanged(self.options_, last[0]):
-            last = self._flat_last = (_nodes(self.options_), flatten(self.options_))
-        return last[1]
+        changed = None if last is None else last[0].diff(self.options_, adopt=True)
+        if changed == []:
+            return last[1]
+        if changed is None:
+            flat, snapshot = flatten(self.options_), _Snapshot(self.options_)
+        else:                                               # some leaves were written: the others as before
+            flat, snapshot = dict(last[1]), last[0]
+            flat.update(changed)
+        self._flat_last = (snapshot, flat)
+        return flat
 
     def _give_options(self, legacy, tree):
         """``legacy``: the options set by statements or MATLAB lines, as the model's option readers expect them; ``tree``: options_ itself (the
@@ -1088,9 +1141,9 @@ class _Core(CommandsMixin):
         m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
         given = self.__dict__.get("_given_tree")
-        if given is None or given[0] is not tree or m.matlab_options is not given[1] or not _unchanged(given[1], given[2]):
+        if given is None or given[0] is not tree or m.matlab_options is not given[1] or not given[2].unchanged(given[1]):
             copy = _copy_tree(tree)
-            given = self._given_tree = (tree, copy, _nodes(copy))
+            given = self._given_tree = (tree, copy, _Snapshot(copy))
         m.matlab_options = given[1]
 
     def push(self):

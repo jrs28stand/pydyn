@@ -1053,7 +1053,13 @@ def discretionary_policy_engine(AAlag, AA0, AAlead, BB, bigw, instr_id, beta, ma
             if rcode:
                 break
             H10, F10 = H1, F1
-        while not exact:
+        compiled = None
+        if not exact:                      # the loop below, compiled; None: it runs here (a failure it reports, say)
+            from . import _ckernel
+            compiled = _ckernel.discretion(A00, A11, A22, A33, A44, WW, Q, H10, F10, beta, tol, maxit)
+            if compiled is not None:
+                rcode, it, H1, F1, A3DPD, Dinv = compiled
+        while not exact and compiled is None:
             it += 1
             P = _sylvester_doubling(WW + beta * F1.T @ Q @ F1, beta * H1.T, H1, tol, maxit)
             if not np.all(np.isfinite(P)):
