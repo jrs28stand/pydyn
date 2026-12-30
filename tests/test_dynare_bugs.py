@@ -56,6 +56,8 @@ PLUMBING = {
     ("identification.py", 'system=False if flag == 1 else "only", replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))'),
     # the way without the state space, for the corrected moments only: it names the mistakes itself
     ("pruned_octave.py", 'if order > 1 and (len(indx) >= _SMALL.get(order, 0) if derivs is not None else not system) and not only and not replicate_dynare_bugs and _rl.regroup():'),
+    # pydyn's own early stop before an estimation (no Dynare behaviour behind it): replicate runs are left as they were
+    ("results_est.py", 'if not (searches or chains) or getattr(m, "_replicate_dynare_bugs", False):'),
     # only what a warning says
     ("results_fd.py", "if not replicate:                                # (Dynare's zeros are taken)"),
     ("results_fd.py", 'trends = (np.any(res.TrendCoeffs) or res.options.get("prefilter")) and getattr(self.model, "_replicate_dynare_bugs", False)'),
