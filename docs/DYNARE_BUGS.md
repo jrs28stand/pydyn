@@ -587,6 +587,16 @@ Measured with a model of 14 equations, 8 states and 5 shocks (`FV2011`, 100 peri
 level and every bit of the results is the same. There is no `replicate_dynare_bugs` switch and no warning. A library built before 24 December
 2026 has to be rebuilt; `tests/test_korder_memory.py` shows whether it was.
 
+<a id="dynare-bug-pac-mce-parameters-equations"></a>
+## `pac.mce.parameters` stops on a parameter-weighted exogenous variable (`pac-mce-parameters-equations`) - noted, Dynare stops
+
+With `pac.bgp.set(<model>, <equation>, x, true)` for an exogenous variable `x` that is multiplied by a parameter inside the optimising part of
+a PAC equation under model consistent expectations, `+pac/+mce/parameters.m` (line 84) reads `equations.(eqtag)`, a variable that does not
+exist there, and stops with `'equations' undefined` (Octave 8.4). The sibling loops of the same file, and `pac.update.parameters`, use
+`pacmodel.<part>.scaling_factor`. pydyn does the same here, in both modes: there is no Dynare result to reproduce, so there is no
+`replicate_dynare_bugs` switch and no warning. The growth neutrality correction is then the one without the flag, less `k*weight` for `x`.
+Found by the second review; same id as in JDyn.
+
 <a id="dynare-bug-pac-evaluate-growth-sign"></a>
 ## PAC evaluator: sign of growth terms (`pac-evaluate-growth-sign`) - noted, not applicable
 

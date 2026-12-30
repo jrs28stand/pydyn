@@ -375,6 +375,10 @@ _LIST = [
        "Dynare's Fortran MEX files (k_order_simul, k_order_mean, folded_to_unfolded_dr, local_state_space_iteration_3 and _k) never free the "
        "memory of their tensors: every call makes the process larger; noted only, results are not affected (pydyn's build frees it)",
        noted=True),
+    _b("pac-mce-parameters-equations",
+       "pac.mce.parameters stops ('equations' undefined) when an exogenous variable with a parameter weight and a nonzero mean is in "
+       "the optimising part of the PAC equation; noted only: pydyn computes the growth neutrality correction as the sibling loops do, "
+       "in both modes", noted=True),
     _b("pac-evaluate-growth-sign",
        "print_expectations.m prints a negative growth coefficient with its sign and then subtracts it, and drops the sign of a first "
        "coefficient of -1, in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),

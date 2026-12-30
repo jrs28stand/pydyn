@@ -237,3 +237,33 @@ def test_epilogue_block_on_any_lines(block):
 def test_epilogue_names_that_contain_end():
     from pydyn.epilogue import parse
     assert [n for n, _ in parse("epilogue; trend = x; x_end = trend; endo = x_end; end;")] == ["trend", "x_end", "endo"]
+
+
+_PAC_MCE = """// --+ options: json=compute +--
+var z v g;
+varexo ez ev eg x;
+parameters ec z1 z2 lam k1 k2 beta gg;
+ec=.5; z1=.2; z2=-.1; lam=.7; k1=.4; k2=.3; beta=.9; gg=1;
+pac_model(discount=beta, model_name=pacman, growth=g(-1));
+model;
+[name='v'] v = v(-1) + g(-1) + ev;
+[name='g'] g = 0.5*g(-1) + eg;
+[name='pac'] diff(z) = lam*(ec*(v(-1)-z(-1)) + z1*diff(z(-1)) + z2*diff(z(-2)) + pac_expectation(pacman) + k1*x) + (1-lam)*(k2*diff(v(-1))) + ez;
+end;
+pac.initialize('pacman');
+pac.bgp.set('pacman', 'pac', 'x', FLAG);
+pac.mce.parameters('pacman');
+p = M_.params;
+"""
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_pac_mce_with_a_weighted_exogenous_variable(tmp_path, replicate):
+    """TB-12: Dynare stops (Octave: 'equations' undefined near line 84); the correction is the sibling loops' one."""
+    p = {}
+    for flag in ("false", "true"):
+        r = _run(tmp_path, _PAC_MCE.replace("FLAG", flag), replicate_dynare_bugs=replicate)
+        p[flag] = np.ravel(r.vars["p"])
+    changed = np.flatnonzero(~np.isclose(p["true"], p["false"], rtol=0, atol=1e-13))
+    assert changed.size == 1                                            # the growth neutrality parameter
+    np.testing.assert_allclose(p["true"][changed] - p["false"][changed], -0.4, atol=1e-13)
