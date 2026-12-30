@@ -45,7 +45,26 @@ memory ran out. The run then stops with a message that says so (it used to wait 
   `recover=est.stopped_chains` (or the file's name) gives the result of a run without the stop.
 
 To use less memory, run the chains one after the other: `parallel_workers=1`, or the environment variable `PYDYN_PARALLEL=0`. The samplers that evaluate many points at a time (`hssmc`,
-`dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning. The slice sampler runs in one process.
+`dsmh`, `dime_mcmc`, `online`) go on in one process, with a warning.
+
+## The slice sampler called from Python
+
+`est.sample(method='slice', ...)`:
+
+* **Start.** `mode=` starts there: one chain at the mode, several drawn around it with `cov=` (else what `jumping_covariance` selects, by default the inverse
+  Hessian of the mode object), as with `slice_initialize_with_mode`. Several chains with no covariance stop with a message. Without `mode=` and `x0=` the
+  chains start as Dynare's (prior mode; several chains from prior draws) and a warning gives the log posterior there. Dynare's start is also kept with
+  `rng='octave'`, in the exact mode, where the sampler options say `slice_initialize_with_mode` 0, and in runs of `.mod` files; a direct call that passes
+  `mode=` is told so.
+* **Rotated slice.** Directions and widths come from `rotation=`, else `cov=`, else the inverse Hessian of the mode object (runs of `.mod` files: only as
+  Dynare).
+* **`prior_trunc=0`** is replaced by 1e-10 for the call, with a message (as `dynare_estimation_init.m`); the object's options stay.
+* **Arguments without effect** (`jscale`, `jumping_covariance`, `init_scale_factor`, `cov`, `rotation`, `optimizer`, ...) are named in a warning.
+* **Several chains** run in forked processes when the run is long enough (about 2000 evaluations of the posterior in all) or `parallel_workers` asks for
+  them; the numbers are those of a serial run, and `recover=` / `mh_recover` work as above. They run one after the other where a chain depends on the one
+  before: a likelihood with state (discretion, Ramsey with `lyapunov_fp`, user code pydyn cannot see), recorded random numbers, and `use_prior_draws` with
+  `rng='octave'` or the exact mode and gamma, beta, inverse gamma or Weibull priors (one generator for all chains). With numpy random numbers every chain
+  has its own generator for those priors, so runs that draw from them (`use_prior_draws`, a stuck chain) differ from earlier pydyn versions.
 
 ## Sandbox
 

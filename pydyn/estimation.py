@@ -4501,7 +4501,8 @@ class Estimation:
         Other samplers (``posterior_sampling_method``: ``'slice'``, ``'tailored_random_block_metropolis_hastings'``,
         ``'independent_metropolis_hastings'``, ``'hssmc'``, ``'dsmh'``), ``posterior_sampler_options`` (e.g. a Student
         proposal) and Dynare's own random numbers (``rng='octave'``) are handled by :func:`pydyn.samplers.sample`;
-        its extra keywords (``rng``, ``random``, ``sampler_options``, ``method``, ...) are passed through.
+        its extra keywords (``rng``, ``random``, ``sampler_options``, ``method``, ...) are passed through.  For the slice
+        sampler the starting points, ``cov`` and ``prior_trunc=0`` have their own rules: see that function.
 
         Starting points, as ``posterior_sampler_initialization.m``: a single chain starts at the
         mode; with several chains each starts from the first draw
@@ -4545,6 +4546,11 @@ class Estimation:
         if not self.prior.is_bayesian:
             raise EstimationError("the sampler needs priors")
         if _samplers.dispatch(self, sampler_kw):  # other samplers, Student proposal, Dynare's random numbers
+            unused = [name for name, given in (("uniform_stream", uniform_stream), ("tune_guess", tune_guess is not None),
+                                               ("tune_options", tune_options is not None)) if given]
+            if unused:
+                warnings.warn(f"sample(): {', '.join(unused)} has no effect with this sampler or these options: it belongs to the "
+                              "default random-walk sampler", UserWarning, stacklevel=3)
             return _samplers.sample(self, replic=replic, nblocks=nblocks, mode=mode, cov=cov, jscale=jscale, seed=seed,
                                     x0=x0, drop=drop, init_scale_factor=init_scale_factor,
                                     jumping_covariance=jumping_covariance, load=load, save=save, innovations=innovations,

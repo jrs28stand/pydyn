@@ -366,7 +366,7 @@ def _keeping(est, store, session, MAX_nruns, undo=None):
     def keep(st):
         if undo is not None:
             undo()
-        st.extra = {"session": session, "MAX_nruns": MAX_nruns}
+        st.extra = dict(st.extra, session=session, MAX_nruns=MAX_nruns)
         store.save(_stopped_file(store), st.arrays())
         return _stopped_file(store).relative_to(store.base).as_posix()
     est._keep_stopped = keep

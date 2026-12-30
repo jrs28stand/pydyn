@@ -55,11 +55,11 @@ class Record:
 
     def __init__(self, replic, n, snaps=0):
         self.replic, self.n, self.snaps = replic, n, snaps
-        sizes = [16, 2 * 24, 2 * _STATE, 8 * replic * (n + 3), 8 * snaps * 1251]
+        sizes = [16, 2 * 32, 2 * _STATE, 8 * replic * (n + 3), 8 * snaps * 1251]
         self._map = mmap.mmap(-1, sum(sizes))
         at = np.cumsum([0] + sizes)
         self.head = np.frombuffer(self._map, np.int64, 2, at[0])
-        self.info = np.frombuffer(self._map, np.int64, 6, at[1]).reshape(2, 3)            # draws, bytes of the state, states kept for the files
+        self.info = np.frombuffer(self._map, np.int64, 8, at[1]).reshape(2, 4)    # draws, bytes of the state, states kept for the files, flag
         self.state = np.frombuffer(self._map, np.uint8, 2 * _STATE, at[2]).reshape(2, _STATE)
         self.data = np.frombuffer(self._map, float, replic * (n + 3), at[3]).reshape(replic, n + 3)
         self.snap = np.frombuffer(self._map, float, snaps * 1251, at[4]).reshape(snaps, 1251)
@@ -68,7 +68,7 @@ class Record:
     def due(self) -> bool:
         return time.perf_counter() >= self._next
 
-    def save(self, done, draws, logpo, acc, neval, state, snap=None):
+    def save(self, done, draws, logpo, acc, neval, state, snap=None, flag=True):
         """The first ``done`` draws of the chain; ``state``: of the random numbers after them."""
         d, a = self.data, self._done
         d[a:done, :self.n], d[a:done, self.n], d[a:done, self.n + 1] = draws[a:done], logpo[a:done], acc[a:done]
@@ -79,16 +79,16 @@ class Record:
         b = pack(state)
         slot = 1 - int(self.head[0])                  # the other one stays valid if the process dies here
         self.state[slot, :len(b)] = np.frombuffer(b, np.uint8)
-        self.info[slot] = done, len(b), k
+        self.info[slot] = done, len(b), k, bool(flag)
         self.head[0] = slot
         self._done, self._next = done, time.perf_counter() + EVERY
 
     def read(self):
         slot = int(self.head[0])
-        done, nb, k = (int(v) for v in self.info[slot])
+        done, nb, k, flag = (int(v) for v in self.info[slot])
         d = self.data[:done].copy()
         return dict(draws=d[:, :self.n], log_posterior=d[:, self.n], accepted=d[:, self.n + 1], neval=d[:, self.n + 2],
-                    state=self.state[slot, :nb].tobytes(), snap=self.snap[:k].copy())
+                    state=self.state[slot, :nb].tobytes(), snap=self.snap[:k].copy(), flag=flag)
 
 
 # ------------------------------------------------------------------------------------------------ what is kept
@@ -137,6 +137,8 @@ class StoppedChains:
             chains.append(dict(draws=np.asarray(d[f"draws_{j}"], float).reshape(-1, n), state=text(f"state_{j}"),
                                snap=np.asarray(d[f"snap_{j}"], float).reshape(-1, 1251),
                                **{k: np.asarray(d[f"{k}_{j}"], float).ravel() for k in ("log_posterior", "accepted", "neval")}))
+            if f"flag_{j}" in d:                                 # the slice sampler's use_prior_draws of the chain
+                chains[-1]["flag"] = int(np.ravel(d[f"flag_{j}"])[0])
         chol = np.asarray(d["proposal_chol"], float)
         return cls(names, method, int(np.ravel(d["replic"])[0]), seed, np.asarray(d["starts"], float).reshape(nb, n),
                    np.asarray(d["start_log_posterior"], float).ravel(), chol.reshape(n, n) if chol.size else None,

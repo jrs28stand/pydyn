@@ -1211,7 +1211,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: the seed {seed} of the random generators is not an integer in [0, 2^32 - 1)")
         from . import posterior as _post
         from . import samplers
-        kw = {}
+        kw = {"dynare_start": True}           # the slice sampler starts where Dynare's does, although mode= is passed
         kind = est.options.get("mcmc_jumping_covariance")
         if isinstance(kind, str) and kind not in ("hessian", "prior_variance", "identity_matrix"):
             # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it; pydyn only with replicate_dynare_bugs)
