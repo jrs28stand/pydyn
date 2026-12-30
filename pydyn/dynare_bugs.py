@@ -809,6 +809,8 @@ _LIST = [
     _b("aoa-decomposition-first-year-dropped",
        "plot_shock_decomposition and initial_condition_decomposition with type=aoa start a year late: the first year with a value is left out for "
        "annual levels (q2a.plot=2) and for variables that are annual in the model"),
+    _b("decomposition-spreadsheet-names",
+       "write_xls leaves the type (qoq, yoy, aoa) out of the file name, against the manual: spreadsheets of different types overwrite each other's sheets"),
     _b("detail-plot-short-range-stops",
        "plot_shock_decomposition(detail_plot) stops with 'index out of bound' when the plotted periods hold fewer than two first quarters (or "
        "Januaries): pydyn draws, with one mark on the axis", noted=True),

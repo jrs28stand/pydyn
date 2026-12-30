@@ -186,7 +186,7 @@ Dynare need `replicate_dynare_bugs=True`.
 [FORECAST_DECOMPOSITIONS.md](FORECAST_DECOMPOSITIONS.md#figures-of-plot_shock_decomposition). Still refused: `init2shocks` (`pydyn.plotting` has it).
 
 Dynare stops on these or gives nonsense; pydyn's corrections are in [DYNARE_BUGS.md](DYNARE_BUGS.md): `q2a-without-name-stops`,
-`aoa-decomposition-first-year-dropped`, `q2a-aux-without-realtime-stops`, `q2a-entry-without-aux-stops`, `plot-dates-outside-sample-stop`, `q2a-type-4-complex`; the label and
+`aoa-decomposition-first-year-dropped`, `decomposition-spreadsheet-names`, `q2a-aux-without-realtime-stops`, `q2a-entry-without-aux-stops`, `plot-dates-outside-sample-stop`, `q2a-type-4-complex`; the label and
 the Excel file name of the initial-condition decomposition: `initval-decomposition-label`, `initval-decomposition-file-names`.
 
 Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.

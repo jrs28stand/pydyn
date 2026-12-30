@@ -534,9 +534,13 @@ class FiguresMixin:
         skip = np.zeros(z.shape[0], int) if data is None else data["skip"]        # first periods that a variable leaves out
         if xls:
             kind = "_shock_decomposition"
+            if type_ and not dynare_bug("decomposition-spreadsheet-names", rep, self.model):
+                file_name = f"_{type_}{fig_name}"                # as in the names of the figure files
+            else:
+                file_name = fig_name
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
-            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, labels[:comp_nbr - 1], fig_name,
+            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, labels[:comp_nbr - 1], file_name,
                                   init_cond, labels[comp_nbr - 1], kind, start=None if ft else start, groups=groups, skip=skip)
         if not draw:
             return

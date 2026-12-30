@@ -2287,6 +2287,14 @@ A variable that is annual in the model shows its value in the last quarter of ea
 which gives a figure of the level and one of the growth rate, each starts in its own first year. A `plot_init_date` counts as before; realtime decompositions start in their
 first year in Dynare too. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
+<a id="dynare-bug-decomposition-spreadsheet-names"></a>
+## File names of the decomposition spreadsheets (`decomposition-spreadsheet-names`)
+
+The manual names the file of `write_xls` `FILENAME_shock_decomposition_TYPE_FIG_NAME`. `WriteShockDecomp2Excel.m` takes the type from a field `fig_mode` that nothing sets, so
+it is missing. In Octave, `type=aoa`, `qoq`, `yoy` and no type write to the same file, where a variable's sheet is replaced: only the last remains. pydyn puts the type
+where the names of the figure files have it: `m_shock_decomposition_aoa.xlsx`, `m_shock_decomposition_yoy_myname.xlsx`. Without `type` the names are Dynare's.
+`replicate_dynare_bugs=True` keeps Dynare's names. Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-detail-plot-short-range-stops"></a>
 ## `detail_plot` over a short range (`detail-plot-short-range-stops`)
 
