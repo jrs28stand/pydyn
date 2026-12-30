@@ -629,7 +629,7 @@ def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> 
         if p.suffix.lower() in (".xlsx", ".xls"):
             from .xlsread import read_xlsx, XlsError
             try:
-                names, mat, _ = read_xlsx(p, xls_sheet, xls_range)
+                names, mat, _ = read_xlsx(p, xls_sheet, xls_range, warn=True)
             except XlsError as exc:
                 raise EstimationError(f"data file {p.name}: {exc}") from None
             table = {n: mat[:, i] for i, n in enumerate(names)}
@@ -3370,7 +3370,7 @@ class Estimation:
         if getattr(self, "_het_key", None) != key:
             self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
             self._het_key = key
-        return heteroskedastic.rqr(R, heteroskedastic.qvec(Q, *self._het_arrays))
+        return heteroskedastic.rqr_path(R, Q, *self._het_arrays)
 
     def log_likelihood(self, theta) -> float:
         """Log likelihood of the data at ``theta``; ``-inf`` if the steady state or the solution

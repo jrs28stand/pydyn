@@ -461,6 +461,9 @@ _LIST = [
     _b("skew-lik-init-double-prediction",
        "with kalman_algo=5 and lik_init=2, 4 or, with unit roots, 5 the initial covariance matrix, which belongs to the first prediction, "
        "is predicted once more: without any skewness the likelihood is not that of kalman_algo=1"),
+    _b("skew-filter-singular-inverse",
+       "kalman_algo=5 inverts the covariance matrix of all endogenous variables in every period; with more variables than states and shocks "
+       "it is singular, and rounding errors grow over the sample (the log likelihood of Smets and Wouters is off by 0.04)"),
     _b("skew-smoother-rounding",
        "the pruned skewed Kalman smoother inverts singular values that are rounding errors, so that the smoothed shocks depend on the "
        "computer (off by up to 0.02 in the Ireland model)"),
@@ -782,6 +785,9 @@ _LIST = [
        'a plot_init_date or plot_end_date outside the sample stops inside the warning meant to report it'),
     _b("q2a-type-4-complex",
        'q2a type 4 of a series that changes sign gives complex numbers'),
+    _b("plot-decomposition-forgets-dates",
+       "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
+       "the periods from 1, and type=aoa takes the sample to start in a first quarter"),
     _b("initval-decomposition-label",
        "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
     _b("initval-decomposition-file-names",

@@ -99,3 +99,16 @@ def test_accuracy(monkeypatch):
                     run(monkeypatch, T, Z, R, Q, H, None, P, Y, di, 1, 1e-10, 1e-6, False, False, False)])
     old, new = np.array(err).T
     assert np.median(new) < 2 * np.median(old) + 1e-16 and new.max() < 3 * old.max()
+
+
+@pytest.mark.parametrize("want_V", [False, True])
+def test_variance_path_against_definition(level, want_V, monkeypatch):  # noqa: F811
+    """heteroskedastic_filter: the covariance matrix of the shocks changes from period to period."""
+    rng = np.random.default_rng(51 + want_V)
+    for i in range(40):
+        T, Z, R, Q, H, P, Y, di, z = case(rng, i)
+        Qv = Q[:, :, None] * rng.uniform(0.3, 3, Y.shape[1] + 1)
+        old, new = run(monkeypatch, T, Z, R, Qv, H, None, P, Y, di, 1 + i % 3, 1e-10, 1e-6, want_V, True, False, want_decomp=i % 7 == 0)
+        for key, x in old.items():
+            if x is not None and np.ndim(x):
+                assert np.max(np.abs(new[key] - x)) <= 1e-8 * max(1.0, np.max(np.abs(x))), key

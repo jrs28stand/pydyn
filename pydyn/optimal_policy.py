@@ -993,6 +993,13 @@ def _sylvester_hessenberg_schur(d, g, h):
     """Fallback of discretionary_policy_engine: v = d + g v h (solved directly)."""
     n, m = d.shape
     from scipy import linalg
+    if n * m > 400:                                            # n**3: column by column in the Schur bases of g and h
+        S, U = linalg.schur(g, output="complex")
+        T, W = linalg.schur(h, output="complex")
+        rhs, x, eye = U.conj().T @ d @ W, np.zeros((n, m), complex), np.eye(n)
+        for j in range(m):
+            x[:, j] = linalg.solve_triangular(eye - T[j, j] * S, rhs[:, j] + S @ (x[:, :j] @ T[:j, j]))
+        return (U @ x @ W.conj().T).real
     # vec(v) = vec(d) + (h' kron g) vec(v)
     K = np.eye(n * m) - np.kron(h.T, g)
     return linalg.solve(K, d.reshape(-1, order="F")).reshape(n, m, order="F")
@@ -1053,7 +1060,13 @@ def discretionary_policy_engine(AAlag, AA0, AAlead, BB, bigw, instr_id, beta, ma
             if rcode:
                 break
             H10, F10 = H1, F1
-        while not exact:
+        compiled = None
+        if not exact:                      # the loop below, compiled; None: it runs here (a failure it reports, say)
+            from . import _ckernel
+            compiled = _ckernel.discretion(A00, A11, A22, A33, A44, WW, Q, H10, F10, beta, tol, maxit)
+            if compiled is not None:
+                rcode, it, H1, F1, A3DPD, Dinv = compiled
+        while not exact and compiled is None:
             it += 1
             P = _sylvester_doubling(WW + beta * F1.T @ Q @ F1, beta * H1.T, H1, tol, maxit)
             if not np.all(np.isfinite(P)):

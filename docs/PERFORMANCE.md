@@ -59,6 +59,59 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
+## Round of 30 December 2026: samplers and estimation options
+
+Smets-Wouters 2007 (40 variables, 7 shocks, 7 series, 230 quarters), default mode, one core, on a shared machine. Every option of `estimation` was compared
+with the ordinary likelihood (1.0 ms).
+
+| Option | Before | After | How |
+|---|---|---|---|
+| `kalman_algo=5`, three skewed shocks | 1,400 ms per likelihood | 110 | in the space of the states: `docs/SKEWED_SHOCKS.md`, "Accuracy and speed" |
+| the same, all seven skewed | 37 s | 0.17 s | |
+| its smoother, 80 quarters | 10.2 s | 0.34 s | one gradient for each set of dimensions kept, through the states |
+| `fast_kalman_filter` | 6.5 ms | 1.7 | compiled (it was the slowest of the normal filters; the ordinary filter is still faster) |
+| `heteroskedastic_filter` | 7.4 ms | 1.4 | one product for each set of variances; smoother compiled, 24 -> 5 ms |
+| online sampler, order 1 | 3.7 s (1,000 particles, 3 periods) | 2.4 | the solver of the estimation, only the rows that are read |
+| slice sampler | | -10 to -13 % evaluations | the value at the current point is kept (same draws) |
+| ensemble filter, order 2, 400 / 1,000 members | 370 / 770 ms | 190 / 400 | only the states and the observed variables are carried |
+| `smoothed_state_uncertainty`, `filter_covariance` | five copies of all draws | one, on disk above 1 GB | 2.9 MB per draw here: the default 1,200 draws needed about 17 GB |
+
+`dime_mcmc`, `hssmc` and `online` (order 1) evaluate the points of a step in forked processes: automatic from 5,000 evaluations, `parallel_workers=1` for none. The draws
+and the state of the generators afterwards are those of the serial run (`tests/test_parallel_points.py`): where the random numbers of a step depend on whether
+the step before had a solution, pydyn draws ahead as if it had, and goes back when it had not (`pydyn/_parallel.py`, `speculate`).
+
+What changed in the numbers of the default mode: `kalman_algo=5` where the covariance matrix of the variables is singular (0.04 log points on this model; the old
+numbers were wrong, see there); all else in the last digits (relative 1e-9 or less; the heteroskedastic smoother 1e-7, where the old order had the larger error against
+80-bit arithmetic).
+## Round of 30 December 2026: semi-structural tools, user functions, discretionary policy, block models
+
+No result changes in either mode. CPU seconds, default mode.
+
+| Area | What changed | Example |
+|---|---|---|
+| `options_` looked at before every command called from MATLAB code (user functions per draw, parameter sweeps) | the leaves are compared in C and only the written ones are copied (`results._Snapshot`) | `prior_posterior_function` 4.0 -> 2.1 s; 300 x `stoch_simul` on Smets-Wouters 0.81 -> 0.68 s |
+| `discretionary_policy` | the fixed-point loop in C with the same products, solves and inverses; 8 equations 0.34 -> 0.15 ms a solution, 40 equations 4.8 -> 2.9 ms | `dennis_1_estim` 5.3 -> 3.4 s |
+| Block-decomposed perfect foresight | the stacked Jacobian without a `coo_matrix` every period; lighter `sparse()` | `lola_solve_one_boundary_mfs1` to `mfs3`: 17 / 15 / 12 -> 14 / 11 / 7 s |
+| `surgibbs` | symmetrisation before `chol` without two `np.triu` | 20,000 draws 1.3 -> 1.0 s |
+## Round of 29 December 2026: toolkits on medium-sized models (default mode)
+
+Dynare's test files are small; these gains show on models of 30 to 120 variables. Octave mode keeps every bit. Times are CPU seconds of a whole run on one
+core (`audit/perfB/bench.py`), measured with other work on the machine.
+
+| Area | What changed | Example |
+|---|---|---|
+| k-order solution, orders 2 and 3 (GMM, SMM, `stoch_simul`, identification, particle filters) | `pydyn/third_order.py`: the same equations by matrix products, sparse contractions in C and doubling for the Sylvester equations, in place of the C++ library, which still runs where this gives no answer | one solution at order 3: 28 equations, 11 states 0.094 -> 0.015 s; 121 equations 23 -> 2.6 s |
+| `identification`, collinearity | multiple cosines of all parameters and pairs from two QR decompositions; one least-squares problem each only where the condition number is above 1e8; one singular value decomposition per check | Smets-Wouters, 36 parameters: one point 8.1 -> 1.1 s and 1.4 -> 0.14 GB, 100 prior draws: more than 150 -> 12 s |
+| Parameter derivatives of the pruned moments, orders 2 and 3 (identification, GMM with `analytic_jacobian`) | the derivatives go on the imaginary axis through the small tensor equations of `pruned_moments.py`; the stacked state space (1,606 states at order 3 for 11 states of the model) is not solved | order 3, 28 equations, 12 parameters: 80 -> 8 s, 3.7 -> 2.4 GB |
+| `identification`, spectrum at orders 2 and 3 | one Schur form for all frequencies | order 2, 28 equations, 2,501 frequencies: 8 -> 3 s |
+| First-order parameter derivatives, more than 1,000 unknowns | Schur form in place of a Kronecker product | 90 equations, 35 states: 0.5 -> 0.015 s for each point |
+| Heterogeneous agents | the time iteration on all cores (the same bits, both modes) | 30,000 grid points: 30 of 34 s are shared out |
+| Steady states with helper functions or a `_steadystate.m` file | the block runs as one compiled code; the folder is listed and the files are parsed again only when they change (both modes) | 0.2 to 0.3 ms less for each evaluation |
+
+Differences from the former results: about 1e-15 relative, except the k-order solution (up to 1e-10; 1e-8 at order 3 of the 121-equation model, whose
+first-order solution is that ill-conditioned: both solutions leave the same residuals) and `ghs2` of `risky_ss/jermann98` (4e-4: there the C++ library is the
+inaccurate one, Dynare's own `dyn_second_order_solver.m` agrees with the new number to 1e-8).
+
 ## Principle: bit for bit, or behind an option
 
 Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.
@@ -124,6 +177,12 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - Each chain's random numbers are its own. The final generator states are copied back, so Dynare's stream continues identically after the chains.
   - Slice sampling stays sequential, because its prior draws share one generator across chains.
   - 1.9× with 2 chains on 2 cores. `parallel_workers=1` or `PYDYN_PARALLEL=0` runs everything in one process.
+  - With 2 or more, the figure files of one statement (`nograph=False`) are drawn by as many forked processes as well (IRFs, decompositions, priors and posteriors, smoothed variables, ...). Files, warnings and their order do not change. Not automatic: without `parallel_workers` figures are drawn one after the other.
+- **Figures** (`pydyn/_mplfast.py`; Smets-Wouters, 230 quarters).
+  - Decompositions: a component's bars are one matplotlib object, not one per quarter. 20 shock decomposition figures (eps): 15 s before, 1.5 s now; 20 initial-condition figures (40 variables): 30 s before, 2.3 s now.
+  - Hatched bars (more shocks than colours): matplotlib rasterised the hatching once per bar; now twice per component. A png of an initial-condition decomposition: 5.5 s before, 0.15 s now.
+  - From Python, `ax.containers` holds a `BarSeries` per component (arrays `x`, `height`, `bottom`; `width`), and `ax.patches` no longer has a rectangle per bar.
+  - All figures: tick labels are laid out once per layout and drawing, not about twenty times (IRF pages about 1.4x faster).
 - **Heteroskedastic filter.** The kernel takes the (smpl+1, n, n) variance path: about 4× faster per likelihood, exact. The opt-in **`heteroskedastic_steady_state_gain`** (default off, as Dynare) allows the switch to the steady-state gain once the variances stay constant to the end of the sample. The likelihood moves only by the `riccati_tol` approximation (under 1e-6 relative on the test models). It gains little on short samples.
 - **Order-2 simulation compiled** (with pruning).
 - **`.m` data files cached** by content. The posterior smoother re-parsed the data file for every draw: 29 of 45 s in `filter_step_ahead_bayesian`.

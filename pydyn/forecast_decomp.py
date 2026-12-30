@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import numpy as np
 
+#: pydyn's own setting: the periods without observations that shock_decomposition and initial_condition_decomposition add
+SETTING = "options_.shock_decomp.forecast_periods"
+
 
 class ForecastDecompositionError(Exception):
     """A MATLAB error of Dynare's routine (``message`` is MATLAB's text)."""
@@ -68,3 +71,78 @@ def forecast_decomposition(smoothed, shocks, G, H, kind, i_var, forecast_means, 
             z[:, :nx, t] += H * eps[:, t][None, :]
         z[:, nx, t] = z[:, nx + 1, t] - z[:, :nx, t].sum(axis=1)
     return z
+
+
+class ForecastDecompositionWarning(UserWarning):
+    """A decomposition of a forecast that may not be what was meant (docs/FORECAST_DECOMPOSITIONS.md)."""
+
+
+def forecast_periods(value, what=SETTING) -> int:
+    """The setting ``forecast_periods`` as an integer: None, or empty as ``[]`` in MATLAB, is 0.  Anything but a non-negative
+    integer raises ValueError."""
+    if value is None:
+        return 0
+    try:
+        a = np.asarray(value)
+        if a.size == 0 and not isinstance(value, str):
+            return 0
+        ok = a.size == 1 and a.dtype.kind in "iuf"
+        v = float(a.ravel()[0]) if ok else -1.0
+    except (TypeError, ValueError):
+        v = -1.0
+    if not (v >= 0 and np.isfinite(v) and v == int(v)):
+        shown = value.ravel().tolist() if isinstance(value, np.ndarray) else value
+        raise ValueError(f"{what} must be a non-negative integer, the number of periods to add after the last observation "
+                         f"used (it is {shown!r})")
+    return int(v)
+
+
+def continued(smoothed, shocks, G, periods):
+    """The smoothed variables (deviations, one row per period) and shocks, followed by ``periods`` periods without
+    observations: with nothing observed after the sample, the smoother gives the forecast from the last smoothed state and
+    shocks of zero, and what it gives for the sample does not change."""
+    if not periods:
+        return smoothed, shocks
+    rows, last = [], np.asarray(smoothed)[-1]
+    for _ in range(periods):
+        last = G @ last
+        rows.append(last)
+    return np.vstack([smoothed, rows]), np.vstack([shocks, np.zeros((periods, np.shape(shocks)[1]))])
+
+
+def warn_other_start(gap, names, sample_end, histval, periods, kind="unconditional", trends=False):
+    """Say that the forecast that ``shock_decomposition(forecast_type=<kind>)`` decomposes does not start from the last
+    smoothed state.  ``gap``: the largest difference of each variable; ``histval``: M_.endo_histval is set; ``periods``: the length of the forecast;
+    ``trends``: the smoothed observed variables hold an observation trend, which smoother2histval takes over."""
+    from .dynare_bugs import warn_outer
+    k = int(np.argmax(gap))
+    plain = kind == "unconditional"
+    command, field = ("forecast", "forecast") if plain else ("conditional_forecast", "conditional_forecast")
+    text = (f"shock_decomposition(forecast_type={kind}, parameter_set=calibration): the forecast in oo_.{field} does not "
+            f"start from the end of the sample ({sample_end}). It differs from "
+            + ("the forecast that continues the smoothed variables, by up to " if plain else "the smoothed variables at that date, by ") +
+            f"{gap[k]:.3g} for {names[k]}, and the decomposition puts this gap into \"Initial values\". ")
+    if histval:
+        text += ("The forecast started from the values of histval or of an earlier smoother2histval, or it was computed with other "
+                 "parameters. ")
+    else:
+        text += f"Without starting values, the {command} command starts from the steady state. "
+    if trends:
+        text += ("smoother2histval does not help in this model: it takes the smoothed variables with their observation trends "
+                 "as starting values. ")
+    else:
+        text += ("To decompose the forecast that continues the sample, write `smoother2histval;` between calib_smoother and "
+                 f"{command}. ")
+    if plain:
+        text += (("To decompose the forecast that continues the sample, leave" if trends else "Or leave") + f" out forecast and forecast_type and write `{SETTING} = {periods};` (pydyn only) before shock_decomposition: it adds "
+             f"{periods} periods after the sample. ")
+    text += "See docs/FORECAST_DECOMPOSITIONS.md."
+    warn_outer(text, ForecastDecompositionWarning, stacklevel=3, key="forecast_type-start " + kind)
+
+
+def warn_realtime(periods):
+    """``realtime_shock_decomposition`` has a forecast option of its own."""
+    from .dynare_bugs import warn_outer
+    warn_outer(f"{SETTING} = {periods} has no effect on realtime_shock_decomposition, which has an option of its own: write "
+               f"realtime_shock_decomposition(forecast={periods}, ...) to add {periods} forecast periods to each vintage.",
+               ForecastDecompositionWarning, stacklevel=3, key="realtime-forecast-periods")

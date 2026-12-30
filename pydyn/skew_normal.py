@@ -568,7 +568,14 @@ def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None, replicate=Fal
     q = Delta.shape[0]
     if q == 0:
         return mu + np.zeros(len(mu))
-    D1 = Delta + al.mul(Gamma, Sigma, Gamma.T)
+    psi = gradient_ratio(Delta + al.mul(Gamma, Sigma, Gamma.T), nu, mvnlogcdf, rng, replicate)
+    with np.errstate(all="ignore"):
+        return mu + al.mul(al.mul(Sigma, Gamma.T), psi[:, None]).ravel()
+
+
+def gradient_ratio(D1, nu, mvnlogcdf=MENDELL, rng=None, replicate=False):
+    """The gradient of the distribution function of ``N(nu, D1)`` at zero over its value, as ``csn_mean.m`` takes them."""
+    q = len(nu)
     der = _ckernel.csn_gradient(D1, nu, _rl.regroup()) if mvnlogcdf == MENDELL else None
     ix = np.arange(q if der is None else 0)
     der = np.empty(q) if der is None else der
@@ -586,7 +593,7 @@ def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None, replicate=Fal
     D1 = 0.5 * (D1 + D1.T)
     t3 = _probability(0.0 - nu, D1, mvnlogcdf, rng) if mvnlogcdf == MENDELL else mvncdf(np.zeros(q), nu, D1, rng, replicate)
     with np.errstate(all="ignore"):
-        return mu + al.mul(al.mul(Sigma, Gamma.T), (der / t3)[:, None]).ravel()
+        return der / t3
 
 
 def _cdf_derivative(mu, Sigma, k, mvnlogcdf, rng, replicate):

@@ -75,6 +75,7 @@ import math
 import os
 import re
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -963,6 +964,10 @@ def _concat_nd(vals, d, hv):
 
 
 def _concat(vals, d):
+    if len(vals) == 2:                                    # x = [x; number]: a vector that grows in a loop
+        a, b = vals
+        if type(a) is np.ndarray and type(b) is _F and a.dtype == np.float64 and a.ndim == 2 and a.size > 1 and a.shape[1 - d] == 1:
+            return ret(np.concatenate([a, arr(b)], axis=d))
     what = "vertical" if d == 0 else "horizontal"
     if any(isinstance(v, Cell) for v in vals):
         vals = [v for v in vals if not (isinstance(v, np.ndarray) and v.size == 0) and not (isinstance(v, str) and v == "")
@@ -4468,15 +4473,16 @@ def _sparse(I, a, nout):
     a = [x.value if isinstance(x, Int32) else x for x in a]
     ii, jj, sv = farr(a[0]).ravel(order="F"), farr(a[1]).ravel(order="F"), farr(a[2]).ravel(order="F")
     for nm, v, pos in (("i", ii, "(%s,_)"), ("j", jj, "(_,%s)")):
-        bad = v[(v != np.floor(v)) | (v < 1)]
-        if bad.size:
-            what = f"{bad[0]:g}"
+        bad = (v != np.floor(v)) | (v < 1)
+        if bad.any():
+            what = f"{v[bad][0]:g}"
             raise MatlabError(f"index {pos % what}: subscripts must be either integers 1 to (2^63)-1 or logicals")
     cnt = max(ii.size, jj.size, sv.size)
-    for v, nm in ((ii, "i"), (jj, "j"), (sv, "sv")):
-        if v.size not in (1, cnt):
-            raise MatlabError("sparse: dimension mismatch")
-    ii, jj, sv = (np.broadcast_to(v, (cnt,)) for v in (ii, jj, sv))
+    if ii.size != cnt or jj.size != cnt or sv.size != cnt:
+        for v in (ii, jj, sv):
+            if v.size not in (1, cnt):
+                raise MatlabError("sparse: dimension mismatch")
+        ii, jj, sv = (np.broadcast_to(v, (cnt,)) for v in (ii, jj, sv))
     if len(a) >= 5:
         m, n = as_index_int(a[3]), as_index_int(a[4])
     else:
@@ -6480,6 +6486,55 @@ def _loops():
     return matlab_loops
 
 
+#: what the interpreters made anew for every call of a steady-state file or helper function (once per evaluation of a likelihood) find again:
+#: folder -> (its time stamp, the function files in it), file -> (time stamp, size, the parsed file)
+_FOLDERS: dict = {}
+_PARSED: dict = {}
+
+
+def _settled(stamp):
+    """False for a time stamp so recent that a later change could have the same one."""
+    return abs(time.time_ns() - stamp) > 2_000_000_000
+
+
+def _function_files(folder):
+    """name -> path of the ``.m`` files in ``folder``, listed again when the folder has changed (not to be written to)."""
+    try:
+        stamp = os.stat(folder).st_mtime_ns
+    except OSError:
+        return {}
+    key = os.path.abspath(folder)
+    kept = _FOLDERS.get(key)
+    if kept is not None and kept[0] == stamp:
+        return kept[1]
+    files = {}
+    if folder.is_dir():
+        for p in folder.iterdir():
+            if p.suffix == ".m" and re.fullmatch(r"[A-Za-z_]\w*", p.stem):
+                files[p.stem] = p
+    if len(_FOLDERS) > 50:
+        _FOLDERS.clear()
+    if _settled(stamp):
+        _FOLDERS[key] = stamp, files
+    return files
+
+
+def _parsed_file(path):
+    """The :class:`Unit` of a file, parsed again when the file has changed."""
+    st = os.stat(path)
+    key = st.st_mtime_ns, st.st_size, st.st_ino
+    name = os.path.abspath(path)
+    kept = _PARSED.get(name)
+    if kept is not None and kept[0] == key:
+        return kept[1]
+    u = Unit(path, *parse(path.read_text(errors="replace")))
+    if len(_PARSED) > 200:
+        _PARSED.clear()
+    if _settled(st.st_mtime_ns):
+        _PARSED[name] = key, u
+    return u
+
+
 class Interpreter:
     """Evaluates syntax trees.  ``host`` gives access to the model (``M_``, ``options_``, ``oo_``)."""
 
@@ -6522,12 +6577,10 @@ class Interpreter:
         """name -> path of the .m files the code can call: the model's own folder, then the folders added by
         ``addpath`` (an earlier folder wins)."""
         if self._dir_files is None:
-            self._dir_files = {}
+            self._dir_files = _function_files(self.dir) if self.dir is not None else {}
             self._foreign_names = set()
-            if self.dir is not None and self.dir.is_dir():
-                for p in self.dir.iterdir():
-                    if p.suffix == ".m" and re.fullmatch(r"[A-Za-z_]\w*", p.stem):
-                        self._dir_files[p.stem] = p
+            if self.path_dirs:
+                self._dir_files = dict(self._dir_files)
             for d in self.path_dirs:
                 try:
                     items = sorted(d.iterdir())
@@ -6596,8 +6649,7 @@ class Interpreter:
                 foreign = name in self._foreign_names
                 if foreign and p.stat().st_size > 2_000_000:
                     raise Unsupported(f"{p} is too large to interpret", "file")
-                body, funcs = parse(p.read_text(errors="replace"))
-                u = Unit(p, body, funcs, foreign=foreign)
+                u = _parsed_file(p) if not foreign else Unit(p, *parse(p.read_text(errors="replace")), foreign=True)
                 if foreign and self.reserved(name):
                     raise Unsupported(f"{p} (on the path added by addpath) has the name of a function pydyn implements "
                                       f"itself ({name}): pydyn cannot tell which one the code means", "function")

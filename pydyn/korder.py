@@ -399,6 +399,7 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         nnz.append(len(r)); rows.append(r); cols.append(c.ravel()); vals.append(v)
     nnz = np.array(nnz, dtype=np.int32)
     rows = np.ascontiguousarray(np.concatenate(rows), dtype=np.int32)
+    derivative_columns = [c.reshape(len(c) // o, o) for o, c in enumerate(cols, 1)]
     cols = np.ascontiguousarray(np.concatenate(cols), dtype=np.int32)
     vals = np.ascontiguousarray(np.concatenate(vals), dtype=float)
     if not np.all(np.isfinite(vals)):              # stochastic_solvers.m: info 8, 10, 11, 12
@@ -416,8 +417,15 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         res = {k: (v.copy(order="K") if isinstance(v, np.ndarray) else v) for k, v in cached.items()}
         res["ys"], res["params"] = ys, params.copy()
     else:
-        res = _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, vals, qz, pruning, threads,
-                         order_var, state_var)
+        res = None
+        if library is None and order in (2, 3) and regroup():
+            from .third_order import solve
+            cut = np.cumsum(nnz)[:-1]
+            res = solve(model, list(zip(np.split(rows, cut), derivative_columns, np.split(vals, cut))), ys, sigma, qz, pruning)
+            if res is not None:
+                res.update(ys=ys, order_var=order_var, state_var=state_var, order=order, pruning=bool(pruning), params=params.copy(), _counts=dict(cnt))
+        if res is None:
+            res = _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, vals, qz, pruning, threads, order_var, state_var)
         with _lock:
             if len(_CACHE) >= _CACHE_MAX:
                 _CACHE.pop(next(iter(_CACHE)))

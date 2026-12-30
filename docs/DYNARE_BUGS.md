@@ -428,6 +428,17 @@ twice, and without any skewness the likelihood is not the ordinary filter's (`li
 `lik_init=4`, and with `lik_init=2` and `options_.Harvey_scale_factor=0`, the shocks of period 1 keep their skewness; with a large initial variance (`lik_init=2`, and `lik_init=5` in a
 model with a unit root) the first state is normal with the covariance matrix of the option. `lik_init=5` without a unit root is not affected. `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-skew-filter-singular-inverse"></a>
+## The skewed filter inverts a singular matrix (`skew-filter-singular-inverse`)
+
+`kalman_filter_pruned_skewed.m` and `kalman_smoother_pruned_skewed.m` invert the covariance matrix of all endogenous variables with `pinv` in every period. With more variables
+than states and shocks the matrix is singular, and rounding errors grow over the sample. Smets and Wouters, 40 variables, 230 quarters, three skewed shocks: the log likelihood
+is off by 0.04 and moves by 0.03 when the parameters move by one unit in the last place; against a calculation in 60 digits the error is about 1e-5 per period from period 13 on.
+pydyn works with the joint covariance matrix of the variables and the skewness dimensions, from which the inverse drops out (same likelihood, same approximation, same pruning):
+within about 1e-9 per period of the 60 digits. In a model with fewer variables the difference is small, but the warning appears whenever the matrix is singular.
+`skewed_kalman_rank_deficiency_transform` and `skewed_kalman_mvnlogcdf='mvncdf'` keep Dynare's formulas. `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on
+30 December 2026.
+
 <a id="dynare-bug-skew-smoother-rounding"></a>
 ## Rounding in the skewed smoother (`skew-smoother-rounding`)
 
@@ -2217,6 +2228,16 @@ The warning formats a `dates` object with `sprintf` and fails. pydyn warns: a `p
 ## `q2a` type 4 of a series that changes sign (`q2a-type-4-complex`)
 
 The fourth root of a negative product is a complex number, and Dynare goes on with it. pydyn stops with a message. `replicate_dynare_bugs=True` computes with the complex numbers and draws their real parts.
+
+<a id="dynare-bug-plot-decomposition-forgets-dates"></a>
+## The decomposition figures forget the dates of the data (`plot-decomposition-forgets-dates`)
+
+`shock_decomposition.m` (line 117) puts the date of the first observation into its own copy of `options_`, which it does not return. Its own figures show the calendar; those of
+`plot_shock_decomposition` and `initial_condition_decomposition` afterwards count from year 1 (from 1Q1 with a `type`), unless `options_.initial_date` was set. With `type=aoa`
+this changes the numbers: with data from 1990Q3 a "year" is the third quarter to the second of the next. pydyn takes the date of the data (with `first_obs` and `set_time`).
+`options_.initial_date` counts first when it is set. pydyn numbers the periods as Dynare does for data without dates, for weekly and daily data (Dynare has no axis for them, and
+`shock_decomposition` stops), for a `type` with data that are not quarterly, and where `plot_init_date` and `plot_end_date` are written in these numbers.
+`replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026.
 
 <a id="dynare-bug-initval-decomposition-label"></a>
 ## The last band of the initial-condition decomposition (`initval-decomposition-label`)

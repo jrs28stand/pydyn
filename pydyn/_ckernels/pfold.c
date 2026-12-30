@@ -218,3 +218,28 @@ CLONES int pydyn_cpf_propose(int64_t p, int64_t q, int64_t K, int64_t N, const d
     free(buf);
     return bad;
 }
+
+/* pydyn.third_order._Contraction: the entries of a sparse symmetric tensor times one matrix per index, last index first.
+ * first:  t[row[e], :] += v[src[e]] z[col[e], :]                 (t: rows x m, zero before)
+ * step:   out[pos[l] w + a, :] += z[col[l], a] t[l, :]           (t: count x m, out: groups w x m, zero before) */
+void pydyn_contract_first(int64_t count, const int64_t *row, const int64_t *col, const int64_t *src, const double *v, const double *z, int64_t m,
+                          double *restrict t)
+{
+    for (int64_t e = 0; e < count; e++) {
+        const double x = v[src[e]], *b = z + col[e] * m;
+        double *restrict o = t + row[e] * m;
+        if (x != 0.0) for (int64_t j = 0; j < m; j++) o[j] += x * b[j];
+    }
+}
+
+void pydyn_contract_step(int64_t count, const int64_t *pos, const int64_t *col, const double *z, int64_t w, const double *t, int64_t m, double *restrict out)
+{
+    for (int64_t l = 0; l < count; l++) {
+        const double *b = z + col[l] * w, *x = t + l * m;
+        double *restrict o = out + pos[l] * w * m;
+        for (int64_t a = 0; a < w; a++, o += m) {
+            const double y = b[a];
+            if (y != 0.0) for (int64_t j = 0; j < m; j++) o[j] += y * x[j];
+        }
+    }
+}

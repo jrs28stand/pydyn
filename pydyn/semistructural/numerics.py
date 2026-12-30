@@ -91,6 +91,18 @@ def solve_upper(R, b):
     return solve_triangular(R, b)
 
 
+def _symmetric_from_upper(A):
+    """``np.triu(A) + np.triu(A, 1).T``, the same bits, for the small matrices of the Gibbs samplers (two calls every draw)."""
+    n = A.shape[0]
+    mask = _UPPER.get(n)
+    if mask is None:
+        mask = _UPPER[n] = np.triu(np.ones((n, n), bool))
+    return np.where(mask, A, A.T) + 0.0
+
+
+_UPPER = {}
+
+
 def chol_upper(A):
     """``chol(A)``: the upper factor (read from the upper triangle); raises as Octave when ``A`` is not positive definite."""
     from ..matlab import MatlabError
@@ -101,7 +113,7 @@ def chol_upper(A):
         return np.asarray(U)
     A = np.asarray(A, float)
     try:
-        return np.linalg.cholesky(np.triu(A) + np.triu(A, 1).T).T
+        return np.linalg.cholesky(_symmetric_from_upper(A)).T
     except np.linalg.LinAlgError:
         raise MatlabError("chol: input matrix must be positive definite") from None
 

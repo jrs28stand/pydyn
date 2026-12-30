@@ -132,7 +132,7 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 55 | `order=2` without `k_order_solver`; `dyn_second_order_solver.m` | MATLAB + `gensylv`, Kronecker MEX kernels | `second_order.py` with Dynare's C++ kernels (default `order2_solver='dynare'`) (code) | EXACT | 1 | `decision_rules/second_order/*` | none |
-| 56 | `k_order_solver`, `order≥3`; `k_order_pert` | Dynare's k-order C++ library | `korder.k_order` (library compiled from Dynare's sources) (code) | EXACT | 1 | `decision_rules/third_order/*`, `tests/test_korder.py` | none |
+| 56 | `k_order_solver`, `order≥3`; `k_order_pert` | Dynare's k-order C++ library | Octave mode: `korder.k_order` (library compiled from Dynare's sources). Default mode, orders 2 and 3: the same equations by matrix products (`pydyn/third_order.py`; the library where that gives no answer) (code) | EXACT / EQUIV-U | 1 | `decision_rules/third_order/*`, `tests/test_korder.py`, `tests/test_third_order.py` | none |
 | 57 | `pruning`, `simul_replic`, `periods` at order>1; `simult_.m` | MATLAB recursions (orders 1-2, pruned 3), `k_order_simul` MEX (others) | `simulate.simulate` ports + `k_order_simul` MEX (code) | EXACT | 1 | `stochastic_simulations/*` | none |
 | 58 | IRFs at order>1 (GIRF: `irf.m` with `replic`, `drop`); `relative_irf` | simulation-based GIRF | `simulate.irf` port (code) | EXACT | 1 | `irfs/*`, `tests/test_irf_higher_order.py` | none |
 | 59 | `irf_opt.*` (EM, analytical_GIRF, ergodic_mean_irf, ...) | accepted by the preprocessor, read by no Dynare 7.2 code | harmless (option_policy) | EXACT | 1 | | none |

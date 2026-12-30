@@ -45,8 +45,9 @@ def _range_bounds(rng):
 _KEPT = {}          # (file, its time and size, sheet, range) -> what it holds: an estimation reads its data file at several places
 
 
-def read_xlsx(path, sheet=None, rng=None):
-    """:func:`_read_xlsx`, kept while the file does not change."""
+def read_xlsx(path, sheet=None, rng=None, warn=False):
+    """``(names, data, init)`` of :func:`_read_xlsx`, kept while the file does not change.  ``warn``: say, once per run and file, that
+    dated rows without numbers at the end are not read (for the callers that read the data; not for those that want the date)."""
     try:
         st = os.stat(path)
         key = (os.path.abspath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, repr(sheet), repr(rng))
@@ -59,13 +60,36 @@ def read_xlsx(path, sheet=None, rng=None):
             if len(_KEPT) >= 4:
                 _KEPT.clear()
             _KEPT[key] = out
-    names, num, init = out
+    names, num, init, dropped = out
+    if dropped and warn:
+        _warn_dropped(path, *dropped)
     return list(names), num.copy(), init
 
 
+class DroppedRowsWarning(UserWarning):
+    """Dated rows at the end of an Excel sheet hold no numbers and are not read (as in Dynare)."""
+
+
+def _warn_dropped(path, rows, first, last):
+    from .dynare_bugs import warn_outer
+    name = os.path.basename(str(path))
+    what = f"the last {rows} rows of the sheet have a date ({first} to {last}) but no numbers" if rows > 1 else \
+        f"the last row of the sheet has a date ({first}) but no numbers"
+    them, are = ("them", "are") if rows > 1 else ("it", "is")
+    warn_outer(
+        f"data file {name}: {what}, and {are} not read (Dynare does the same: MATLAB's xlsread cuts them off). The sample ends before "
+        f"{first}. If these periods are meant as missing observations, for example to forecast, do one of these: (1) to decompose a "
+        f"forecast, leave the file as it is and write `options_.shock_decomp.forecast_periods = {rows};` before shock_decomposition "
+        f"(pydyn only); (2) save the sheet as a .csv file and use it as the datafile: such rows are kept there (for Dynare under "
+        f"Octave write NaN in the empty cells, which it otherwise reads as zeros); (3) add a column of numbers to the sheet that is filled in every row, for "
+        f"example a column `row` with 1, 2, 3, ...: Excel files with it are read to the end, in Dynare too. The text NaN in the cells and "
+        f"the option xls_range do not help. If you do not need the rows, delete {them}.",
+        DroppedRowsWarning, stacklevel=4, key="xls-rows " + os.path.abspath(str(path)))
+
+
 def _read_xlsx(path, sheet=None, rng=None):
-    """``(names, data, init)``: the variables' names, the (nobs, nvar) data and the first date (None: the data have no dates,
-    Dynare then counts from 1Y)."""
+    """``(names, data, init, dropped)``: the variables' names, the (nobs, nvar) data and the first date (None: the data have no dates,
+    Dynare then counts from 1Y); ``dropped``: None, or the number of dated rows after the last number, with the first and last date."""
     try:
         import openpyxl
     except ImportError:
@@ -107,6 +131,7 @@ def _read_xlsx(path, sheet=None, rng=None):
             else:
                 raise XlsError(f"cell value of type {type(v).__name__} (a date or time cell): not read")
     rows, cols = np.nonzero(isnum)
+    after = rows.max() + 1 if rows.size else nr             # the rows below the last number
     num = num[rows.min():rows.max() + 1, cols.min():cols.max() + 1] if rows.size else np.zeros((0, 0))
     rows, cols = np.nonzero(istext)
     t1, t2 = (rows.max() + 1, cols.max() + 1) if rows.size else (0, 0)
@@ -135,4 +160,5 @@ def _read_xlsx(path, sheet=None, rng=None):
             raise XlsError("the header names do not match the numeric columns")
     else:
         names = [f"Variable_{i + 1}" for i in range(n2)]
-    return names, num, init
+    dated = [r[0].strip() for r in txt[after:] if r and Date.is_date(r[0].strip())] if init is not None else []
+    return names, num, init, (len(dated), dated[0], dated[-1]) if dated else None

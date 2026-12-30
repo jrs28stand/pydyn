@@ -33,6 +33,7 @@ from scipy import linalg
 
 from . import identification_display
 from . import matlab as _ml
+from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .moments import _dyntable
 
@@ -62,11 +63,13 @@ def rank(X, tol=None):
     return int(np.sum(s > tol))
 
 
-def cond(X):
+def cond(X, s=None):
+    """2-norm condition number; ``s``: the singular values of ``X`` where they are known."""
     X = np.asarray(X)
     if X.size == 0:
         return 0.0
-    s = linalg.svdvals(X)
+    if s is None:
+        s = linalg.svdvals(X)
     with np.errstate(divide="ignore", invalid="ignore"):
         return float(s[0] / s[-1]) if s[-1] > 0 else float("inf")
 
@@ -156,6 +159,62 @@ def cosn_many(Hs):
     return [cosn(H) for H in Hs]
 
 
+def _row_compressed(J):
+    """A matrix with the inner products of the columns of ``J``, with no more rows than columns (the triangular factor of its QR decomposition)."""
+    return J if J.shape[0] <= J.shape[1] or not np.isfinite(J).all() else linalg.qr(J, mode="r", check_finite=False)[0][:J.shape[1]]
+
+
+#: :func:`_cosines` answers for a least-squares problem only if its condition number is surely below this; the others go to LAPACK's dgelsd one by one
+_COS_COND = 1e8
+
+
+def _cosines(X, rest):
+    """The two families of multiple cosines of ``checks.m`` from two QR decompositions: ``(one, pair)`` with ``one[i]`` that of column ``i`` of ``X`` with the span of
+    the other columns and ``rest``, and ``pair[i, j]`` that of column ``i`` with the span of column ``j`` and ``rest``.  NaN where the problem may be badly
+    conditioned: what LAPACK's cut-off and rounding do there is Dynare's answer, so :func:`cosn` has to give it.  None: no answer at all."""
+    m, p, q = X.shape[0], X.shape[1], rest.shape[1]
+    one, pair = np.full(p, np.nan), np.full((p, p), np.nan)
+    if not (np.isfinite(X).all() and np.isfinite(rest).all()) or m <= q:
+        return one, pair
+    norm = vnorm(X)
+    if q:
+        (h, tau), R1 = linalg.qr(rest, mode="raw", check_finite=False)
+        R1 = R1[:q]
+        W = linalg.lapack.dormqr("L", "T", h, tau, X, max(1, 64 * p))[0]
+        W, Z = W[:q], W[q:]
+        d = np.abs(np.diag(R1))
+        if not d.min() > 0:
+            return one, pair
+        inv1 = linalg.solve_triangular(R1, np.eye(q), check_finite=False)
+        n1, s1 = np.sum(inv1 ** 2), np.sum(rest ** 2)                       # squared Frobenius norms: of the inverse, of the matrix
+        t = np.sum((inv1 @ W) ** 2, axis=0) + 1
+    else:
+        W, Z, n1, s1, t = np.zeros((0, p)), X, 0.0, 0.0, np.ones(p)
+    w2 = np.sum(W * W, axis=0)
+    limit = _COS_COND ** 2
+    with np.errstate(all="ignore"):
+        zz = Z.T @ Z
+        z2 = np.diag(zz)
+        # the inverse of the triangular factor [R1 w; 0 z] is [inv(R1), -inv(R1) w/z; 0, 1/z]
+        fine = (n1 + t / z2) * (s1 + norm ** 2) < limit
+        pair = np.where(fine, np.sqrt(w2[:, None] + (zz / np.sqrt(z2)) ** 2) / norm[:, None], np.nan)
+        if p == 1:
+            if q and n1 * s1 < limit:
+                one[0] = np.sqrt(w2[0]) / norm[0]
+            return one, pair
+        if m - q >= p:
+            R2 = linalg.qr(Z, mode="r", check_finite=False)[0][:p]
+            if np.abs(np.diag(R2)).min() > 0:
+                inv2 = linalg.solve_triangular(R2, np.eye(p), check_finite=False)
+                n2 = np.sum(inv2 ** 2) + (np.sum((inv1 @ (W @ inv2)) ** 2) if q else 0.0)
+                if (n1 + n2) * (s1 + np.sum(norm ** 2)) < limit:
+                    G = inv2 @ inv2.T
+                    B = -G / np.diag(G)                                      # the coefficients on the other columns
+                    np.fill_diagonal(B, 0.0)
+                    one = np.sqrt(w2 + np.sum((R2 @ B) ** 2, axis=0)) / norm
+    return one, pair
+
+
 def mldivide(A, B):
     """Octave's ``A\\B`` for a square ``A``: an LU solve (LAPACK dgetrf/dgetrs), also where the matrix is singular to
     machine precision (Octave then only warns); the minimum-norm least-squares solution (dgelsd) only where dgetrf meets an
@@ -212,8 +271,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
     K = None
     if stack is not None:                   # (K, tol): the rank and the null space come from K, the collinearity from the Gram matrix X
         K, stack_tol = stack
+    sv = linalg.svdvals(X)                  # the condition number and the rank come from one decomposition, the vectors only where they are read
     if tol_rank is None or isinstance(tol_rank, str):
-        tol_rank = max(X.shape) * np.spacing(np.linalg.norm(X, 2)) if X.size else 0.0
+        tol_rank = max(X.shape) * np.spacing(sv[0] if _rl.regroup() else np.linalg.norm(X, 2))
     if tol_sv is None:
         tol_sv = 1e-3
     if param_nbr is None:
@@ -231,11 +291,12 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
     nonzero = (lambda ind: Xpar[np.ix_(ind, ind)]) if test_flag == 3 else (lambda ind: Xpar[:, ind])
     Xn = nonzero(ind1)
     M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
-    ee1 = _right_vectors(M if K is None else K[:, ind1])
-    condX = cond(M)
-    rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
+    condX = cond(M, sv if M.shape == X.shape else None)
+    rankX = int(np.sum(sv > tol_rank)) if K is None else rank(K, stack_tol)
     icheck = False
+    ee1 = None
     if param_nbr > 0 and rankX < rankrequired:
+        ee1 = _right_vectors(M if K is None else K[:, ind1])
         ee0 = np.arange(rankX, M.shape[1])
         ind11 = np.ones(len(ind1))
         for j in ee0:
@@ -249,9 +310,11 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
         M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
         ee1 = _right_vectors(M if K is None else K[:, ind1])
         condX = cond(M)
-        rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
     ind0 = np.zeros(param_nbr)
     ind0[ind1] = 1
+    quick = None
+    if test_flag not in (0, 3) and Xn.shape[1] > 1 and _rl.regroup():
+        quick = _cosines(Xn if Xrest.shape[1] else _row_compressed(Xn), Xrest)
     if test_flag in (0, 3):
         # a Gram matrix: tildaX is its correlation-like normalisation; Octave's Mco(ind1,1) = ... makes a vector that
         # ends at the last index of ind1 (test_flag 0), Mco = NaN(param_nbr,1) before for test_flag 3
@@ -269,12 +332,17 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
         Mco = np.full(param_nbr, np.nan)
         cols = list(range(Xn.shape[1]))
         rest = [Xrest] if Xrest.shape[1] else []
+        if quick is not None:
+            Mco[ind1] = quick[0]
+            cols = np.flatnonzero(np.isnan(quick[0])).tolist()
         if cols:
-            Mco[ind1[cols]] = cosn_many([np.hstack([Xn[:, [ii]], Xn[:, [k for k in cols if k != ii]]] + rest) for ii in cols])
+            Mco[ind1[cols]] = cosn_many([np.hstack([Xn[:, [ii]], np.delete(Xn, ii, axis=1)] + rest) for ii in cols])
     ixno = 0
     with np.errstate(invalid="ignore"):
         low = np.nanmin(1 - Mco) if np.any(~np.isnan(Mco)) else np.inf
     if param_nbr > 0 and (rankX < rankrequired or low < tol_rank):
+        if ee1 is None:
+            ee1 = _right_vectors(M if K is None else K[:, ind1])
         if len(ind1) < param_nbr:
             ixno += 1
             indno = [np.array([0.0 if k in set(ind1.tolist()) else 1.0 for k in range(param_nbr)])]
@@ -299,6 +367,10 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
         pairs = [(ii, jj) for ii in cols for jj in range(ii + 1, len(cols))]
         for ii in cols:
             Pco[ind1[ii], ind1[ii]] = 1
+        if quick is not None:
+            for ii, jj in pairs:
+                Pco[ind1[ii], ind1[jj]] = Pco[ind1[jj], ind1[ii]] = quick[1][ii, jj]
+            pairs = [(ii, jj) for ii, jj in pairs if np.isnan(quick[1][ii, jj])]
         values = cosn_many([np.hstack([Xn[:, [ii]], Xn[:, [jj]]] + rest) for ii, jj in pairs]) if pairs else []
         for (ii, jj), v in zip(pairs, values):
             Pco[ind1[ii], ind1[jj]] = v
@@ -531,16 +603,20 @@ class IdentificationWarning(UserWarning):
     pass
 
 
-def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False):
-    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`."""
+def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False,
+                         system=True):
+    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`;
+    the matrices of the state space only with ``system`` (the spectrum reads them)."""
     from .pruned_octave import pruned_system
     indx = nstatic + np.arange(nspred)
     o = {"qz_criterium": 1 + 1e-6, "lyapunov_complex_threshold": 1e-15, "lyapunov_doubling_tol": 1e-16, "schur_vec_tol": 1e-11}
     if derivs is not None:
         derivs = dict(derivs, dYss=np.hstack([np.zeros((derivs["dYss"].shape[0], nsc)), derivs["dYss"]]), n_shock_params=nsc)
     r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
-                      system=True)
+                      system=system)
     out = {**r, "indx": indx, "indy": indy}
+    if system == "only":
+        return out
     out["Var_yi"] = np.stack(r["Var_yi"], axis=2) if nlags else np.zeros((*r["Var_y"].shape, 0))
     sd = np.sqrt(np.diag(r["Var_y"]))
     sy = np.outer(sd, sd)
@@ -626,6 +702,8 @@ def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
     tot, ny, nx = len(dS), C.shape[0], A.shape[0]
     nf = grid_nbr // 2 + 1
     first = 0 if all_moves else nsc
+    if stack is not None and _rl.regroup():
+        return _spectrum_gram_schur(A, B, C, D, Sig, dA, dB, dC, dD, dS, first, nf, grid_nbr, stack)
     IA = np.eye(nx)
     S = np.zeros((tot, tot), complex)
     for ig in range(nf):
@@ -642,6 +720,48 @@ def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
         S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
         if stack is not None:
             stack.add(dO, ig)
+    return np.real(2 * np.pi * S / (2 * nf - 1))
+
+
+#: state spaces up to this size have the derivatives of their transition matrix in the Schur basis as well
+_SCHUR_ALL = 400
+
+
+def _spectrum_gram_schur(A, B, C, D, Sig, dA, dB, dC, dD, dS, first, nf, grid_nbr, stack):
+    """:func:`_spectrum_gram` with one Schur form ``A = U S U'`` for all the frequencies: ``C inv(z I - A)`` and the derivatives' rows
+    ``(dC + C inv(z I - A) dA) inv(z I - A)`` are triangular solves, and the inverse itself is not needed."""
+    tot, ny, nx = len(dS), C.shape[0], A.shape[0]
+    S0, U = linalg.schur(A, output="complex")
+    Cu, Bu, dCu = C @ U, U.conj().T @ B, dC[first:] @ U
+    small = nx <= _SCHUR_ALL
+    Uh = U.conj().T
+    dAu = Uh @ dA[first:] @ U if small else None
+    where = np.diag_indices(nx)
+    trtrs = linalg.get_lapack_funcs("trtrs", (S0,))
+    M = np.asfortranarray(-S0)
+    diag = np.diag(S0).copy()
+    m = tot - first
+    S = np.zeros((tot, tot), complex)
+
+    def right(X, M):
+        """``X inv(M)`` for the triangular ``M``."""
+        return trtrs(M, X.T, lower=0, trans=1)[0].T
+    for ig in range(nf):
+        z = np.exp(1j * (ig * (np.pi / (grid_nbr / 2))))
+        M[where] = z - diag
+        ci = right(Cu, M)
+        T = D + ci @ Bu
+        Th = T.conj().T
+        t = T @ (dS @ Th)
+        if m:
+            c = ci @ Uh
+            W = dCu + (ci @ dAu if small else (c @ dA[first:]) @ U)
+            W = right(W.reshape(m * ny, nx), M)
+            dT = dD[first:] + (W @ Bu).reshape(m, ny, -1) + c @ dB[first:]
+            t[first:] += dT @ (Sig @ Th) + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
+        dO = np.swapaxes(t, 1, 2).reshape(tot, ny * ny).T / (2 * np.pi)
+        S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+        stack.add(dO, ig)
     return np.real(2 * np.pi * S / (2 * nf - 1))
 
 
@@ -691,7 +811,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
                                 dict(derivs, nsc=nsc))
     else:
         pr = pruned_higher_order(derivs["dr"], Sigma, indvobs, nlags, useautocorr, nstatic, nspred, order, derivs, nsc,
-                                 bool(getattr(model, "_replicate_dynare_bugs", False)))
+                                 bool(getattr(model, "_replicate_dynare_bugs", False)), system=not opts["no_identification_spectrum"])
     r["pruned"] = pr
     r["MEAN"], r["dMEAN"] = pr["E_y"], pr["dE_y"]
     if not opts["no_identification_moments"]:
@@ -1154,6 +1274,25 @@ def _remove_problematic(idx, problparset):
     return idx
 
 
+def _cosn_groups(J, ii, combos, block=20000):
+    """NaN for a group with collinear columns, whose answer depends on LAPACK's cut-off; otherwise :func:`cosn` (to rounding) of column ``ii`` of ``J`` with the columns of every row of ``combos``, the products of all groups together."""
+    y, out = J[:, ii], []
+    for k in range(0, len(combos), block):
+        A = np.ascontiguousarray(J[:, combos[k:k + block]].transpose(1, 0, 2))
+        x, _, sv, err = _FAST_LSTSQ(A, np.broadcast_to(y[:, None], (len(A), len(y), 1)).copy(), EPS / 2, "gelsd", False, False)
+        if err:
+            return np.full(len(combos), np.nan)
+        b = x[:, :A.shape[2], :]
+        b[~np.isfinite(b).all(axis=(1, 2))] = 0.0
+        yhat = (A @ b)[:, :, 0]
+        with np.errstate(all="ignore"):
+            c = np.abs(yhat @ y) / np.sqrt((y @ y) * np.sum(yhat * yhat, axis=1))
+        c = np.where(yhat.any(axis=1), c, 0.0)
+        c[~(sv[:, -1] * _COS_COND > sv[:, 0])] = np.nan
+        out.append(c)
+    return np.concatenate(out)
+
+
 def bruteforce(J, max_dim_cova_group, tol_deriv):
     """``identification.bruteforce``: for every parameter the group of up to ``max_dim_cova_group`` other parameters whose
     Jacobian columns best reproduce its column (multiple cosine, largest over all groups of that size). Returns the cell
@@ -1164,10 +1303,16 @@ def bruteforce(J, max_dim_cova_group, tol_deriv):
     for r in range(tot):
         for c in range(max_dim_cova_group):
             pars[r, c] = np.zeros((0, 0))
+    grouped = _rl.regroup() and _FAST_LSTSQ is not None and np.isfinite(J).all()
+    small = _row_compressed(J) if grouped else None
     for ll in range(1, max_dim_cova_group + 1):
         for ii in range(tot):
             tmp = [k for k in range(tot) if k != ii]
             combos = list(itertools.combinations(tmp, ll))
+            if grouped:                      # the groups that can be the largest are then evaluated as Dynare does: rounding decides between equal ones
+                c2 = _cosn_groups(small, ii, np.array(combos))
+                near = np.flatnonzero(~(c2 < np.nanmax(c2) - 1e-6)) if np.isfinite(c2).any() else np.arange(len(combos))
+                combos = [combos[k] for k in near]
             c2 = np.array(cosn_many([np.hstack([J[:, [ii]], J[:, list(cm)]]) for cm in combos]))
             cosnJ[ii, ll - 1] = np.max(c2)
             if cosnJ[ii, ll - 1] > tol_deriv:
@@ -1576,7 +1721,7 @@ class Identification:
             Yss = r["ys"][self.order_var]
             if self.opts["order"] > 1:
                 pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"],
-                                         replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+                                         system=False if flag == 1 else "only", replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
             else:
                 pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
                                         self.nspred)

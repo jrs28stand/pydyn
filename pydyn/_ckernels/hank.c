@@ -15,6 +15,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32                                          /* no threads: every "creation" fails and the caller does the work */
+typedef int pthread_t;
+#define pthread_create(id, attr, f, arg) (1)
+#define pthread_join(id, r) ((void)0)
+#else
+#include <pthread.h>
+#endif
 
 #define NMAX 6                                   /* individual states */
 
@@ -866,40 +873,75 @@ static int trust_region(const hk_model *P, const point *q, double *x)
     return info;
 }
 
-/* time_iteration_tensor.f08, solve_household_all_points: one step of the time iteration, old (nh x Nsp) -> new.  Stops at the first point whose
- * solver fails if stop is set: its number + 1 (0: all done), with the exit code in *code; *nfail counts the points that failed */
-int64_t pydyn_hk_sweep(const hk_model *P, const double *old, double *new_, int stop, int *code, int64_t *nfail)
+/* time_iteration_tensor.f08, solve_household_all_points: the points from..to-1 of one step */
+typedef struct { hk_model P; const double *old, *W; double *new_; int64_t from, to, at, nfail; int stop, code; } sweep_part;
+static void *sweep_points(void *arg)
 {
+    sweep_part *a = (sweep_part *)arg;
+    const hk_model *P = &a->P;
     int nh = P->nh, Ne = P->Ne;
-    int64_t N = (int64_t)Ne * P->Na, ret = 0;
-    double *W = (double *)malloc(sizeof(double) * (size_t)N * nh), *O = (double *)malloc(sizeof(double) * (size_t)N);
     double *wk = (double *)malloc(sizeof(double) * ((size_t)nh * P->ns + (size_t)nh + 2 * (size_t)nh * nh));
-    point q = {0, 0, W, wk, wk + nh * P->ns, wk + nh * P->ns + nh, wk + nh * P->ns + nh + nh * nh};
-    double x[P->no], *yh = P->r + P->ryh;
-    for (int i = 0; i < nh; i++) {
-        for (int64_t j = 0; j < N; j++) O[j] = old[i + nh * j];
-        gemm_nn(Ne, P->Na, Ne, P->mu, O, W + N * i);
-    }
-    *nfail = 0;
-    for (int64_t j = 0; j < N; j++) {
+    point q = {0, 0, a->W, wk, wk + nh * P->ns, wk + nh * P->ns + nh, wk + nh * P->ns + nh + nh * nh};
+    double x[P->no], *yh = P->r + P->ryh, *new_ = a->new_;
+    a->at = a->nfail = a->code = 0;
+    for (int64_t j = a->from; j < a->to; j++) {
         q.j = (int)j;
         q.e = (int)(j % Ne);
-        memcpy(x, old + nh * j, sizeof(double) * P->no);
+        memcpy(x, a->old + nh * j, sizeof(double) * P->no);
         int info = trust_region(P, &q, x);
         if (info != 1 && info != -1) {
-            ++*nfail;
-            *code = info;
-            if (stop || info == 6) { memcpy(new_ + nh * j, x, sizeof(double) * P->no); ret = j + 1; break; }
+            ++a->nfail;
+            a->code = info;
+            if (a->stop || info == 6) { memcpy(new_ + nh * j, x, sizeof(double) * P->no); a->at = j + 1; break; }
         }
         for (int i = 0; i < P->no; i++) yh[nh + i] = x[i];
         for (int l = 0; l < P->nlev; l++) {
-            const tape *a = P->aux + l;
-            run(a->n, a->ins, P->r);
-            for (int i = 0; i < a->nout; i++) yh[a->pos[i]] = P->r[a->reg[i]];
+            const tape *t = P->aux + l;
+            run(t->n, t->ins, P->r);
+            for (int i = 0; i < t->nout; i++) yh[t->pos[i]] = P->r[t->reg[i]];
         }
         for (int i = 0; i < nh; i++) new_[i + nh * j] = yh[nh + i];
         for (int i = 0; i < P->nmult; i++) new_[P->mult[i] + nh * j] = 0.0;
     }
-    free(W); free(O); free(wk);
+    free(wk);
+    return NULL;
+}
+
+/* one step of the time iteration, old (nh x Nsp) -> new.  Stops at the first point whose solver fails if stop is set: its number + 1 (0: all done),
+ * with the exit code in *code; *nfail counts the points that failed.  threads > 1: the points in blocks, each with registers of its own (nreg of
+ * them); a point does not depend on the others, so that the numbers are the same. */
+#define MAX_THREADS 64
+int64_t pydyn_hk_sweep(const hk_model *P, const double *old, double *new_, int stop, int *code, int64_t *nfail, int threads, int nreg)
+{
+    int nh = P->nh, Ne = P->Ne;
+    int64_t N = (int64_t)Ne * P->Na, ret = 0;
+    double *W = (double *)malloc(sizeof(double) * (size_t)N * nh), *O = (double *)malloc(sizeof(double) * (size_t)N);
+    for (int i = 0; i < nh; i++) {
+        for (int64_t j = 0; j < N; j++) O[j] = old[i + nh * j];
+        gemm_nn(Ne, P->Na, Ne, P->mu, O, W + N * i);
+    }
+    free(O);
+    if (threads > MAX_THREADS) threads = MAX_THREADS;
+    if (threads < 1) threads = 1;
+    sweep_part part[MAX_THREADS];
+    pthread_t id[MAX_THREADS];
+    int started[MAX_THREADS] = {0};
+    double *R = threads > 1 ? (double *)malloc(sizeof(double) * (size_t)nreg * (threads - 1)) : NULL;
+    if (!R) threads = 1;
+    for (int t = 0; t < threads; t++) {
+        sweep_part a = {*P, old, W, new_, N * t / threads, N * (t + 1) / threads, 0, 0, stop, 0};
+        if (t) { a.P.r = R + (size_t)nreg * (t - 1); memcpy(a.P.r, P->r, sizeof(double) * (size_t)nreg); }
+        part[t] = a;
+    }
+    for (int t = 1; t < threads; t++) started[t] = pthread_create(id + t, NULL, sweep_points, part + t) == 0;
+    sweep_points(part);
+    for (int t = 1; t < threads; t++) if (started[t]) pthread_join(id[t], NULL); else sweep_points(part + t);
+    *nfail = 0;
+    for (int t = 0; t < threads; t++) {                                      /* what one thread would report: it ends at the first point that stops */
+        *nfail += part[t].nfail;
+        if (part[t].nfail) *code = part[t].code;
+        if (part[t].at) { ret = part[t].at; break; }
+    }
+    free(W); free(R);
     return ret;
 }

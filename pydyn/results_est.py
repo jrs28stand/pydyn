@@ -10,6 +10,7 @@
 """``estimation`` (mode, smoother) and ``calib_smoother`` on the live workspace of :mod:`pydyn.results`."""
 from __future__ import annotations
 
+import os
 import re
 import contextlib
 import math
@@ -46,6 +47,36 @@ def _num2str_value(x):
     d = math.floor(math.log10(abs(x))) if x != 0 and math.isfinite(x) else 0
     d = min(max(d + 5, 5), 16)
     return float("%.*g" % (d, x))
+
+
+class CovarianceDraws:
+    """The covariance arrays (n x n x periods) of the posterior draws, by blocks of rows.  Above ``IN_MEMORY`` bytes they are in a temporary file, as
+    Dynare keeps them in files."""
+
+    IN_MEMORY = 1 << 30
+
+    def __init__(self, shape, draws):
+        self.count, size = 0, (shape[0], draws) + tuple(shape[1:])
+        self._file = None
+        if 8 * int(np.prod(size, dtype=float)) > self.IN_MEMORY:
+            import tempfile
+            try:
+                self._file = tempfile.TemporaryFile(prefix="pydyn_draws_")
+                os.posix_fallocate(self._file.fileno(), 0, 8 * int(np.prod(size, dtype=float)))       # no room: said now, not by a signal later
+                self.x = np.memmap(self._file, dtype=float, mode="r+", shape=size)
+            except (OSError, AttributeError, ValueError):
+                self._file = None
+        if self._file is None:
+            self.x = np.empty(size)
+
+    def add(self, a):
+        self.x[:, self.count] = np.asarray(a, float)
+        self.count += 1
+
+    def blocks(self):
+        """For each row: columns x periods x draws."""
+        for row in self.x:
+            yield np.moveaxis(np.array(row[:self.count]), 0, -1)[None]
 
 
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin,
@@ -1347,7 +1378,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
-        smoothers, loaded = [], {}
+        smoothers, loaded, stores = [], {}, {}
+        covs = (["Variance"] if "filter_covariance" in bands else []) + (
+            ["State_uncertainty"] if "smoothed_state_uncertainty" in bands and self.opt_flag("smoother") else [])
         # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
@@ -1370,6 +1403,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                     loglinear=bool(est.options["loglinear"]))
                     r_ = self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded, occ)
                     if r_ is not None:
+                        for name in covs:                  # 2.9 MB each for 40 variables and 230 quarters: not kept with the draw
+                            a = getattr(r_, name)
+                            if stores.get(name) is None:
+                                stores[name] = CovarianceDraws(np.shape(a), B)
+                            stores[name].add(a)
+                        r_.Variance = r_.State_uncertainty = None
                         smoothers.append(r_)
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
@@ -1436,13 +1475,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                for r in smoothers])
                 self._store_pm3("SmoothedMeasurementErrors", me, names, list(range(len(obs))), mcs)
             if "smoothed_state_uncertainty" in bands:        # covariances of all variables, whatever the variable list
-                self._store_covariance_bands("State_uncertainty", [r.State_uncertainty for r in smoothers], mcs, "Smoother")
+                self._store_covariance_bands("State_uncertainty", stores.pop("State_uncertainty"), mcs, "Smoother")
                 self._store_covariance_bands("Init_State_uncertainty", [r.Init_State_uncertainty for r in smoothers], mcs,
                                              "Smoother")
         if occ is not None and self.opt_flag("smoother"):
             self._store_occbin_regimes(smoothers, mcs)
         if "filter_covariance" in bands:
-            self._store_covariance_bands("FilterCovariance", [r.Variance for r in smoothers], mcs)
+            self._store_covariance_bands("FilterCovariance", stores.pop("Variance"), mcs)
         if self.opt_flag("filtered_vars") or fsa:
             self._store_filtered(smoothers, vl, cols, fsa, mcs, gend)
         if not horizon:
@@ -1474,7 +1513,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         oo_.<name> = {Mean, Median, var, post_deciles, HPDinf, HPDsup} over the draws, with Octave's sums and quantiles
         (no HPD interval from fewer than 3 draws, no deciles from fewer than 10)."""
         R = _R()
-        x = np.stack([np.asarray(d, float) for d in draws], axis=-1)
+        if isinstance(draws, CovarianceDraws):              # one block of rows at a time
+            parts = [self._covariance_bands(x, conf) for x in draws.blocks()]
+            bands = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        else:
+            bands = self._covariance_bands(np.stack([np.asarray(d, float) for d in draws], axis=-1), conf)
+        s = R.rstruct(f"oo_.{name}")
+        for k, v in bands.items():
+            s[k] = R.mat(v)
+        if parent is None:
+            self.set_oo(name, s)
+        else:
+            old = self.oo_[parent]
+            old.pop(name, None)                        # the classical smoother's array of this name is removed first
+            self.set_oo(parent, R.struct_set(old, name, s))
+
+    @staticmethod
+    def _covariance_bands(x, conf):
+        """The moments over the last dimension of ``x``."""
         n = x.shape[-1]
         o = np.sort(x, axis=-1)
 
@@ -1490,19 +1546,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         mean = total(x) / n
         dev = x - mean[..., None]
         none = np.full(x.shape[:-1], np.nan)
-        s = R.rstruct(f"oo_.{name}")
-        s["Mean"] = R.mat(mean)
-        s["Median"] = R.mat((o[..., (n - 1) // 2] + o[..., n // 2]) / 2)
-        s["var"] = R.mat(total(dev * dev) / (n - 1) if n > 1 else np.zeros(x.shape[:-1]))
-        s["post_deciles"] = R.mat(np.stack([quantile(q) if n > 9 else none for q in np.arange(1, 10) * 0.1], axis=-1))
-        s["HPDinf"] = R.mat(quantile((1 - conf) / 2) if n > 2 else none)
-        s["HPDsup"] = R.mat(quantile((1 - conf) / 2 + conf) if n > 2 else none)
-        if parent is None:
-            self.set_oo(name, s)
-        else:
-            old = self.oo_[parent]
-            old.pop(name, None)                        # the classical smoother's array of this name is removed first
-            self.set_oo(parent, R.struct_set(old, name, s))
+        return {"Mean": mean, "Median": (o[..., (n - 1) // 2] + o[..., n // 2]) / 2,
+                "var": total(dev * dev) / (n - 1) if n > 1 else np.zeros(x.shape[:-1]),
+                "post_deciles": np.stack([quantile(q) if n > 9 else none for q in np.arange(1, 10) * 0.1], axis=-1),
+                "HPDinf": quantile((1 - conf) / 2) if n > 2 else none, "HPDsup": quantile((1 - conf) / 2 + conf) if n > 2 else none}
 
     def _posterior_analysis(self, est, mc, var_list, st):
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
@@ -2071,6 +2118,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         y0 = rules["ys"].copy()
         if eh is not None and eh.size:
             y0 = _histval_state(m, eh.reshape(m.n_endo, -1, order="F")[:, -1])       # its logs under loglinear
+        self._forecast_start = {"y0": np.array(y0, float), "ys": np.array(rules["ys"], float),
+                                "other_mean": order > 1 or bool(m.n_exo_det)}       # for shock_decomposition(forecast_type=...)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -2241,6 +2290,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               "shock_decomposition::squeezed shock decompositions are already stored in oo_")
         ft = self.opt("shock_decomp.forecast_type", None)
         ft = ft if isinstance(ft, str) and ft else None
+        ahead = self._sd_forecast_periods(kind)
+        if ft is not None and ahead:
+            raise R.ResultsError(f"{kind}: options_.shock_decomp.forecast_periods = {ahead} and forecast_type={ft} cannot be combined: "
+                                 "each adds a forecast after the sample. Leave out forecast_type to decompose the forecast that "
+                                 "continues the sample, or set options_.shock_decomp.forecast_periods = 0; before this command to "
+                                 "decompose the stored forecast")
         epilogue = self.opt_flag("shock_decomp.with_epilogue")
         plot = not self.opt_flag("no_graph.shock_decomposition")
         if plot and (self.opt("plot_shock_decomp.init2shocks", None) or self.opt_flag("plot_shock_decomp.realtime")):
@@ -2256,13 +2311,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0))
+                sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0),
+                                         forecast_periods=ahead)
             z = sd.z
             if epilogue:
                 augment, zss = self._epilogue_augment(zss=res.SteadyState)
                 z = augment(z)
                 self._epilogue_info(zss)
             self.set_oo("shock_decomposition", R.mat(z))
+            self._sd_added_periods = {**self.__dict__.get("_sd_added_periods", {}), "shock_decomposition": ahead}
             self.unrefuse("oo_", ["shock_decomposition"])
             self._decomp_info("parameter_set", ps)
         if plot:
@@ -2277,7 +2334,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if "i_var" in info:
                 i_var = np.unique(np.concatenate([i_var.ravel(), np.asarray(farr(info["i_var"]), float).ravel()])).reshape(-1, 1)
             self.set_oo("plot_shock_decomposition_info", R.struct_set(info, "i_var", R.mat(i_var)))
-            self.fig_shock_decomposition(i_var.ravel(), forecast_type=ft)
+            self.fig_shock_decomposition(i_var.ravel(), forecast_type=ft, first_date=self._sd_initial_date)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_shock_decomposition", np.bool_(True)))
 
     def _refuse_squeezed(self, kind, fields, msg):
@@ -2422,20 +2479,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("initial_condition_decomp." + key, val)         # set_default_initial_condition_decomposition_options
         self._refresh_options(st)
         kind = "initial_condition_decomposition"
-        if "initval_decomposition" in self.oo_:
+        ahead = self._sd_forecast_periods(kind)
+        if "initval_decomposition" in self.oo_ and ahead == self._sd_added("initval_decomposition"):
             self._plot_initval_decomposition(st)
             return                  # Dynare keeps the decomposition it has (and only plots it again)
+        self._refuse_squeezed(kind, ("initval_decomposition",), "options_.shock_decomp.forecast_periods has changed after "
+                              "squeeze_shock_decomposition: set it before the first initial_condition_decomposition")
         res = self._decomposition_smoother(kind)
         self._sd_initial_date = self._decomp_initial_date(res)       # options_.initial_date: the dates of the figures and xls
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            icd = initial_condition_decomposition(self.model, res)
+            icd = initial_condition_decomposition(self.model, res, forecast_periods=ahead)
         z = icd.z
         if self.opt_flag("initial_condition_decomp.with_epilogue"):
             augment, zss = self._epilogue_augment()
             z = augment(z)
             self._epilogue_info(zss, keep=True)
         self.set_oo("initval_decomposition", R.mat(z))
+        self._sd_added_periods = {**self.__dict__.get("_sd_added_periods", {}), "initval_decomposition": ahead}
         self.unrefuse("oo_", ["initval_decomposition"])
         self._decomp_info("initval_decomposition.parameter_set", self._sd_ps)
         self._plot_initval_decomposition(st)
@@ -2471,6 +2532,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         nobs = self.opt("nobs", None)
         if nobs is None or nobs != nobs:
             raise R.ResultsError(f"{kind}: the nobs-option must be set.", matlab_message=f"{kind}: the nobs-option must be set.")
+        ahead = self._sd_forecast_periods(kind)
+        if ahead:
+            from .forecast_decomp import warn_realtime
+            warn_realtime(ahead)
         kw = self._decomposition_smoother(kind, run=False)
         augment = None
         if self.opt_flag("shock_decomp.with_epilogue"):
@@ -2484,6 +2549,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                   _qz_unset=qz is None or np.size(qz) == 0, **kw)
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
+
+        self._decomp_initial_date(rt)                                  # the dates of the figures that follow
 
         def put(field, d, info):
             if not d:

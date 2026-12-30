@@ -100,10 +100,7 @@ def sd(tmp_path_factory):
 def drawn_bars(ax):
     """(components, periods) arrays of the bars in an axes: height, bottom, centre."""
     cs = ax.containers
-    h = np.array([[p.get_height() for p in c] for c in cs])
-    y = np.array([[p.get_y() for p in c] for c in cs])
-    x = np.array([[p.get_x() + p.get_width() / 2 for p in c] for c in cs])
-    return h, y, x
+    return tuple(np.array([getattr(c, a) for c in cs]) for a in ("height", "bottom", "x"))
 
 
 def dynare_bars(g, fig):

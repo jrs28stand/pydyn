@@ -563,6 +563,38 @@ def _safe(logpost, x):
     return v
 
 
+def _pure(est):
+    """Whether the posterior kernel is a fixed function of the parameters, so that a value found once can stand for a second evaluation."""
+    from .estimation import Estimation
+    from .occbin_estimation import OccbinEstimation
+    return type(est) in (Estimation, OccbinEstimation) and est._parallel_blocker() is None
+
+
+def _point_workers(est, evaluations, r):
+    """Processes for the evaluations of one step of a sampler (dime_mcmc, hssmc, online): ``parallel_workers`` (None: every core when the run has 5000
+    evaluations or more; 1: none).  One where the kernel is not a fixed function of the parameters, or the random source cannot go back."""
+    from .nonlinear_estimation import NonlinearEstimation
+    fixed = _pure(est) or (type(est) is NonlinearEstimation and est._parallel_blocker() is None and est.particle.initialization != 2)
+    if not fixed or type(r) not in (OctaveRandom, NumpyRandom):
+        return 1
+    w = est.parallel_workers
+    w = (_parallel.cpu_count() if evaluations >= 5000 else 1) if w is None else int(w)
+    return max(1, min(w, _parallel.cpu_count()))
+
+
+def _last_kept(f):
+    """``f`` with its last argument and value kept."""
+    last = [None, None]
+
+    def g(x):
+        key = np.asarray(x, float).tobytes()
+        if key != last[0]:
+            v = f(x)
+            last[:] = key, v
+        return last[1]
+    return g
+
+
 def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior_draws=False, last_posterior=None,
                     log=None, init_states=None, replicate_bugs=False, rejection=None, rejection_penalty=10.0):
     """One iteration of Dynare's univariate slice sampler (``slice_sampler.m``) through every parameter in turn.
@@ -1409,6 +1441,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
 
     def logpost(x):
         return est.log_posterior(x, bounds=(mlb, mub))
+    if method == SLICE and _pure(est):
+        # slice_sampler.m evaluates the posterior again at the current point before every parameter's step: one evaluation in six to eight
+        logpost = _last_kept(logpost)
 
     # slice: fast_likelihood_evaluation_for_rejection (rejection_objective_function.m)
     rejpost = None
@@ -1932,75 +1967,105 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
     ex = _rl.exact()
     if ex:
         from . import refblas as _rb
-    for i in range(1, steps):
-        if ex:                  # Octave's arithmetic: libm exp, sequential sums, reference dgemv/dgemm, dpotrf
-            weights = weights * _rl.exp((phi[i] - phi[i - 1]) * ll)
-            sw = _rb.seqsum(weights)
-            weights = weights / sw
-            mdd += math.log(sw)
-            ess[i] = 1.0 / _rb.seqsum(weights * weights)
-        else:
-            weights = weights * np.exp((phi[i] - phi[i - 1]) * ll)
-            sw = float(np.sum(weights))
-            weights = weights / sw
-            mdd += math.log(sw)
-            ess[i] = 1.0 / float(np.sum(weights ** 2))
-        if 2 * ess[i] < N:
-            resampled = True
-            k = kitagawa(weights, r.rand())
-            P, ll, tlp = P[k], ll[k], tlp[k]
-            weights = np.ones(N) / N
-        scale = scale * (0.95 + 0.1 / (1 + math.exp(-16 * (acpt - target))))
-        scl[i] = scale
-        if ex:
-            mu = _rb.gemv_n(P.T, weights)
-            z = P.T - mu[:, None]
-            Rm = _rb.gemm(z, z.T * weights[:, None])
-            Rm = 0.5 * (Rm + Rm.T)
-            RR, info = _rl._potrf_lower(np.tril(Rm))
-            if info:
-                raise np.linalg.LinAlgError("Matrix is not positive definite")
-            RR = np.tril(RR)
-        else:
-            mu = P.T @ weights
-            z = P.T - mu[:, None]
-            Rm = z @ (z.T * weights[:, None])
-            Rm = 0.5 * (Rm + Rm.T)
-            RR = np.linalg.cholesky(Rm)
-        tlp = tlp + (phi[i] - phi[i - 1]) * ll
-        accepted = np.zeros(N, bool)
-        for j in range(N):
-            step = _rb.gemv_n(RR, r.randn(est.n)) if ex else RR @ np.atleast_1d(r.randn(est.n))
-            cand = P[j] + scale * step
-            if (cand >= lb).all() and (cand <= ub).all():
-                tl, lk = tempered(cand, phi[i])
-                if np.isfinite(lk):
-                    d = tl - tlp[j]
-                    if ex:
-                        ok = r.rand() < float(_rl.exp(np.array([d]))[0])
-                    elif d < 700:                          # no overflow, no NaN
-                        ok = r.rand() < np.exp(d)
-                    else:
-                        with np.errstate(over="ignore", invalid="ignore"):
-                            ok = r.rand() < np.exp(d)
-                    if ok:
-                        accepted[j] = True
-                        P[j], ll[j], tlp[j] = cand, lk, tl
-        acpt = float(np.sum(accepted)) / N
-        acpt_hist[i] = acpt
-        log(f"{i + 1:3d}  {phi[i]:5.4f}  {ess[i]:9.5E}  {acpt:5.4f}  {scale:4.3f}  {'yes' if resampled else 'no'}")
-        if i == steps - 1 and not resampled:
-            # Dynare leaves the log posteriors, the likelihoods and the weights of the particles before this resampling in place
-            k = kitagawa(weights, r.rand())
-            P = P[k]
-            if not np.array_equal(k, np.arange(N)) and not dynare_bug("hssmc-final-resampling-log-posterior",
-                                                                      getattr(est.model, "_replicate_dynare_bugs", False), est.model):
-                ll, tlp, weights = ll[k], tlp[k], np.ones(N) / N
-        stage = dict(particles=P.copy(), log_posterior=tlp.copy(), log_likelihood=ll.copy())
-        if not resampled:
-            stage["weights"] = weights.copy()
-        stages.append(stage)
-        resampled = False
+    check = _smc_kernel_bounds(est)[2]
+    with _parallel.Points(lambda p: tempered(*p), _point_workers(est, N * (steps - 1), r)) as points:
+        for i in range(1, steps):
+            if ex:                  # Octave's arithmetic: libm exp, sequential sums, reference dgemv/dgemm, dpotrf
+                weights = weights * _rl.exp((phi[i] - phi[i - 1]) * ll)
+                sw = _rb.seqsum(weights)
+                weights = weights / sw
+                mdd += math.log(sw)
+                ess[i] = 1.0 / _rb.seqsum(weights * weights)
+            else:
+                step = (phi[i] - phi[i - 1]) * ll
+                new = weights * np.exp(step)
+                sw, top = float(np.sum(new)), 0.0
+                if not 0.0 < sw < math.inf:                    # exp() underflows for every particle (few steps, a long sample) or overflows
+                    top = float(np.max(step))
+                    new = weights * np.exp(step - top)
+                    sw = float(np.sum(new))
+                weights = new / sw
+                mdd += top + math.log(sw)
+                ess[i] = 1.0 / float(np.sum(weights ** 2))
+            if 2 * ess[i] < N:
+                resampled = True
+                k = kitagawa(weights, r.rand())
+                P, ll, tlp = P[k], ll[k], tlp[k]
+                weights = np.ones(N) / N
+            scale = scale * (0.95 + 0.1 / (1 + math.exp(-16 * (acpt - target))))
+            scl[i] = scale
+            if ex:
+                mu = _rb.gemv_n(P.T, weights)
+                z = P.T - mu[:, None]
+                Rm = _rb.gemm(z, z.T * weights[:, None])
+                Rm = 0.5 * (Rm + Rm.T)
+                RR, info = _rl._potrf_lower(np.tril(Rm))
+                if info:
+                    raise np.linalg.LinAlgError("Matrix is not positive definite")
+                RR = np.tril(RR)
+            else:
+                mu = P.T @ weights
+                z = P.T - mu[:, None]
+                Rm = z @ (z.T * weights[:, None])
+                Rm = 0.5 * (Rm + Rm.T)
+                RR = np.linalg.cholesky(Rm)
+            tlp = tlp + (phi[i] - phi[i - 1]) * ll
+            accepted = np.zeros(N, bool)
+            def propose(j, i=i, RR=RR, scale=scale):
+                step = _rb.gemv_n(RR, r.randn(est.n)) if ex else RR @ np.atleast_1d(r.randn(est.n))
+                cand = P[j] + scale * step
+                return cand, (cand >= lb).all() and (cand <= ub).all()
+
+            def decide(j, cand, tl, lk, u):
+                d = tl - tlp[j]
+                if ex:
+                    ok = u < float(_rl.exp(np.array([d]))[0])
+                elif d < 700:                                  # no overflow, no NaN
+                    ok = u < np.exp(d)
+                else:
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        ok = u < np.exp(d)
+                if ok:
+                    accepted[j] = True
+                    P[j], ll[j], tlp[j] = cand, lk, tl
+
+            def one(j, phi_i=phi[i]):
+                cand, inside = propose(j)
+                if inside:
+                    tl, lk = tempered(cand, phi_i)
+                    if np.isfinite(lk):
+                        decide(j, cand, tl, lk, r.rand())
+
+            def draw(j, phi_i=phi[i]):
+                cand, inside = propose(j)
+                if not inside:
+                    return None, None
+                check(cand)
+                return (cand, phi_i), (cand, r.rand())
+
+            def accept(j, rest, value):
+                if value is not None:
+                    decide(j, rest[0], *value, rest[1])
+            if points.workers > 1:
+                _parallel.speculate(N, r, points, draw, lambda v: np.isfinite(v[1]), accept, one)
+            else:
+                for j in range(N):
+                    one(j)
+            acpt = float(np.sum(accepted)) / N
+            acpt_hist[i] = acpt
+            log(f"{i + 1:3d}  {phi[i]:5.4f}  {ess[i]:9.5E}  {acpt:5.4f}  {scale:4.3f}  {'yes' if resampled else 'no'}")
+            if i == steps - 1 and not resampled:
+                # Dynare leaves the log posteriors, the likelihoods and the weights of the particles before this resampling in place
+                k = kitagawa(weights, r.rand())
+                P = P[k]
+                if not np.array_equal(k, np.arange(N)) and not dynare_bug("hssmc-final-resampling-log-posterior",
+                                                                          getattr(est.model, "_replicate_dynare_bugs", False), est.model):
+                    ll, tlp, weights = ll[k], tlp[k], np.ones(N) / N
+            stage = dict(particles=P.copy(), log_posterior=tlp.copy(), log_likelihood=ll.copy())
+            if not resampled:
+                stage["weights"] = weights.copy()
+            stages.append(stage)
+            resampled = False
     return SMCResult(method="hssmc", particles=P, log_posterior=tlp, log_likelihood=ll, log_marginal_density=mdd,
                      names=list(est.names), tempering=phi, ess=ess, acceptance=acpt_hist, scale=scl, weights=weights,
                      stages=stages, final_rng=r)
@@ -2032,8 +2097,11 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
         tlp_prev, ll, param = tlp_prev[order], ll[order], param[order]
         dl = lam[i] if i == 0 else lam[i] - lam[i - 1]
         tlp_i = tlp_prev + ll * dl
-        weights = np.exp(tlp_i - tlp_prev)
-        zhat += math.log(float(np.mean(weights)))
+        weights, top = np.exp(tlp_i - tlp_prev), 0.0
+        if not 0.0 < float(np.sum(weights)) < math.inf and not _rl.exact():     # as in hssmc
+            top = float(np.max(tlp_i - tlp_prev))
+            weights = np.exp(tlp_i - tlp_prev - top)
+        zhat += top + math.log(float(np.mean(weights)))
         weights = weights / np.sum(weights)
         ess[i] = 1 / float(np.sum(weights ** 2))
         mu = param.T @ weights

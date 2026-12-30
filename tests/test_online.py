@@ -163,3 +163,34 @@ def test_native_api(tmp_path):
                                posterior_sampler_options="'particles',80").sample()
     assert res.particles.shape == (80, 4) and res.mean_trajectory.shape == (4, 30)
     assert np.all(res.lower_trajectory <= res.upper_trajectory)
+
+
+def test_order_1_by_the_solver_of_the_estimation(tmp_path, monkeypatch):
+    """The default mode takes the solution and the rows it needs in one step at order 1: the particles of the general code but for the last digits."""
+    m = pydyn.Model(pydyn.run_preprocessor(setup(tmp_path, "l1")))
+    out = []
+    for quick in (False, True):
+        est = Estimation(m)
+        with monkeypatch.context() as mp:
+            if not quick:
+                init = online._Solver.__init__
+
+                def general(self, *a):
+                    init(self, *a)
+                    self.quick = False
+                mp.setattr(online._Solver, "__init__", general)
+            out.append(online.online_filter(est, est.x0, dict(particles=80)))
+    np.testing.assert_allclose(out[1].particles, out[0].particles, rtol=1e-6)
+    np.testing.assert_allclose(out[1].weights, out[0].weights, rtol=1e-5)
+
+
+def test_singular_initial_variance(tmp_path):
+    """States that obey an exact relation (fs2000's): the variance of the initial states is singular; chol would stop or not by its last digit."""
+    ref = Path(__file__).resolve().parent.parent / "reference" / "oo"
+    lines = (ref / "est_conv.mod").read_text().split("\n")
+    i = next(k for k, l in enumerate(lines) if l.startswith("estimation("))
+    shutil.copy(ref / "fsdat_simul.m", tmp_path)
+    (tmp_path / "t.mod").write_text("\n".join(lines[:i]) + "\nshocks; var gp_obs; stderr .02; var gy_obs; stderr .02; end;\n"
+                                    "estimation(datafile=fsdat_simul,first_obs=1,nobs=5);\n")
+    est = Estimation(pydyn.Model(pydyn.run_preprocessor(tmp_path / "t.mod")))
+    assert np.isfinite(online.online_filter(est, est.x0, dict(particles=300)).particles).all()

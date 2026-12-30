@@ -91,6 +91,9 @@ All of them are in [docs/DYNARE_BUGS.md](docs/DYNARE_BUGS.md). The ones that cha
 
 The figures' colours can be chosen (pydyn's own, `options_.palette` or `dynare(..., palette=)`): [docs/PALETTES.md](docs/PALETTES.md).
 
+Shock decompositions can go on into a forecast with one line (pydyn's own, `options_.shock_decomp.forecast_periods = N;`):
+[docs/FORECAST_DECOMPOSITIONS.md](docs/FORECAST_DECOMPOSITIONS.md).
+
 ## Status
 
 | Piece | State |

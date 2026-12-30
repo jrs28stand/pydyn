@@ -26,27 +26,39 @@ def openpyxl():
 def write_sheet(path, sheet: str, rows) -> None:
     """``xlswrite (path, rows, sheet)``: ``rows`` from cell A1 of the sheet ``sheet``; None and NaN leave a cell empty.  Other
     sheets of an existing file are kept."""
+    write_sheets(path, [(sheet, rows)])
+
+
+def write_sheets(path, sheets) -> None:
+    """:func:`write_sheet` for every ``(sheet, rows)`` of ``sheets`` in turn; the file is read and written once, not once per sheet.
+    At a sheet that cannot be written the ones before it are in the file."""
     xl = openpyxl()
     path = Path(path)
-    if len(sheet) > 31:
-        raise XlsWriteError(f"the sheet name {sheet} is longer than Excel's 31 characters")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_file():
-        book = xl.load_workbook(path)
-        if sheet in book.sheetnames:
-            del book[sheet]
-        ws = book.create_sheet(sheet)
-    else:
-        book = xl.Workbook()
-        ws = book.active
-        ws.title = sheet
-    for i, row in enumerate(rows, 1):
-        for j, v in enumerate(row, 1):
-            if v is None:
-                continue
-            if isinstance(v, (float, np.floating)):
-                if not np.isfinite(v):
-                    continue
-                v = float(v)
-            ws.cell(row=i, column=j, value=v)
-    book.save(path)
+    book = None
+    try:
+        for sheet, rows in sheets:
+            if len(sheet) > 31:
+                raise XlsWriteError(f"the sheet name {sheet} is longer than Excel's 31 characters")
+            if book is None and path.is_file():
+                book = xl.load_workbook(path)
+            if book is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                book = xl.Workbook()
+                ws = book.active
+                ws.title = sheet
+            else:
+                if sheet in book.sheetnames:
+                    del book[sheet]
+                ws = book.create_sheet(sheet)
+            for i, row in enumerate(rows, 1):
+                for j, v in enumerate(row, 1):
+                    if v is None:
+                        continue
+                    if isinstance(v, (float, np.floating)):
+                        if not np.isfinite(v):
+                            continue
+                        v = float(v)
+                    ws.cell(row=i, column=j, value=v)
+    finally:
+        if book is not None:
+            book.save(path)

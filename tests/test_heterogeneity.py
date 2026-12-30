@@ -459,3 +459,14 @@ def test_derivative_at_the_end_of_the_grid(compiled, monkeypatch):
         np.testing.assert_allclose(K.expected_dx(x, ind, w, np.ones((4, 2)), one, [2, 2], top)[0], np.tile([[want], [0]], (1, 4)), atol=1e-15)
         D = K.curly_d(ind, w, np.ones((4, 2)), np.ones((4, 1, 2)) * [1, 0], np.full(4, 0.25), one, [2, 2], top)
         np.testing.assert_allclose(D[:, 0], np.array([-0.5, 0.5, -0.5, 0.5]) * (want / 2), atol=1e-15)
+
+
+@pytest.mark.parametrize("name", [n for n in hc.CASES if n in ("plain", "two_assets", "two_bounds", "calibrate", "stop_on_error")])
+def test_threads_change_nothing(name, tmp_path, monkeypatch):
+    """The grid points of a time iteration shared out over five threads: the same bits, and the same point where the solver stops."""
+    from pydyn.heterogeneity import steady
+    monkeypatch.setattr(steady, "threads", lambda points: 5)
+    test_octave_mode_bit_for_bit(name, tmp_path)
+    monkeypatch.undo()
+    monkeypatch.setenv("PYDYN_PARALLEL", "0")
+    assert steady.threads(10**6) == 1

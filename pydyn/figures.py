@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from .latex import datestr_now
 
+import functools
 import math
 from pathlib import Path
 
@@ -48,6 +49,15 @@ def pltorg(number):
             reste = number - (nbplt - 1) * nstar
             lr, lc = small[reste]
     return nbplt, nr, nc, lr, lc, nstar
+
+
+def _together(draw):
+    """The figure files of the method are drawn in the worker processes of ``dynare(..., parallel_workers=N)``, if any."""
+    @functools.wraps(draw)
+    def method(self, *args, **kw):
+        with self.figures_together():
+            return draw(self, *args, **kw)
+    return method
 
 
 class FiguresMixin:
@@ -97,6 +107,10 @@ class FiguresMixin:
         self.model._palette_settings = {"palette": palette, "pins": pins, "own": own}
 
     # ------------------------------------------------------------------ plumbing
+    def figures_together(self):
+        """A context in which the figures saved are drawn by several processes when ``parallel_workers`` asks for them."""
+        return self.gfx.together(getattr(self.model, "_parallel_workers", None))
+
     def fig_on(self):
         return not self.opt_flag("nograph")
 
@@ -112,6 +126,7 @@ class FiguresMixin:
         self.gfx.saveas(stem, [fmt] if isinstance(fmt, str) else [str(f) for f in fmt])
 
     # ------------------------------------------------------------------ stoch_simul: impulse responses
+    @_together
     def fig_irf(self, shock, rows):
         """The figures of one shock's IRFs (``stoch_simul.m``): ``rows`` is the list of (variable name, response) of the
         variables whose largest absolute response is at least options_.impulse_responses.plot_threshold, in the order of
@@ -152,6 +167,7 @@ class FiguresMixin:
         self._fig_save(self._graph_stem(f"_IRF_{shock}{nbplt}"))
 
     # ------------------------------------------------------------------ forecasts
+    @_together
     def fig_forecast(self, fc):
         """``+forecasts/graph.m``: 3 x 4 panels of the mean forecast and its HPD band per figure, then the same including
         measurement error for the observed variables."""
@@ -216,6 +232,7 @@ class FiguresMixin:
             block(list(fc.HPDinf_ME), fc.Mean, fc.HPDinf_ME, fc.HPDsup_ME, "Forecasts including ME", "forcst_ME")
 
     # ------------------------------------------------------------------ conditional forecasts
+    @_together
     def fig_conditional_forecast(self, cf, names, periods):
         """``conditional_forecasts.plot``: per variable the conditional mean and band (shaded), the unconditional mean and
         band (dashed)."""
@@ -250,16 +267,23 @@ class FiguresMixin:
             self._fig_save(f"{fname}/graphs/Conditional_forecast_{title.rstrip().replace(' ', '_')}_{v}")
 
     # ------------------------------------------------------------------ shock decompositions
+    def _sd_added(self, field):
+        """The periods that ``options_.shock_decomp.forecast_periods`` has added to ``oo_.<field>`` when it was computed."""
+        return self.__dict__.get("_sd_added_periods", {}).get(field, 0)
+
     def _decomp_initial_date(self, res):
         """options_.initial_date as the smoother of ``evaluate_smoother`` returns it: the first date of the sample (dates
-        '1Y' when the data carry none)."""
-        from .dates import Date, data_start_date
+        '1Y' when the data carry none).  ``_sd_sample_date`` keeps it for the plot commands that follow, None without dates."""
+        from .dates import Date, data_start_date, _initial_period_of_dataset, _dseries_default_start
         d0 = None
         opts = getattr(res, "options", None) or {}
-        if isinstance(opts.get("datafile"), str):
-            d0 = data_start_date(opts["datafile"], self.model.json_dir.parents[2])
-        d0 = Date(1, 1) if d0 is None else d0
-        return d0 + (int(getattr(res, "first_obs", 1)) - 1)
+        src, first = opts.get("datafile"), int(getattr(res, "first_obs", 1)) - 1
+        if isinstance(src, str):
+            base = self.model.json_dir.parents[2]
+            d0 = data_start_date(src, base, (opts.get("xls_sheet"), opts.get("xls_range")))
+            d0 = _initial_period_of_dataset(self.model, d0, _dseries_default_start(src, base))
+        self._sd_sample_date = None if d0 is None else d0 + first
+        return (Date(1, 1) if d0 is None else d0) + first
 
     # ------------------------------------------------------------------ online (Liu and West)
     def fig_online(self, res):
@@ -323,7 +347,8 @@ class FiguresMixin:
                 "\\begin{figure}[H]\n\\centering \n" + f"\\includegraphics[width=0.8\\textwidth]{{{stem}}}\n"
                 + "\\caption{Ensemble traces of posterior densities for DIME.}\n\\label{Fig:DIME_trace}\n\\end{figure}\n\n")
 
-    def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None):
+    @_together
+    def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None, first_date=None):
         """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""
         from .matlab import farr, arrn
         xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
@@ -411,8 +436,9 @@ class FiguresMixin:
             endo_names += [str(s) for s in self.M_["epilogue_names"].items]
             ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
         data = None
+        added = 0 if ft or realtime else self._sd_added(stored)       # the periods that forecast_periods has added
         if timed or squeeze:
-            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft)
+            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft, added=added)
             if data is None:                # the plot dates leave nothing
                 return
             z, ss, endo_names = data["z"], data["ss"], data["names"]
@@ -448,12 +474,23 @@ class FiguresMixin:
         preamble_fig = "_initval_decomposition_" if init_cond or relabel else "_shock_decomposition_"
         gend = z.shape[2]
         from .dates import Date
-        d0 = data["first"] if data is not None else getattr(self, "_sd_initial_date", None) or Date(1, 1)
+        d0 = data["first"] if data is not None else first_date
+        if d0 is not None and data is None and d0.freq not in (1, 2, 4, 12) \
+                and not dynare_bug("plot-decomposition-forgets-dates", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            d0 = Date(1, 1)                                        # a weekly or daily sample has no axis of dates: Dynare stops
+        if d0 is None:
+            from .q2a import first_period
+            d0 = first_period(self, "", z.shape[2])[0]
         if d0.freq not in (1, 2, 4, 12):
             raise R.ResultsError("plot_shock_decomposition: the date axis of a weekly or daily sample is not supported")
         freq = d0.freq
         initial_period = d0.year + (d0.subperiod - 1) / freq if freq != 1 else float(d0.time)
         x = initial_period - 1 / freq + np.arange(gend + 1) / freq
+        start = None                                  # where the periods of forecast_periods start: between two bars
+        if added:
+            start = (x[gend - added] if data is None else x[0] + (data["sample_end"].time - d0.time + 1) / freq) + 1 / freq / 2
+            if not x[0] + 1 / freq < start < x[-1]:                 # none of them, or nothing else, is drawn
+                start = None if start > x[-1] else x[0]
         rep = getattr(self.model, "_replicate_dynare_bugs", False)
         last = "Initial values"
         # in the initial-condition decomposition the last band is what the initial values leave: the shocks
@@ -465,7 +502,7 @@ class FiguresMixin:
             if (init_cond or relabel) and not dynare_bug("initval-decomposition-file-names", rep, self.model):
                 kind = "_initval_decomposition"                  # the name of the figure files
             self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond,
-                                  last, kind)
+                                  last, kind, start=start)
         if not draw:
             return
         g = self.gfx
@@ -510,6 +547,8 @@ class FiguresMixin:
             if ft:               # graph_decomp.m: the red line where the forecast starts (options_.plot_shock_decomp.forecast_length)
                 fid = gend - getattr(self, "_sd_forecast_length", 0) + 1.5
                 g.plot([fid, fid], [ymin, ymax], "-r", linewidth=.5)       # ylim of the axes: the stacked bars' extent
+            elif start is not None and start > x[0]:
+                g.plot([start, start], [ymin, ymax], "-r", linewidth=.5)
             g.set_xlim([xmin, xmax])
             g.axes([0.75, 0.1, 0.2, 0.8])
             g.axis_off()
@@ -562,9 +601,10 @@ class FiguresMixin:
         pins = self._palette_scheme().pins
         return pins.get("Others", palettes.to_rgb(DECOMP_NEUTRAL["others"])), {}
 
-    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind):
-        """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
-        from .xlswrite import write_sheet, XlsWriteError
+    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond, last, kind, start=None):
+        """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>.  With
+        periods added by forecast_periods, from ``start`` on the axis, a last column "Forecast" holds 1 in their rows."""
+        from .xlswrite import write_sheets, XlsWriteError
         R = _R_()
         steadystate = self.opt_flag("plot_shock_decomp.steadystate")
         comp_nbr = z.shape[1] - 1
@@ -572,7 +612,7 @@ class FiguresMixin:
         stem = fig_name + ("_screen" if screen else "")
         stem = stem.replace(" ", "_").replace(".", "")
         path = self.dname_dir() / "Output" / f"{self.name}{kind}{stem}.xlsx"
-        for j in i_var:
+        def table(j):
             z1 = z[j - 1]
             labels = shock_names + [last]
             if screen:
@@ -585,12 +625,18 @@ class FiguresMixin:
             for t in range(z1.shape[1]):
                 first = (float(ss[j - 1]) if steadystate else 0.0) if t == 0 else None
                 rows.append([float(x[t])] + [float(v) for v in z1[:, t]] + [first])
-            try:
-                write_sheet(path, endo_names[j - 1], rows)
-            except XlsWriteError as exc:
-                raise R.ResultsError(f"plot_shock_decomposition: write_xls: {exc}") from None
+                if start is not None:
+                    rows[-1].append(1.0 if x[t] > start else 0.0)
+            if start is not None:
+                rows[0].append("Forecast")
+            return rows
+        try:
+            write_sheets(path, ((endo_names[j - 1], table(j)) for j in i_var))
+        except XlsWriteError as exc:
+            raise R.ResultsError(f"plot_shock_decomposition: write_xls: {exc}") from None
 
     # ------------------------------------------------------------------ estimation
+    @_together
     def fig_priors(self, est, title="Priors", always=False):
         """``plot_priors.m``: the prior densities of the estimated parameters, 3 x 3 per figure."""
         from .posterior import prior_density
@@ -630,6 +676,7 @@ class FiguresMixin:
                 g.title(_dynare_parameter_name(est, est.names[i - 1]))
             self._fig_save(f"{self.name}/graphs/{self.name}_Priors{plt}")
 
+    @_together
     def fig_classical_smoother(self, res, nvn):
         """``plot_classical_smoother_results.m``: smoothed shocks, smoothed measurement errors, and historical against
         smoothed observed variables."""
@@ -693,6 +740,7 @@ class FiguresMixin:
                 g.title(name)
             self._fig_save(f"{self.name}/graphs/{self.name}_HistoricalAndSmoothedVariables{plt}")
 
+    @_together
     def fig_recursive_forecasts(self, names, nobs, horizon, rf, mh_replic, data):
         """``dynare_estimation.m`` (the end, vector ``nobs`` with ``forecast``): figures ``<dname>/graphs/<fname>_RecursiveForecasts_<k>``
         of the forecasts of every sample end ``nobs(j)`` (blue mean, green HPD band, red total HPD band with a posterior sample)
@@ -745,6 +793,7 @@ class FiguresMixin:
             if (i + 1) % nstar == 1 or i == nvar:
                 self._fig_save(f"{self.name}/graphs/{self.name}_RecursiveForecasts_{plot_index}")
 
+    @_together
     def fig_mode_check(self, items, nolik, mode, minimum=False):
         """The plots of ``mode_check.m``: ``items`` is a list of (name, z, y (points x 1 or 2), binding lower, binding upper,
         bound value).  ``minimum``: method_of_moments' check of a minimum (``isMinimum`` of mode_check.m)."""
@@ -783,6 +832,7 @@ class FiguresMixin:
             self._fig_save(f"{self.name}/graphs/{self.name}_CheckPlots{plt}")
         self.tex_check_plots(n, minimum)
 
+    @_together
     def fig_prior_posterior(self, est):
         """``PlotPosteriorDistributions.m``: prior and posterior densities (and the posterior mode), 3 x 3 per figure; fills
         oo_.prior_density as the routine does."""
@@ -829,6 +879,7 @@ class FiguresMixin:
         self.set_oo("prior_density", prior)
         self.tex_priors_posteriors(npar)
 
+    @_together
     def fig_posterior_irf(self, mom, shocks, variables, periods):
         """``PosteriorIRF_core2.m``: the posterior IRFs with their HPD bands, 3 x 3 per figure, in ``<dname>/Output``.
         ``mom`` is posterior.moments_along_draws' dict over (periods, variables, shocks selected)."""
@@ -880,6 +931,7 @@ class FiguresMixin:
                    "PointForecastME": "Forecasted variables (point) with ME",
                    "Occbin_Regime": "OccBin regime", "Occbin_Realtime_Regime": "OccBin realtime regime"}
 
+    @_together
     def fig_pm3(self, name, s, names):
         """``pm3_core.m``: the posterior mean and deciles of a smoothed or forecast object, 3 x 3 per figure."""
         from .matlab import farr
@@ -918,6 +970,7 @@ class FiguresMixin:
                 if i != nvar - 1:
                     g.figure(f"{name} {figunumber + 1}")
 
+    @_together
     def fig_brooks_gelman(self, est, mc, names):
         """The convergence figures of ``mcmc_diagnostics.m`` (Brooks and Gelman, 1998; only for more than one chain):
         ``<fname>_udiag<k>`` (``brooksgelman.plotrows`` parameters per figure) and ``<fname>_mdiag``."""
@@ -972,6 +1025,7 @@ class FiguresMixin:
         self.tex_brooks_gelman(npar, npardisp, multi is not None)
 
     # ------------------------------------------------------------------ OccBin
+    @_together
     def fig_occbin(self, var_list, steady_state):
         """``+occbin/graph.m``: the piecewise-linear and linear paths of the variables (and shocks) listed, in deviation from
         the steady state unless ``steady_state``."""
@@ -1072,6 +1126,7 @@ class FiguresMixin:
             f.fprintf(r"%% End Of TeX file. \n")
             f.close()
 
+    @_together
     def fig_occbin_irfs(self, irfs, options, var_list):
         """``+occbin/plot_irfs.m``: linear (solid) and piecewise-linear (dashed) OccBin impulse responses, one set of figures
         per shock and sign of options_.occbin.plot_irf.shocksigns.  Dynare draws them under ``nograph`` too."""

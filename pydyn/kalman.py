@@ -945,6 +945,14 @@ def kalman_filter_fast(Y, a, P, T, H, z, kalman_tol=1e-10, presample=0, diffuse_
     K = T @ P[:, z]
     F = P[np.ix_(z, z)] + H
     W = K
+    res = _ckernel.chandrasekhar(Y, a, K, T, F, z, kalman_tol) if _rl.regroup() else None
+    if res is not None:
+        m, det, q = res
+        lik[:m] = np.log(det[:m]) + q[:m]
+        if m < smpl:
+            return np.inf, lik
+        lik = 0.5 * (lik + pp * LOG2PI)
+        return _seqsum(lik[presample - diffuse_periods:]) if presample > diffuse_periods else _seqsum(lik), lik
     iF = np.linalg.inv(F)
     Kg = K @ iF
     M = -iF

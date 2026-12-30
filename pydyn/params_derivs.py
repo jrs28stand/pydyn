@@ -28,6 +28,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import linalg
 
+from . import reflapack as _rl
 from .dynare_bugs import dynare_bug
 from .perturbation import dr_ordering, first_order
 
@@ -169,6 +170,24 @@ def _kron_solution(model, G, H, fm, f0, fp, fu, dJ, order_var, state_var, nm, ne
     return dG, dH
 
 
+#: above this number of unknowns (endogenous variables times states) the default mode solves the Sylvester equation of the first-order
+#: derivatives by the Schur form of the transition matrix (time in n^3, memory in n^2) and not as one linear system (n^3 and n^2 of the product)
+KRON_LIMIT = 1000
+
+
+def _sylvester(A, B, S, R):
+    """``X[j]`` with ``A X[j] + B X[j] S = R[j]``: column by column in the Schur basis of ``S``, all ``R[j]`` with one LU factorisation per column."""
+    T, Q = linalg.schur(S, output="complex")
+    F = np.moveaxis(R @ Q, 2, 0).transpose(0, 2, 1)                                   # (column, equation, parameter)
+    Y = np.empty_like(F)
+    for k in range(len(T)):
+        rhs = F[k]
+        if k:
+            rhs = rhs - B @ np.tensordot(T[:k, k], Y[:k], 1)
+        Y[k] = linalg.lu_solve(linalg.lu_factor(A + T[k, k] * B, check_finite=False), rhs, check_finite=False)
+    return (Y.transpose(2, 1, 0) @ Q.conj().T).real
+
+
 def perturbation_params_derivs(model, indpmodel, indpstderr=(), indpcorr=(), ys=None, params=None, order=1,
                                qz_criterium=1 + 1e-6, numerical=False, dynatol_x=1e-5, kron=False):
     """Derivatives of the first-order solution with respect to selected parameters, in Dynare's layout.
@@ -235,12 +254,16 @@ def perturbation_params_derivs(model, indpmodel, indpstderr=(), indpcorr=(), ys=
     Gss = G[np.ix_(st, st)]
     dG = np.zeros((nm, n, n))
     dH = np.zeros((nm, n, nexo))
-    if ncs:
+    large = n * ncs > KRON_LIMIT and nm and _rl.regroup()
+    if large:
+        Rs = np.stack([-(dJ[jj][:, :n] + dJ[jj][:, n:2 * n] @ G + dJ[jj][:, 2 * n:3 * n] @ G @ G)[:, st] for jj in range(nm)])
+        dG[:, :, st] = _sylvester(A, fp, Gss, Rs)
+    elif ncs:
         K = np.kron(np.eye(ncs), A) + np.kron(Gss.T, fp)
         lu = linalg.lu_factor(K)
     for jj in range(nm):
         dfm, df0, dfp, dfu = dJ[jj][:, :n], dJ[jj][:, n:2 * n], dJ[jj][:, 2 * n:3 * n], dJ[jj][:, 3 * n:]
-        if ncs:
+        if ncs and not large:
             R = -(dfm + df0 @ G + dfp @ G @ G)[:, st]
             X = linalg.lu_solve(lu, R.reshape(-1, order="F")).reshape((n, ncs), order="F")
             dG[jj][:, st] = X

@@ -81,7 +81,7 @@ def _decomposition(n):
 def _faces(fig):
     """{legend label: colour of its bars}."""
     ax = fig.axes[0]
-    return {c.get_label(): tuple(round(v, 4) for v in c.patches[0].get_facecolor()[:3]) for c in ax.containers}
+    return {c.get_label(): tuple(round(v, 4) for v in c.sample.get_facecolor()[:3]) for c in ax.containers}
 
 
 def test_a_shock_keeps_its_colour_when_others_are_grouped_or_left_out():
