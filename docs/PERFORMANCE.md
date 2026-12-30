@@ -185,7 +185,7 @@ numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their ro
   - All figures: tick labels are laid out once per layout and drawing, not about twenty times (IRF pages about 1.4x faster).
   - Pages of the same kind (same panels, size, ticks taken away) are drawn in the same axes, up to six kinds at a time (`Gfx._pages`); the file of a
     font and the layout of a label are looked up once; `tight_layout` measures a panel once, not twice. IRF, posterior, smoother, convergence
-    and sensitivity pages: BENCH. The pictures do not change by a pixel (289 figures compared).
+    and sensitivity pages: 2 to 3 times faster (24 IRF pages, eps: 235 ms a page before, 75 ms now; prior and posterior pages 84 and 30; Brooks-Gelman 183 and 60; sensitivity 115 and 61; processor time). The pictures do not change by a pixel (289 figures compared).
   - The margins are not reused from page to page: working them out now takes about a fifth of a page, most of which any check that the labels
     still fit would need too, and so a figure does not depend on the ones before it or on `parallel_workers`.
   - `bar`, `barh`, `hist` of the `.mod` file's own MATLAB lines: one object per series from eight bars on (3,680 bars: 0.66 s before, 0.05 s now).

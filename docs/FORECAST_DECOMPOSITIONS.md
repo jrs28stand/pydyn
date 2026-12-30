@@ -126,7 +126,8 @@ plot_shock_decomposition(detail_plot, max_nrows=4) y;                        // 
 - The files carry the `type`, as Dynare's do (`<name>_shock_decomposition_y_yoy_...`). Before 30 December 2026 they did not, and the figures of several
   types overwrote each other.
 
-Compared call by call with Dynare 7.2 under Octave: names, files, bars, lines, labels, limits, ticks and Excel files (`reference/fig/fig_sg1` to `fig_sg3`).
+Compared call by call with Dynare 7.2 under Octave: names, files, bars, lines, labels, limits, ticks and Excel files (`reference/fig/fig_sg1` to `fig_sg3`), and on the 63
+figures of Dynare's own test file `ls2003_plot.mod` (without its `init2shocks` statements).
 
 Where pydyn follows Dynare although it looks odd: with `detail_plot` the red line of a forecast is in the last panel only, and with more than 18
 components and `max_nrows` below 6 only the first panels are drawn (pydyn warns). Where Dynare stops, with `detail_plot` and a sample that holds only
