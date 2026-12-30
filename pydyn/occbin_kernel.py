@@ -385,6 +385,23 @@ def core(ob):
     return out
 
 
+def why_not(ob) -> str:
+    """In words, why :func:`core` gives None for ``ob``."""
+    if _library() is None:
+        return "the compiled kernels are not available"
+    if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") == "0":
+        return "PYDYN_OCCBIN_KERNEL=0"
+    if not hasattr(ob, "memo_limit") or ob.memo_limit <= 0:
+        return "rule_memo_bytes = 0"
+    if ob.n > 256:
+        return f"{ob.n} variables; the limit is 256"
+    if len(ob.model.occbin_constraints) > KMAX:
+        return f"{len(ob.model.occbin_constraints)} constraints; the limit is {KMAX}"
+    if _programs(ob.model) is None:
+        return "a bind or relax condition uses a function (such as exp or log) of a variable, which the compiled code does not know"
+    return "the decision rules are not finite"
+
+
 # ---------------------------------------------------------------------------------------------- the filters
 def _options(sim):
     """``occbin_filter._sim_kwargs`` as the kernel's options."""

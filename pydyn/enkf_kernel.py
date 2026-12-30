@@ -80,6 +80,20 @@ def burnin(tr, x1, x2, root, draws, periods):
     return x1, x2
 
 
+#: how far the two solutions of the model may differ (they come from different factorisations): in standard deviations, see ``_apart``
+SAME = 1e-6
+
+
+def _apart(D, A, sd):
+    """The largest entry of the difference ``D`` of two versions of the matrix ``A``, free of the units of the variables: every column is multiplied by the
+    standard deviation of its variable, and every row is relative to its largest entry, or to that of the median row where this is
+    larger (rows that are zero but for rounding)."""
+    D, A = np.abs(D) * sd, np.abs(A) * sd
+    row = A.max(axis=1, initial=0.0)
+    some = row[row > 0]
+    return float((D.max(axis=1, initial=0.0) / np.maximum(row, float(np.median(some)) if some.size else 1e-300)).max(initial=0.0))
+
+
 class Rules:
     """The matrices of one transition: the total before the period's news shocks is ``B [s; u] + Qd z2 + c2`` for the variables ``rows`` (the state
     variables first, then ``obs``), with ``s`` the state variables of the total and z2 products of the first-order states and the shocks."""
@@ -88,8 +102,12 @@ class Rules:
         h, n = trans.h, trans.n
         ns, nx = len(h.ist), trans.n_exo
         self.solver = _ok.regime(h.rb) if h.news is None else _ok.lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
-        self.ok = self.solver is not None and ns > 0 and nx > 0
-        if not self.ok:
+        self.ok, self.why = False, ""
+        if self.solver is None:
+            self.why = "the compiled solver of the constraints is not available for this model" + _ok.why_not(h)
+            return
+        if not ns or not nx:
+            self.why = "the model has no state variables or no shocks"
             return
         ov, sv = np.asarray(h.ov, int), np.asarray(h.ov, int)[h.ist]
         G, q0, row0, aC, aJ = _ok._inputs(h)
@@ -98,10 +116,20 @@ class Rules:
         P = h.ob.P
         rest = np.ones(n, bool)
         rest[sv] = False
-        self.ok = bool(np.abs(Gy - Go[:, ov]).max() <= 1e-10 * max(1.0, np.abs(G).max()) and not np.any(P[:, rest]) and not np.any(aC[:, rest])
-                       and np.abs(h.ghx - P[np.ix_(ov, sv)]).max() <= 1e-10 * max(1.0, np.abs(h.ghx).max()))
-        if not self.ok:
+        if np.any(P[:, rest]) or np.any(aC[:, rest]):
+            self.why = "variables that are not states have an effect on the next period"
             return
+        # that the two solutions of the model (h.ghx, and P with its inputs G) are the same one: compared in standard deviations, so
+        # that a variable in small units (coefficients of 1e5 and more, with rounding errors in proportion) does not decide
+        S = trans.P0s
+        sds = np.sqrt(np.maximum(np.diag(S), 0.0))
+        sd = np.empty(n)
+        sd[ov] = np.sqrt(np.maximum(((h.ghx @ S) * h.ghx).sum(axis=1) + ((h.ghu @ h.Sigma) * h.ghu).sum(axis=1), 0.0))
+        apart = max(_apart(h.ghx - P[np.ix_(ov, sv)], h.ghx, sds), _apart(Gy - Go[:, ov], np.maximum(np.abs(Gy), np.abs(Go[:, ov])), sd[ov]))
+        if not apart <= SAME:
+            self.why = f"the two solutions of the model that it needs differ by {apart:.0e} of a standard deviation"
+            return
+        self.ok = True
         inv = np.empty(n, int)
         inv[ov] = np.arange(n)
         used = ov[np.flatnonzero((Gy != 0).any(axis=0))]
@@ -129,6 +157,8 @@ class Rules:
         self.dims = dict(ns=ns, nx=nx, nt=rows.size, order=h.order, nq=a.size, ngt=gt.size, nxx=xx.size, nws=h.nws, nc=h.n_c, nb=nb, len=h.T, n=n, npc=pc.size)
         # (no conditions on more than 32 blocks)
         self.ok = nb <= 32
+        if not self.ok:
+            self.why = f"{nb} blocks of switched equations; the limit is 32"
         i32 = lambda x: np.ascontiguousarray(x, np.int32)                                       # noqa: E731
         self.maps = dict(B=B, Qd=_dbl(Q[r]), c2=_dbl(c2[r]), Fs=_dbl(np.hstack([h.ghxs, h.ghus])), qa=i32(a), qb=i32(b), gt=i32(gt),
                          xa=i32(h._iu[xx] if two else xx), xb=i32(h._ju[xx] if two else xx), G=self.G, Gt=Gt, q0=_dbl(q0), V0t=_dbl(V0[:, rows]), jb=i32(jb), row0=i32(row0))

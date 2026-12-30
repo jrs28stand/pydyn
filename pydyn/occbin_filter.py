@@ -538,6 +538,7 @@ class _Solver:
         """Returns (error_flag, result); result.regime_history as hashable regimes."""
         args = dict(sim)
         args.update(kw)
+        args.pop("max_rule_size", None)          # set on the Occbin object where the filter begins
         try:
             res = self.ob.simulate(shocks, init=init, init_regime=None if init_regime is None else
                                    [list(r) for r in init_regime], exo_pos=exo_pos, **args)
@@ -832,7 +833,8 @@ class _PKFContext:
         self.k = ob.k
         self.base = base_regime(ob.k)
         self.sim = _sim_kwargs(options, prefix)
-        ob.set_max_rule_size(self.sim["max_rule_size"])
+        if hasattr(ob, "set_max_rule_size"):
+            ob.set_max_rule_size(self.sim["max_rule_size"])
         self.T0 = ob.P[np.ix_(self.r, self.r)]
         self.R0 = ob.Q[self.r, :]
         self.mm = len(self.r)

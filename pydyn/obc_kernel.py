@@ -185,6 +185,23 @@ def regime(rb):
     return rb._ck_solver
 
 
+def why_not(h) -> str:
+    """In words, why there is no compiled solver for the transition ``h`` (after ``lcp`` or ``regime`` gave None)."""
+    if library() is None:
+        return ""
+    nws = h.nws if h.news is not None else len(h.rb.cols) * h.rb.T
+    if nws > MAX_WEDGES:
+        return f" ({nws} wedges, i.e. switched equations times the horizon; the limit is {MAX_WEDGES})"
+    if h.news is None:
+        from . import occbin_kernel as _ok
+        if _ok.core(h.rb.ob) is None:
+            return f" ({_ok.why_not(h.rb.ob)})"
+        if h.rb.N > MAX_PERIODS:
+            return f" ({h.rb.N} periods of the anticipated path; the limit is {MAX_PERIODS})"
+        return " (the conditions of the constraints use variables that the solver does not follow)"
+    return ""
+
+
 def _inputs(h):
     """The solver's inputs as an affine map of z = (y1 + y2, distinct products of the states, past news shocks): (G, constant, rows of the
     current period, their coefficients on last period's total and on the shocks).  Regime formulation: the residuals of the switched
