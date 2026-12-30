@@ -664,6 +664,8 @@ _LIST = [
     _b("occbin-lik-init-4-predicted-twice",
        "OccBin with lik_init=4: the piecewise Kalman filter and its smoother take the Riccati equation's solution, the covariance of a one-step "
        "prediction, for that of the state of period 0 and predict once more"),
+    _b("smoothed-initial-state-lik-init-4",
+       "smoother with lik_init=4: the initial state is smoothed with the covariance of the prediction for period 1 instead of its own"),
     _b("occbin-smoother-binding-indicator",
        "OccBin's smoother replaces occbin.smoother.init_binding_indicator by zeros when there is no init_regime_history"),
     _b("extended-path-mc-initial-column",

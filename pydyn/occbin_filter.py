@@ -2204,8 +2204,12 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     else:
         raise NotImplementedError("the OccBin smoother is available for lik_init = 1 to 5")
     P_linear = P_init                        # the linear smoother starts from the prediction for period 1
+    P_linear0 = P_init                       # that of the state of period 0 in the linear smoother
     if lik_init == 4:
+        from .kalman import smoothed_start
         P_init = riccati_start(ctx, P_init)
+        P0 = smoothed_start(P_linear, T0, inv[obs_idx], ctx.H, getattr(ob.model, "_replicate_dynare_bugs", False), ob.model)
+        P_linear0 = P_linear if P0 is None else P0
     # initial_state (estimate_initial_states_endogenous_prior, lik_init = 2 with Harvey_scale_factor = 0): the period-0 state, deviations
     # from the steady state in declaration order (set_Kalman_starting_values.m with M_.endo_initial_state.status)
     a_init = np.zeros(n) if initial_state is None else np.asarray(initial_state, float)[order_var].copy()
@@ -2238,7 +2242,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     ldf = diffuse(TTl, RRl, CCl)
     la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_linear, data_index, TTl, RRl, CCl, prediction=not known0, diffuse=ldf)
     lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                                  centre0, P_linear, want_V, ldf)
+                                                                  centre0, P_linear0, want_V, ldf)
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V

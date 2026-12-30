@@ -327,6 +327,17 @@ def updated_covariance(P, z, H):
     return 0.5 * (Pf + Pf.T)
 
 
+def smoothed_start(P, T, z, H, replicate, run):
+    """The covariance matrix of the state of period 0 with which a smoother that starts from the Riccati equation's solution ``P`` (``lik_init=4``)
+    smooths that state, or None for ``P`` itself, as in Dynare (bug smoothed-initial-state-lik-init-4)."""
+    from .dynare_bugs import dynare_bug
+    P0 = updated_covariance(P, np.asarray(z, int), H)
+    if np.max(np.abs((P - P0) @ T.T), initial=0.0) <= 1e-13 * np.max(np.abs(P), initial=0.0) or not dynare_bug(
+            "smoothed-initial-state-lik-init-4", replicate, run):
+        return P0
+    return None
+
+
 def kalman_steady_state(T, QQ, z, H=None):
     """``P = kalman_steady_state(T', R*Q*R', build_selection_matrix(z,n,p)', H)`` (the MEX file of Dynare 7.2,
     ``mex/sources/kalman_steady_state``), with ``T`` and ``QQ`` in Dynare's orientation and ``z`` the observed positions (0-based):

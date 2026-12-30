@@ -1680,6 +1680,22 @@ likelihood goes on with `lik_init = 1` and its message, and the smoother stops, 
 OccBin particle filter starts from the same state and is corrected with it. `lik_init = 5` works too: its matrix belongs to period 0, and there is nothing to correct. Before
 30 December 2026 pydyn refused both with OccBin; its own ensemble and particle filters still do. Ruled by Jacob on 30 December 2026.
 
+<a id="dynare-bug-smoothed-initial-state-lik-init-4"></a>
+## The smoothed initial state with `lik_init = 4` (`smoothed-initial-state-lik-init-4`)
+
+With `lik_init = 4` the smoother starts from the solution of the Riccati equation, `P`: the covariance matrix of the prediction for period 1. To smooth the state of period 0
+(`alphahat0 = a0 + P0*r0` at the end of `missing_DiffuseKalmanSmootherH1_Z.m` and `H3_Z.m`) Dynare takes `P` for that state's own matrix too. Right is the matrix after the update with the data
+of period 0, `P - P Z' (Z P Z' + H)^-1 Z P`. Example (`tests/data/occbin_lik_init`, constraint never reached): `x(0)` is 0.271, the mean given all the data, and Dynare has 0.890. The smoothed
+states no longer follow from the initial state and the first shocks.
+
+It concerns `oo_.Smoother.Init_State`, `Init_State_Vector` and `Init_State_uncertainty` (also after Metropolis-Hastings), and the same fields of `oo_.occbin.linear_smoother`. With `smoother_redux` Dynare also rebuilds
+variables from the initial state: those that depend on lagged states only through it have wrong smoothed and updated values in period 1 (`tests/data/smoothed_initial_state`: off by 0.8), and with
+them the shock decomposition of that period. Everything else is right in Dynare.
+
+pydyn uses the right matrix in every smoother (multivariate, univariate, missing data, correlated measurement errors, changing variances, reduced): initial state and uncertainty agree with the joint normal
+distribution of states and data to 1e-14. `replicate_dynare_bugs=True` gives Dynare's numbers (Octave). The OccBin smoother itself is corrected with
+[`occbin-lik-init-4-predicted-twice`](#dynare-bug-occbin-lik-init-4-predicted-twice), the skewed one with [`skew-lik-init-double-prediction`](#dynare-bug-skew-lik-init-double-prediction). Ruled by Jacob on 30 December 2026.
+
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
 

@@ -533,9 +533,8 @@ def test_normal_shocks_as_the_ordinary_filter_and_smoother(which, init, gauss_mo
     for name in ("SmoothedVariables", "SmoothedShocks", "SmoothedMeasurementErrors", "Init_State"):
         x, y = getattr(a, name), getattr(b, name)
         assert list(x) == list(y)
-        if name != "Init_State" or init.get("lik_init") != 4:            # (the ordinary smoother takes the covariance of period 1 for period 0's)
-            for k in x:
-                np.testing.assert_allclose(y[k], x[k], atol=1e-6 if big else 1e-10, err_msg=k)
+        for k in x:
+            np.testing.assert_allclose(y[k], x[k], atol=1e-6 if big else 1e-10, err_msg=k)
 
 
 def test_missing_data_with_measurement_errors(gauss_models, tmp_path):
