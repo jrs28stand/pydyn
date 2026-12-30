@@ -1696,6 +1696,10 @@ pydyn uses the right matrix in every smoother (multivariate, univariate, missing
 distribution of states and data to 1e-14. `replicate_dynare_bugs=True` gives Dynare's numbers (Octave). The OccBin smoother itself is corrected with
 [`occbin-lik-init-4-predicted-twice`](#dynare-bug-occbin-lik-init-4-predicted-twice), the skewed one with [`skew-lik-init-double-prediction`](#dynare-bug-skew-lik-init-double-prediction). Ruled by Jacob on 30 December 2026.
 
+**`lik_init = 2`, and `lik_init = 5` with a unit root, are left as Dynare has them.** The large variance of these options is given for the first prediction there too, and the smoothed
+state of period 0, the shocks of period 1 and the state of period 1 do not fit together exactly. But that variance is arbitrary, and a covariance matrix of period 0
+whose prediction is this matrix need not exist, so there is no single right value. `lik_init = 1`, `3` and `4` have none of this.
+
 <a id="dynare-bug-pkf-cycle-two-states"></a>
 ## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
 
