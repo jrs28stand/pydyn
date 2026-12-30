@@ -47,7 +47,7 @@ def _library():
             L.pydyn_occ_set.argtypes = [_vp] * 2
             L.pydyn_occ_set(ctypes.cast(B.scipy_dgesv_64_, _vp), ctypes.cast(B.scipy_dgetrf_64_, _vp))
             L.pydyn_occ_new.restype = _vp
-            L.pydyn_occ_new.argtypes = [_i] * 5 + [_vp, _i] + [_vp] * 7 + [_q, _vp]
+            L.pydyn_occ_new.argtypes = [_i] * 5 + [_vp, _i, _vp, _i] + [_vp] * 7 + [_q, _vp]
             L.pydyn_occ_free.restype = None
             L.pydyn_occ_free.argtypes = [_vp]
             L.pydyn_occ_regime.restype = _i
@@ -187,18 +187,18 @@ class Core:
 
     def __init__(self, ob, exact, L, prog):
         self._ob, self.L, self.exact = weakref.ref(ob), L, exact
-        self.limit = _limit(ob)
         cv, code, consts, ops = prog
         n, nx, k = ob.n, ob.n_exo, ob.k
         ns = dict(NAMESPACE, params=ob.params, ss=ob.ys)
         cst = np.array([float(eval(c, ns)) for c in consts], float)            # noqa: S307 - model expression
         lagged = np.asarray(ob.model.lead_lag_incidence)[:, 0] > 0
         self.states = s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
+        leads = np.flatnonzero((np.asarray(ob.model.lead_lag_incidence)[:, 2:] > 0).any(axis=1)).astype(np.int32)
         self._cb, self.program = _numpy_scalar, (code, cst, ops)
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
-        self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
-                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, self.limit,
+        self.h = L.pydyn_occ_new(n, nx, k, int(exact), len(s), s.ctypes.data, len(cv), cv.ctypes.data, len(leads), leads.ctypes.data, ob.P.ctypes.data, ob.Q.ctypes.data,
+                                 a(ys), code.ctypes.data, cst.ctypes.data, ops.ctypes.data, int(ob.rule_memo_bytes),
                                  ctypes.cast(self._cb, _vp))
         self._keep, self._rules, self._regimes, self._nodes = {}, {0: (ob.P, ob.Q, np.zeros(n))}, {0: (((0,), (1,)),) * k}, {}
         self._nodes[self._regimes[0]] = 0
@@ -222,8 +222,20 @@ class Core:
         return dict(nodes=w[0], trims=w[1], bytes=w[2], most=w[3])
 
     def begin(self):
-        """A new call starts: rules that an earlier one had from Python may go."""
-        self.L.pydyn_occ_limit(self.h, self.limit)
+        """A new call starts: rules that an earlier one had from Python may go.  ``Occbin.rule_memo_bytes`` is the limit of this store and
+        that of ``Occbin.rules`` together: here what the latter leaves, but it leaves half at least."""
+        ob = self.ob
+        limit, other = int(ob.rule_memo_bytes), ob.__dict__.get("_rule_bytes", 0)
+        if other > limit // 2:
+            ob._empty_rules()
+            other = 0
+        self.L.pydyn_occ_limit(self.h, limit - other)
+
+    def leave(self, limit):
+        """Half of ``limit`` is free for the store of ``Occbin.rules`` afterwards; the bytes held here."""
+        if self.store()["bytes"] > limit // 2:
+            self.L.pydyn_occ_limit(self.h, 0)
+        return self.store()["bytes"]
 
     def need(self, status):
         """What a kernel call asked for with a negative status; afterwards the call is made again."""
@@ -345,11 +357,6 @@ class Core:
         return out
 
 
-def _limit(ob):
-    """Half of ``Occbin.rule_memo_bytes``: the other half is that of the store in Python (``Occbin.rules``)."""
-    return int(ob.rule_memo_bytes) // 2
-
-
 def core(ob):
     """The :class:`Core` of ``ob`` for the present mode, or None."""
     exact = not _rl.regroup()
@@ -357,11 +364,7 @@ def core(ob):
         return None
     kept = ob.__dict__.setdefault("_occ_cores", {})
     if exact in kept and ob.rule_memo_bytes > 0:
-        out = kept[exact]
-        if out is not None and out.limit != _limit(ob):
-            out.limit = _limit(ob)
-            out.begin()
-        return out
+        return kept[exact]
     out = None
     L = _library() if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") != "0" else None
     if (L is not None and ob.rule_memo_bytes > 0 and 2 <= ob.n <= 256 and ob.n_exo >= 1

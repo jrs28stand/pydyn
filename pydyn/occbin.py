@@ -310,11 +310,11 @@ class Occbin:
         rows = np.flatnonzero((indicator[1:] != indicator[:-1]).any(axis=1))
         return int(rows[-1]) + 1 if len(rows) else 0
 
-    # Limit (bytes) of the memoised rules of one Occbin object: half for the store below, half for that of the compiled solver
-    # (occbin_kernel.Core).  Both are only stores: a full one is emptied and fills again, and the rules are computed again bit for bit.
-    # Ordinary runs need a few MB; extreme parameter vectors made hundreds of thousands of rules.  0 switches the memo off
-    # (and the compiled solver with it).
-    rule_memo_bytes = _memo_default = 64 * 2 ** 20
+    # Limit (bytes) of the memoised rules of one Occbin object: the store below and that of the compiled solver (occbin_kernel.Core)
+    # together.  Both are only stores: a full one is emptied and fills again, and a rule computed again has the same bits.  Ordinary runs
+    # need a few MB; extreme parameter vectors make tens of thousands of rules in one likelihood.  0 switches the memo off (and the
+    # compiled solver with it).
+    rule_memo_bytes = _memo_default = 128 * 2 ** 20
 
     def _empty_rules(self):
         self._rule_trie = {}                          # (parent node, regime code) -> node
@@ -342,7 +342,7 @@ class Occbin:
         # and as "binding" for one constraint
         codes[-1] = 1 if k == 1 else (codes[-1] or 2)
         out = [None] * Tmax
-        node = 0
+        node, room = 0, None
         for i in range(Tmax - 1, -1, -1):
             child = trie.get((node, codes[i])) if node is not None else None
             if child is None:
@@ -353,7 +353,10 @@ class Occbin:
                 sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
                 size = sum(a.nbytes for a in rule)
-                if node is not None and self._rule_bytes + size <= self.rule_memo_bytes // 2:
+                if room is None:                       # what the compiled solvers leave
+                    room = self.rule_memo_bytes
+                    room -= sum(c.leave(room) for c in self.__dict__.get("_occ_cores", {}).values() if c is not None)
+                if node is not None and self._rule_bytes + size <= room:
                     nodes.append(rule)
                     self._rule_bytes += size
                     child = trie[(node, codes[i])] = len(nodes) - 1

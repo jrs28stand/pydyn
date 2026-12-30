@@ -19,9 +19,11 @@
  * parent.
  *
  * MEMORY.  A node (parent, code, children) stays for the life of the object, so its number stays valid; the matrices of its rule are only a
- * store.  When they take more than `budget` bytes, trim() frees all of them, at a point where nothing points to them (before a guess is
- * tried), and find() and ensure() compute again what is asked for: the same numbers, since a rule depends on its node only.  The rules that
- * Python had to compute are kept until the period (or call) is done: a call that comes back for one of them starts its period again.
+ * store.  With exact = 0 a rule has two parts: the few rows that the recursion and the paths read (Tq, cq), and the full matrices, which
+ * only the first period of a path needs.  When the store takes more than `budget` bytes, trim() frees the full matrices, and all of it if
+ * the rest alone is too large, at a point where nothing points to them (before a guess is tried).  find() and ensure() compute again
+ * what is asked for: the same numbers, since a rule depends on its node only.  The rules that Python had to compute are kept until the
+ * period (or call) is done: a call that comes back for one of them starts its period again.
  *
  * Everything unusual (a regime matrix not yet known, a singular rule, an error of the solver inside the filter, extra regime
  * guesses) goes back to Python, which keeps the definition. */
@@ -60,10 +62,10 @@ enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3 };
 enum { KMAX = 3 };
 
 /* a regime's matrices; exact = 0: also Bc (B by columns), Ac (the nf non-zero columns f of A), Cc (columns s of C) */
-typedef struct { const double *C, *B, *A, *J, *D; bint cs[2], bs[2], as[2], js[2]; int known, nf; int *f; double *Bc, *Ac, *Cc;
+typedef struct { const double *C, *B, *A, *J, *D; bint cs[2], bs[2], as[2], js[2]; int known, nf; int *f, *fq; double *Bc, *Ac, *Cc;
                  int qr; double *Rq, *Gq, *Aq, *Cq, *Jq, *Dq; } reg_t;    /* exact = 0: see reduce() */
 /* the rule of a period: T (n x m; by rows if exact, else by columns), R (by rows), c; Tq, cq: rows q of T (by columns) and c */
-/* T == NULL: not in the store at present; pin: computed by Python */
+/* T (Tq) == NULL: not in the store at present; pin: computed by Python */
 typedef struct { double *T, *R, *c, *Tq, *cq; int parent, code, len, pin; int child[1 << KMAX]; } node_t;
 
 /* one side of a condition in postfix form: op 0 push column a, 1 push constant b, 2..5 + - * /, 6 negate, 7 abs */
@@ -74,7 +76,8 @@ typedef struct {
     int n, nx, k, exact;
     int m, *s, *sidx;                        /* columns kept of the rules (exact: all) and their inverse */
     int ncv, *cv;                            /* variables of the constraints */
-    int nq, *q;                              /* exact = 0: rows s, then cv */
+    int nq, *q;                              /* exact = 0: rows s, then cv (the first np of them: the paths), then the other variables with leads */
+    int np, *qidx;                           /* the place of a variable in q, or -1 */
     double *ys, *P, *Q, *Pq;
     double *W; int nW, capW;                 /* exact = 0: rows cv of P^(j+1) (columns s), j = 0.. */
     double *wlast;
@@ -98,13 +101,13 @@ static int *icopy(int k, const int *x) { int *p = (int *)xmalloc(sizeof(int) * (
 void pydyn_occ_free(occ_t *o)
 {
     if (!o) return;
-    for (int i = 0; i < o->nn; i++) free(o->nd[i].T);
-    for (int i = 0; i < 1 << KMAX; i++) { free(o->reg[i].f); free(o->reg[i].Bc); free(o->reg[i].Rq); }
+    for (int i = 0; i < o->nn; i++) { free(o->nd[i].T); free(o->nd[i].Tq); }
+    for (int i = 0; i < 1 << KMAX; i++) { free(o->reg[i].f); free(o->reg[i].fq); free(o->reg[i].Bc); free(o->reg[i].Rq); }
     for (int j = 0; j < o->k; j++) {
         prog_t *p = &o->con[j].bl;
         for (int i = 0; i < 6; i++) { free(p[i].op); free(p[i].a); free(p[i].b); }
     }
-    free(o->nd); free(o->live); free(o->s); free(o->sidx); free(o->cv); free(o->q); free(o->ys); free(o->P); free(o->Q); free(o->Pq); free(o->W);
+    free(o->nd); free(o->live); free(o->s); free(o->sidx); free(o->cv); free(o->q); free(o->qidx); free(o->ys); free(o->P); free(o->Q); free(o->Pq); free(o->W);
     free(o->wlast); free(o->red); free(o->work); free(o->x); free(o->piv); free(o);
 }
 
@@ -115,20 +118,13 @@ static void compact(const occ_t *o, node_t *v)           /* rows q of T (columns
     for (int i = 0; i < o->nq; i++) v->cq[i] = v->c[o->q[i]];
 }
 
-/* memory of a rule: T (n x m), R (n x nx), c (n), Tq (nq x m), cq (nq) */
-static size_t rule_size(const occ_t *o)
-{
-    size_t n = (size_t)o->n, m = (size_t)o->m, nq = (size_t)o->nq;
-    return sizeof(double) * (n * m + n * (size_t)o->nx + n + nq * m + nq);
-}
-static void rule_memory(const occ_t *o, node_t *v)
-{
-    size_t n = (size_t)o->n, m = (size_t)o->m, nq = (size_t)o->nq;
-    v->T = (double *)xmalloc(rule_size(o));
-    v->R = v->T + n * m; v->c = v->R + n * (size_t)o->nx; v->Tq = v->c + n; v->cq = v->Tq + nq * m;
-}
+/* bytes of the two parts of a rule: T (n x m), R (n x nx), c (n); Tq (nq x m), cq (nq) */
+static size_t full_size(const occ_t *o) { return sizeof(double) * (size_t)o->n * (size_t)(o->m + o->nx + 1); }
+static size_t rows_size(const occ_t *o) { return sizeof(double) * (size_t)o->nq * (size_t)(o->m + 1); }
+/* what the recursion and the paths read is there */
+static int has_rows(const occ_t *o, const node_t *v) { return (o->exact ? v->T : v->Tq) != NULL; }
 
-/* the child of a node for a regime, with memory for its rule: a new one (number o->nn, not yet counted) or one whose rule was freed */
+/* the child of a node for a regime, with memory for both parts of its rule: a new one (number o->nn, not yet counted) or one that has lost them */
 static node_t *new_node(occ_t *o, int parent, int code)
 {
     const int old = parent < 0 ? 0 : o->nd[parent].child[code];
@@ -138,42 +134,56 @@ static node_t *new_node(occ_t *o, int parent, int code)
         if (!o->nd) abort();
     }
     node_t *v = o->nd + (old ? old : o->nn);
-    rule_memory(o, v);
-    v->pin = 0;
-    if (old) return v;
-    v->parent = parent; v->code = code; v->len = parent < 0 ? 0 : o->nd[parent].len + 1;
-    memset(v->child, 0, sizeof v->child);
+    if (!old) {
+        v->T = v->Tq = NULL; v->pin = 0;
+        v->parent = parent; v->code = code; v->len = parent < 0 ? 0 : o->nd[parent].len + 1;
+        memset(v->child, 0, sizeof v->child);
+    }
+    if (!v->T) { v->T = (double *)xmalloc(full_size(o)); v->R = v->T + (size_t)o->n * (size_t)o->m; v->c = v->R + (size_t)o->n * (size_t)o->nx; }
+    else o->bytes -= (int64_t)full_size(o);              /* (stored() counts both) */
+    if (!o->exact) {
+        if (!v->Tq) { v->Tq = (double *)xmalloc(rows_size(o)); v->cq = v->Tq + (size_t)o->nq * (size_t)o->m; }
+        else { o->bytes -= (int64_t)rows_size(o); v->pin |= 2; }          /* 2: in the list of the store already */
+    }
     return v;
 }
 
 /* the rule of v = new_node(...) is complete: the number of the node */
 static int stored(occ_t *o, node_t *v, int pin)
 {
-    const int i = (int)(v - o->nd), size = (int)rule_size(o);
+    const int i = (int)(v - o->nd);
     if (i == o->nn) { o->nd[v->parent].child[v->code] = i; o->nn++; }
-    if (o->nlive == o->caplive) {
-        o->caplive = o->caplive ? 2 * o->caplive : 64;
-        o->live = (int *)realloc(o->live, sizeof(int) * (size_t)o->caplive);
-        if (!o->live) abort();
+    if (!(v->pin & 2)) {
+        if (o->nlive == o->caplive) {
+            o->caplive = o->caplive ? 2 * o->caplive : 64;
+            o->live = (int *)realloc(o->live, sizeof(int) * (size_t)o->caplive);
+            if (!o->live) abort();
+        }
+        o->live[o->nlive++] = i;
     }
-    o->live[o->nlive++] = i;
-    o->bytes += size;
-    if (pin) { v->pin = 1; o->pinned += size; }
+    v->pin = pin;
+    o->bytes += (int64_t)(full_size(o) + rows_size(o));
+    if (pin) o->pinned += (int64_t)(full_size(o) + rows_size(o));
     if (o->bytes > o->most) o->most = o->bytes;
     return i;
 }
 
-/* over the limit: free the rules, those of Python only if `all` */
+/* over the limit: free the full matrices, or everything where that leaves too little room; the rules of Python only if `all` */
 static void trim(occ_t *o, int all)
 {
     if (o->bytes - (all ? 0 : o->pinned) <= o->budget) return;
+    const int64_t f = (int64_t)full_size(o), q = (int64_t)rows_size(o);
+    const int rows = !o->exact && o->nlive * q <= o->budget / 4 * 3;      /* these stay */
     int keep = 0;
+    o->bytes = o->pinned = 0;
     for (int l = 0; l < o->nlive; l++) {
         node_t *v = o->nd + o->live[l];
-        if (v->pin && !all) { o->live[keep++] = o->live[l]; continue; }
+        if (v->pin && !all) { o->live[keep++] = o->live[l]; o->bytes += f + q; o->pinned += f + q; continue; }
         free(v->T); v->T = NULL; v->pin = 0;
+        if (rows) { o->live[keep++] = o->live[l]; o->bytes += q; }
+        else { free(v->Tq); v->Tq = NULL; }
     }
-    o->nlive = keep; o->bytes = (int64_t)keep * (int64_t)rule_size(o); o->pinned = o->bytes; o->trims++;
+    o->nlive = keep; o->trims++;
 }
 
 static void grow_x(occ_t *o, int L)
@@ -186,7 +196,7 @@ static void grow_x(occ_t *o, int L)
 
 /* P, Q: C order.  s: the m columns of P and of the regimes' C that can be non-zero.  prog: for every constraint six programs (bind lhs, rhs,
  * relax lhs, rhs, error_bind, error_relax), each as nop, then nop triples (op, a, index of a constant); ops: 2 per constraint */
-occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int ncv, const int *cv, const double *P, const double *Q,
+occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int ncv, const int *cv, int nl, const int *leads, const double *P, const double *Q,
                      const double *ys, const int *prog, const double *cst, const int *ops, int64_t budget, void *cb)
 {
     occ_t *o = (occ_t *)calloc(1, sizeof(occ_t));
@@ -198,9 +208,14 @@ occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int n
     o->s = (int *)xmalloc(sizeof(int) * (size_t)n);
     for (int i = 0; i < n; i++) o->sidx[i] = -1;
     for (int i = 0; i < o->m; i++) { o->s[i] = exact ? i : s[i]; o->sidx[o->s[i]] = i; }
-    o->nq = exact ? 0 : m + ncv;
-    o->q = (int *)xmalloc(sizeof(int) * (size_t)(o->nq + 1));
-    for (int i = 0; i < o->nq; i++) o->q[i] = i < m ? s[i] : cv[i - m];
+    o->q = (int *)xmalloc(sizeof(int) * (size_t)(m + ncv + nl + 1));
+    o->qidx = (int *)xmalloc(sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) o->qidx[i] = -1;
+    if (!exact) {
+        for (int i = 0; i < m + ncv; i++) { o->q[i] = i < m ? s[i] : cv[i - m]; if (o->qidx[o->q[i]] < 0) o->qidx[o->q[i]] = i; }
+        o->nq = o->np = m + ncv;
+        for (int i = 0; i < nl; i++) if (o->qidx[leads[i]] < 0) { o->q[o->nq] = leads[i]; o->qidx[leads[i]] = o->nq++; }
+    }
     o->ys = (double *)xmalloc(sizeof(double) * (size_t)n); memcpy(o->ys, ys, sizeof(double) * (size_t)n);
     o->P = (double *)xmalloc(sizeof(double) * (size_t)n * (size_t)n); memcpy(o->P, P, sizeof(double) * (size_t)n * (size_t)n);
     o->Q = (double *)xmalloc(sizeof(double) * (size_t)n * (size_t)nx); memcpy(o->Q, Q, sizeof(double) * (size_t)n * (size_t)nx);
@@ -336,7 +351,11 @@ int pydyn_occ_regime(occ_t *o, int code, const void **p, const int64_t *st)
         for (int i = 0; i < n; i++) { a |= !(r->A[i * r->as[0] + j * r->as[1]] == 0.0); c |= !(r->C[i * r->cs[0] + j * r->cs[1]] == 0.0); }
         if (a) r->f[r->nf++] = j;
         if (c && o->sidx[j] < 0) return 1;               /* a lagged variable the caller did not name */
+        if (a && !o->exact && o->qidx[j] < 0) return 1;  /* a variable with a lead that it did not name */
     }
+    free(r->fq);
+    r->fq = (int *)xmalloc(sizeof(int) * (size_t)n);
+    for (int l = 0; l < r->nf; l++) r->fq[l] = o->qidx[r->f[l]];
     if (!o->exact) {
         const int m = o->m;
         free(r->Bc);
@@ -372,12 +391,12 @@ static int solve_reduced(occ_t *o, const reg_t *g, const node_t *u, double *X)
     bint M = m, nr = m + nx + 1, info = 0;
     double *G = o->red, *S = G + n * m, *xs = S + m * m, *h = xs + (size_t)m * (size_t)(m + nx + 1);
     memcpy(G, g->Gq, sizeof(double) * (size_t)(n * m));
-    for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Aq, u->T + j * n, g->f, G + j * n);
+    for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Aq, u->Tq + j * o->nq, g->fq, G + j * n);
     memcpy(X, g->Cq, sizeof(double) * (size_t)(n * m));
     memcpy(X + n * m, g->Jq, sizeof(double) * (size_t)(n * nx));
     double *d = X + n * (m + nx);
     memcpy(d, g->Dq, sizeof(double) * (size_t)n);
-    add_columns(n, g->nf, g->Aq, u->c, g->f, d);
+    add_columns(n, g->nf, g->Aq, u->cq, g->fq, d);
     for (int j = 0; j < m; j++) memcpy(S + j * m, G + j * n + ns, sizeof(double) * (size_t)m);      /* the lower rows: m x m */
     for (int j = 0; j < nr; j++) memcpy(xs + j * m, X + j * n + ns, sizeof(double) * (size_t)m);
     f_gesv(&M, &nr, S, &M, o->piv, xs, &M, &info);
@@ -423,11 +442,11 @@ static int make_rule(occ_t *o, int parent, int code)
         }
     } else {
         memcpy(M, g->Bc, sizeof(double) * (size_t)(n * n));
-        for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Ac, u->T + j * n, g->f, M + o->s[j] * n);
+        for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Ac, u->Tq + j * o->nq, g->fq, M + o->s[j] * n);
         for (int i = 0; i < n * n; i++) M[i] = -M[i];
         memcpy(X, g->Cc, sizeof(double) * (size_t)(n * m));
         for (int i = 0; i < n; i++) y[i] = 0.0;
-        add_columns(n, g->nf, g->Ac, u->c, g->f, y);
+        add_columns(n, g->nf, g->Ac, u->cq, g->fq, y);
     }
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < nx; j++) X[(m + j) * n + i] = g->J[i * g->js[0] + j * g->js[1]];
@@ -441,7 +460,13 @@ solved:
         for (bint i = 0; i < n * nr; i++) { double a = fabs(X[i]); if (a > mx) mx = a; if (isnan(a)) nan = 1; }
         bad = !nan && mx > 1e10;
     }
-    if (bad) { free(v->T); v->T = NULL; o->need_node = parent; o->need_code = code; return NEED_RULE; }        /* occbin._regime_solve */
+    if (bad) {                                           /* (as it was before) */
+        free(v->T); v->T = NULL;
+        if (v->pin & 2) { v->pin = 0; o->bytes += (int64_t)rows_size(o); }
+        else { free(v->Tq); v->Tq = NULL; }
+        o->need_node = parent; o->need_code = code;
+        return NEED_RULE;                                /* occbin._regime_solve */
+    }
     for (int i = 0; i < n; i++) {
         if (o->exact) for (int j = 0; j < m; j++) v->T[i * m + j] = X[j * n + i];
         for (int j = 0; j < nx; j++) v->R[i * nx + j] = X[(m + j) * n + i];
@@ -452,11 +477,17 @@ solved:
     return stored(o, v, 0);
 }
 
-/* the rule of a node is in the store afterwards: its number, or a negative status */
+/* the rows of a node's rule, or all of it, are in the store afterwards: its number, or a negative status */
+static int ensure_rows(occ_t *o, int node)
+{
+    if (has_rows(o, o->nd + node)) return node;
+    int st = ensure_rows(o, o->nd[node].parent);
+    return st < 0 ? st : make_rule(o, o->nd[node].parent, o->nd[node].code);
+}
 static int ensure(occ_t *o, int node)
 {
     if (o->nd[node].T) return node;
-    int st = ensure(o, o->nd[node].parent);
+    int st = ensure_rows(o, o->nd[node].parent);
     return st < 0 ? st : make_rule(o, o->nd[node].parent, o->nd[node].code);
 }
 
@@ -516,7 +547,7 @@ static int tmax(const uint8_t *b, int L)
     return 0;
 }
 
-/* the node of a guess (its rules are made on the way); a negative status otherwise */
+/* the node of a guess; its rule is in the store, and the rows of the rules on the way.  A negative status otherwise */
 static int find(occ_t *o, const uint8_t *b, int L)
 {
     int T = tmax(b, L), node = 0;
@@ -524,7 +555,7 @@ static int find(occ_t *o, const uint8_t *b, int L)
         int c = b[i];
         if (i == T - 1) c = o->k == 1 ? 1 : (c ? c : 2);
         int ch = o->nd[node].child[c];
-        if (!ch || !o->nd[ch].T) { ch = make_rule(o, node, c); if (ch < 0) return ch; }
+        if (!ch || !(i ? has_rows(o, o->nd + ch) : o->nd[ch].T != NULL)) { ch = make_rule(o, node, c); if (ch < 0) return ch; }
         node = ch;
     }
     return node;
@@ -532,12 +563,12 @@ static int find(occ_t *o, const uint8_t *b, int L)
 
 int pydyn_occ_find(occ_t *o, const uint8_t *b, int L) { trim(o, 0); return find(o, b, L); }
 
-/* y = c + T x for T by columns */
+/* y = c + T x for T by columns (leading dimension ld) */
 CLONES
-static void affine(int n, int m, const double *T, const double *c, const double *x, double *restrict y)
+static void affine(int n, int ld, int m, const double *T, const double *c, const double *x, double *restrict y)
 {
     for (int i = 0; i < n; i++) y[i] = c[i];
-    for (int j = 0; j < m; j++) { const double b = x[j], *t = T + j * n; for (int i = 0; i < n; i++) y[i] += t[i] * b; }
+    for (int j = 0; j < m; j++) { const double b = x[j], *t = T + j * ld; for (int i = 0; i < n; i++) y[i] += t[i] * b; }
 }
 
 /* y = T x + c (+ R u): the first period of a rule, all variables */
@@ -553,7 +584,7 @@ static void first_period(const occ_t *o, const node_t *v, const double *x, const
     }
     double a[256];
     for (int j = 0; j < m; j++) a[j] = x[o->s[j]];
-    affine(n, m, v->T, v->c, a, y);
+    affine(n, n, m, v->T, v->c, a, y);
     if (u) for (int j = 0; j < nx; j++) if (u[j] != 0.0) for (int i = 0; i < n; i++) y[i] += v->R[i * nx + j] * u[j];
 }
 
@@ -583,13 +614,13 @@ static void path(occ_t *o, int node, const double *x, const double *u, int L)
         return;
     }
     double a[256], b[2 * 256];
-    const int nx = o->nx, nq = o->nq;
+    const int nx = o->nx, nq = o->np;
     for (int j = 0; j < m; j++) a[j] = x[o->s[j]];
     int t = 0;
     for (; t < L; t++) {
         const node_t *v = o->nd + node;
         if (t && v->parent < 0) break;
-        affine(nq, m, v->Tq, v->cq, a, b);
+        affine(nq, o->nq, m, v->Tq, v->cq, a, b);
         if (!t) for (int j = 0; j < nx; j++) if (u[j] != 0.0) for (int i = 0; i < nq; i++) b[i] += v->R[o->q[i] * nx + j] * u[j];
         for (int i = 0; i < c; i++) out[i * cap + t] = b[m + i] + o->ys[o->cv[i]];
         memcpy(a, b, sizeof(double) * (size_t)m);
@@ -1558,6 +1589,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
             break;
         }
     }
+    if ((st = ensure(o, next_node(o, q->node))) < 0) return st;
     first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
     first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
     if (again) {
