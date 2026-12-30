@@ -148,7 +148,8 @@ def exact_linear(theta, Y, Qs, Q):
 
 
 def test_trends_and_shock_variances_of_the_mod_file(model):
-    """The slopes depend on an estimated parameter.  The first period's variance counts, unlike in Dynare's Kalman filter."""
+    """The slopes depend on an estimated parameter.  The first period's variance counts, unlike in Dynare's Kalman filter
+    (heteroskedastic-first-period)."""
     th, Y = THETA[LINEAR], data(seed=1)
     m = model(LINEAR + HET + TREND)
     Q = np.diag([0.02 ** 2, 0.01 ** 2])
@@ -161,7 +162,11 @@ def test_trends_and_shock_variances_of_the_mod_file(model):
     for name in ("nlkf", "gf"):
         assert nonlinear(m, Z, filter_algorithm=name, heteroskedastic_filter=True).log_likelihood(th) == pytest.approx(exact, abs=1e-6)
     assert nonlinear(m, Z).log_likelihood(th) == pytest.approx(exact_linear(th, Y, None, Q), abs=1e-6)
-    kalman = Estimation(m, columns(Z), heteroskedastic_filter=True).log_likelihood(th)
+    kf = Estimation(m, columns(Z), heteroskedastic_filter=True)
+    assert kf.log_likelihood(th) == pytest.approx(exact, abs=1e-6)
+    m._replicate_dynare_bugs = True
+    kalman = kf.log_likelihood(th)
+    m._replicate_dynare_bugs = False
     assert kalman == pytest.approx(exact_linear(th, Y, [Q] + Qs[1:], Q), abs=1e-6)
     assert abs(kalman - exact) > 0.01
     enkf = nonlinear(m, Z, filter_algorithm="enkf", enkf_members=2000, heteroskedastic_filter=True).log_likelihood(th)
@@ -170,7 +175,7 @@ def test_trends_and_shock_variances_of_the_mod_file(model):
 
 def test_first_obs_counts_periods_and_trends_from_the_file(model):
     th, Y = THETA[LINEAR], data(seed=1, trend=(0.004, 0.003))
-    m = model(LINEAR + HET.replace("1:4 16:25; scales 3 2", "16:25; scales 2") + TREND)
+    m = model(LINEAR + HET + TREND)
     kw = dict(first_obs=8, nobs=25, heteroskedastic_filter=True)
     a = Estimation(m, columns(Y), **kw).log_likelihood(th)
     assert nonlinear(m, Y, **kw).log_likelihood(th) == pytest.approx(a, abs=1e-5)
@@ -286,7 +291,7 @@ def test_ensemble_smoother(model):
     """On a linear model: the Kalman smoother with the same options."""
     from pydyn.smoother import smooth
     th, Y = THETA[LINEAR], data(seed=3, trend=(0.004, 0.003))
-    m = model(LINEAR + HET.replace("1:4 16:25; scales 3 2", "16:25; scales 2") + TREND)
+    m = model(LINEAR + HET + TREND)
     exact = smooth(m, estimation=Estimation(m, columns(Y), heteroskedastic_filter=True), theta=th, data=columns(Y))
     U = np.column_stack([exact.SmoothedShocks[v] for v in m.exo_names])
     for expectations in ("normal", "permanent"):
@@ -302,7 +307,7 @@ def test_ensemble_smoother(model):
 
 def test_mode_and_chain(model):
     """Linear model: the estimates of the ordinary Kalman filter with the same options."""
-    m = model(LINEAR + HET.replace("1:4 16:25; scales 3 2", "16:25; scales 2") + TREND)
+    m = model(LINEAR + HET + TREND)
     Y = data(seed=3, trend=(0.004, 0.003))
     kw = dict(heteroskedastic_filter=True, endogenous_prior=True)
     a, b = Estimation(m, columns(Y), **kw), nonlinear(m, Y, **kw)
@@ -327,13 +332,13 @@ def test_online_sampler_uses_the_variances_of_the_period(model):
     from pydyn.online import online_filter
     Y = growth_data()
     het = GROWTH + f"heteroskedastic_shocks; var e; periods 1:{T}; scales 8; end;\n"
-    kw = dict(nonlinear_filter_initialization=3, initial_state_prior_std=1e-4, nobs=12)
+    kw = dict(nonlinear_filter_initialization=3, initial_state_prior_std=1e-4, nobs=5)
     p = {}
     for x in ("permanent", "normal"):
         e = nonlinear(model(het), Y, heteroskedastic_filter=True, heteroskedastic_expectations=x, **kw)
-        p[x] = online_filter(e, e.x0, dict(particles=30)).particles
+        p[x] = online_filter(e, e.x0, dict(particles=200)).particles
     e = nonlinear(model(GROWTH.replace("var e; stderr 0.02", "var e; stderr 0.16")), Y, **kw)
-    np.testing.assert_allclose(p["permanent"], online_filter(e, e.x0, dict(particles=30)).particles, atol=1e-9)
+    np.testing.assert_allclose(p["permanent"], online_filter(e, e.x0, dict(particles=200)).particles, atol=1e-9)
     assert not np.allclose(p["permanent"], p["normal"], atol=1e-9)
 
 

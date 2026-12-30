@@ -18,6 +18,9 @@ DATA = Path(__file__).resolve().parent / "data" / "online"
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
+MORE = [("'particles',120", "'particles',1000"), ("sub_draws=120", "sub_draws=1000")]         # 120 particles collapse when the kernel's variance is never frozen
+
+
 def setup(tmp_path, name, edit=()):
     for f in ("dat.csv", f"{name}.mod"):
         shutil.copy(DATA / name / f, tmp_path)
@@ -89,7 +92,7 @@ def test_pruned_states(tmp_path, monkeypatch, rep):
 
 @pytest.mark.parametrize("rep", [False, True])
 def test_student_weights(tmp_path, rep):
-    assert "online-student-weights" in reached(setup(tmp_path, "l1"), rep)
+    assert "online-student-weights" in reached(setup(tmp_path, "l1", [] if rep else MORE), rep)
     assert np.array_equal(particles(tmp_path / "l1" / "online"), particles(DATA / "l1")) == rep
 
 
@@ -103,7 +106,7 @@ def test_the_kernel_variance_is_never_frozen(tmp_path, monkeypatch, rep):
         return real(A, what)
 
     monkeypatch.setattr(online, "_chol_lower", spy)
-    assert "online-resampling-threshold" in reached(setup(tmp_path, "l1"), rep)
+    assert "online-resampling-threshold" in reached(setup(tmp_path, "l1", [] if rep else MORE), rep)
     assert (len(seen) < 30) == rep                                            # recomputed in each of the 30 periods, or not
 
 
@@ -116,6 +119,52 @@ def test_collapsed_particles_say_what_to_do(tmp_path, monkeypatch):
     monkeypatch.setattr(online, "_chol_lower", fail)
     with pytest.raises(pydyn.results.ResultsError, match="positive definite.*collapsed"):
         run(setup(tmp_path, "l1"), replicate_dynare_bugs=False)
+
+
+def filtered(tmp_path, rep, N, seed, edit=(), **kw):
+    """The filter itself: its result or its error, and the advice it gave."""
+    from pydyn.octave_rng import OctaveRandom
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        m = pydyn.Model(pydyn.run_preprocessor(setup(tmp_path, "l1", edit)))
+        m._replicate_dynare_bugs = rep
+        est = Estimation(m, data=str(tmp_path / "dat.csv"), **kw)
+        try:
+            out = online.online_filter(est, est.x0, dict(particles=N), rng=OctaveRandom(seed))
+        except online.OnlineError as exc:
+            out = exc
+    return out, [str(x.message) for x in w if x.category is online.OnlineSpreadAdvice], est
+
+
+def test_collapse_stops_the_run_and_a_thin_cloud_gives_advice(tmp_path):
+    """Seeds of l1 with 120 particles: one collapses, one goes on although a few particles had all the weight."""
+    out, _, _ = filtered(tmp_path, False, 120, 0)
+    assert isinstance(out, online.OnlineError) and "one millionth" in str(out) and "Use more particles, or another sampler" in str(out)
+    out, said, _ = filtered(tmp_path, True, 120, 0)             # Dynare has no such check
+    assert out.particles.shape == (120, 4)
+    out, said, _ = filtered(tmp_path, False, 120, 2)
+    assert len(said) == 1 and "not above the number of parameters (4)" in said[0] and "docs/ONLINE.md" in said[0]
+    assert np.all(out.std_trajectory[:, -1] > online.COLLAPSED * out.std_trajectory[:, 0])
+
+
+@pytest.mark.parametrize("endogenous", [False, True])
+def test_a_good_cloud_gives_neither(tmp_path, endogenous):
+    """Larger measurement errors; also with the prior's own weights on the first cloud, and with fixed parameters beside the estimated ones."""
+    edit = [("var y; stderr 0.1; var pi; stderr 0.1", "var y; stderr 0.8; var pi; stderr 0.8"), ("stderr u, 0.3, uniform_pdf, , , 0.05, 1;\n", "")]
+    out, said, est = filtered(tmp_path, False, 1500, 0, edit, endogenous_prior=endogenous)
+    assert out.particles.shape == (1500, 3) and not said
+    assert np.all(out.std_trajectory > 0.02 * out.std_trajectory[:, :1])
+
+
+def test_the_check_at_the_end_of_the_sample():
+    names, prior = ["a", "b"], np.array([1.0, 0.0])
+    online._check_cloud(names, np.array([1.1e-6, 0.0]), prior, 50, 9, False)          # b does not move in the prior either
+    online._check_cloud(names, np.array([0.0, 0.0]), prior, 50, 9, True)
+    for bad in (1e-6, 0.0, np.nan):
+        with pytest.raises(online.OnlineError, match="period 10 .* of a "):
+            online._check_cloud(names, np.array([bad, 0.0]), prior, 50, 9, False)
+    with pytest.warns(online.OnlineSpreadAdvice):
+        online._check_cloud(names, prior, prior, 2.0, 9, False)
 
 
 def test_percentile_index(tmp_path):

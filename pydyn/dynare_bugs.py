@@ -261,6 +261,15 @@ _LIST = [
     _b("redux-heteroskedastic",
        "smoother_redux with heteroskedastic_filter rebuilds the variables that are neither states nor observed with the shock variances of "
        "the first period (updated values, smoothed state uncertainty) and leaves their variances several steps ahead at zero"),
+    _b("heteroskedastic-first-period",
+       "heteroskedastic_shocks for the first period: the covariance of the first prediction has the ordinary shock variances (dsge_likelihood.m, "
+       "DsgeSmoother.m), while the smoothed shocks of that period take the changed ones"),
+    _b("heteroskedastic-filter-ignored",
+       "heteroskedastic_filter with conditional_likelihood or OccBin's inversion filter: the density of the shocks takes the ordinary variances in "
+       "every period (dsge_conditional_likelihood_1.m, IVF_posterior.m), without a message; the same with dsge_var, which pydyn refuses"),
+    _b("redux-filter-initial-state",
+       "smoother_redux with filter_initial_state (or a known initial state): variables that are neither states nor observed and depend on lagged "
+       "states lose the initial value in the first period, in the updated and in the smoothed values"),
     _b("redux-updated-after-missing-period",
        "smoother_redux: in the period after one without any observation, the updated values of variables that depend on lagged states only "
        "take a wrong matrix (missing_DiffuseKalmanSmootherH1_Z.m: L(:,:,t) for L(:,:,st))"),
@@ -683,8 +692,8 @@ _LIST = [
        "bgp.write prints the parameters into bgpfun.m with 12 decimals, so the balanced growth check gets them rounded (a "
        "parameter below 5e-13 as 0)"),
     _b("dime-posterior-mean-divisor",
-       "DIME: oo_.posterior.metropolis.mean and .Variance, and the posterior mean used afterwards, are divided by the number of "
-       "parameters instead of the number of draws"),
+       "DIME: oo_.posterior.metropolis.mean and .Variance are divided by the number of parameters instead of the number of draws "
+       "(oo_.posterior_mean and what is computed at the posterior mean are right)"),
     _b("dime-initial-log-posterior",
        "DIME: the chains start with their log likelihood as the log posterior (the log prior is missing until a chain moves)"),
     _b("dime-logpost-index",
@@ -788,6 +797,30 @@ _LIST = [
     _b("plot-decomposition-forgets-dates",
        "plot_shock_decomposition and initial_condition_decomposition forget the dates of the data that shock_decomposition shows: they number "
        "the periods from 1, and type=aoa takes the sample to start in a first quarter"),
+    _b("forecast-decomposition-list",
+       "shock_decomposition(forecast_type=...) takes the forecast of the variables in its list only: the others, and the auxiliary variables, "
+       "get a forecast of zero, and their initial values the opposite of the shocks"),
+    _b("forecast-decomposition-loglinear",
+       "with loglinear, shock_decomposition(forecast_type=...) subtracts the steady state in levels from a forecast in logs: the difference goes "
+       "to the initial values"),
+    _b("forecast-decomposition-trend",
+       "shock_decomposition(forecast_type=...) after an estimation: its forecasts hold the observation trends and, with prefilter, the mean of "
+       "the data, which the smoothed variables of the decomposition do not: they go to the initial values"),
+    _b("conditional-decomposition-all-shocks",
+       "shock_decomposition(forecast_type=conditional) stops unless controlled_varexo names every shock of the model"),
+    _b("forecast-decomposition-line",
+       "the red line of shock_decomposition(forecast_type=...) stands one period late for an unconditional forecast, and outside the figure when "
+       "the axis shows dates"),
+    _b("smoother2histval-observation-trends",
+       "smoother2histval takes the observation trends into the starting values of the model's variables: a forecast from them does not continue "
+       "the sample"),
+    _b("smoother2histval-prefilter",
+       "with prefilter, smoother2histval puts the mean of the data into the starting values of the observed variables, where the model has its "
+       "steady state. Without it, forecasts from these starting values are in the units of the model, without the mean of the data; "
+       "estimation(forecast=...) gives forecasts at the level of the data"),
+    _b("csv-empty-cells-octave",
+       "under Octave, Dynare reads empty cells of a .csv data file as zeros, without a message; noted only, pydyn reads them as missing",
+       noted=True),
     _b("initval-decomposition-label",
        "initial_condition_decomposition calls its last band, the contribution of all shocks, 'Initial values'"),
     _b("initval-decomposition-file-names",

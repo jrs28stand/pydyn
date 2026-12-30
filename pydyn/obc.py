@@ -37,6 +37,12 @@ __all__ = ["OBCError", "OBCClassError", "ConstraintObject", "NewsOBC", "RegimeOB
            "solve_active_set", "m_diagnostics", "verify_lcp"]
 
 
+def text_only(exc):
+    """An error that is kept in a variable: without the frames, which would hold the variable, and with it the whole model, in a cycle."""
+    exc.__traceback__ = exc.__context__ = exc.__cause__ = None
+    return exc
+
+
 class OBCError(Exception):
     """Failure of a news-shock solve. ``status`` is 'no_solution', 'horizon_too_short' or 'not_converged';
     ``period`` is the 1-based shock period."""

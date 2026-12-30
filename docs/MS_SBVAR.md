@@ -113,7 +113,7 @@ Sections of [DYNARE_BUGS.md](DYNARE_BUGS.md); `replicate_dynare_bugs=True` gives
 | [`ms-restrictions-variable-order`](DYNARE_BUGS.md#dynare-bug-ms-restrictions-variable-order) | `svar_identification`: restrictions numbered in another order than the data |
 | [`ms-labels-variable-order`](DYNARE_BUGS.md#dynare-bug-ms-labels-variable-order) | MS-SBVAR figures: series named in another order |
 | [`ms-mdd-negative`](DYNARE_BUGS.md#dynare-bug-ms-mdd-negative) | `ms_compute_mdd`: negative log density read as -1 |
-| [`ms-oo-replaced`](DYNARE_BUGS.md#dynare-bug-ms-oo-replaced) | MS-SBVAR commands replace `oo_.ms`: stored log densities are lost (warns only then; `maxparams` is kept without a warning) |
+| [`ms-oo-replaced`](DYNARE_BUGS.md#dynare-bug-ms-oo-replaced) | MS-SBVAR commands replace `oo_.ms`: stored log densities are lost (warns only then; `maxparams` is kept without a warning). A new `ms_estimation` drops them in both modes |
 | [`ms-mean-center-ignored`](DYNARE_BUGS.md#dynare-bug-ms-mean-center-ignored) | `ms_compute_mdd(use_mean_center)` ignored |
 | [`ms-simulation-tag-ignored`](DYNARE_BUGS.md#dynare-bug-ms-simulation-tag-ignored) | `simulation_file_tag` ignored |
 | [`ms-mdd-output-tag`](DYNARE_BUGS.md#dynare-bug-ms-mdd-output-tag) | `ms_compute_mdd(output_file_tag)` |

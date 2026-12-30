@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import weakref
 
 import numpy as np
 
@@ -207,7 +208,7 @@ class Search:
 
     def __init__(self, loc, L):
         h, k = loc.h, loc.k
-        self.loc, self.L = loc, L
+        self._loc, self.L = weakref.ref(loc), L                     # (loc keeps this object: no cycle, the memory goes with loc)
         n, ns = loc.tr.n, len(h.ist)
         self.two = h.order == 2
         if loc.regime:
@@ -259,6 +260,10 @@ class Search:
                 Kf = path(K.reshape(ns, k, nr)).reshape(ns, k * nd)
         self.arrays = [np.ascontiguousarray(x, float) for x in (G, G.T, const, lin, K, K.T, Gft, d0, linf, Kf, Hf)] + [np.ascontiguousarray(row0, np.int32)]
         self.inp = _Inputs(self.used.size, ns, len(self.arrays[-1]), nd, None, None, None, *[x.ctypes.data for x in self.arrays])
+
+    @property
+    def loc(self):
+        return self._loc()
 
     def _particles(self):
         """The inputs of the particles given to ``_Local.prepare`` (in ``self.inp``), and their (oc, OL); OL without a dimension for the particles

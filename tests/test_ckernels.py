@@ -198,6 +198,7 @@ def test_conditional_likelihood_matches_python(octave):
     E = estimation.Estimation.__new__(estimation.Estimation)
     E._groups = {"cn": [], "cx": []}
     E.missing = False
+    E.options = {"heteroskedastic_filter": False}
 
     def run(*args):
         try:

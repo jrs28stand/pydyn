@@ -307,6 +307,26 @@ class OccbinEstimation(Estimation):
             self._het_key = key
         return heteroskedastic.qvec(Q, *self._het_arrays)
 
+    def _ivf_variances(self, Q):
+        """The inversion filter's :meth:`_qvec`: None too where nothing changes and with ``replicate_dynare_bugs``."""
+        Qv = self._qvec(Q)
+        if Qv is None:
+            return None
+        from . import heteroskedastic
+        m, used = self.model, np.asarray(self.ivf_mapping, int)
+        outside = [i for i in range(Q.shape[0]) if i not in used and np.any(Qv[i, i, :self.nobs] > 0)]
+        replicate = bool(getattr(m, "_replicate_dynare_bugs", False))
+        if outside and not replicate:
+            raise EstimationError(f"IVF-filter: heteroskedastic_shocks gives {m.exo_names[outside[0]]} a variance in some periods, but the shock has none in "
+                                  "the shocks block, so that the inversion filter does not use it. It needs the same shocks in every period, one "
+                                  "for each observed series: use the piecewise Kalman filter")
+        observed = np.zeros((self.nobs, Q.shape[0]), bool)
+        observed[:, used] = ~np.isnan(self.data)
+        try:
+            return heteroskedastic.densities_by_period(Q, Qv, replicate, m, m.exo_names, int(self.options["presample"]), observed)
+        except ValueError as exc:
+            raise EstimationError(f"IVF-filter: {exc}") from None
+
     def _observations(self, ob):
         """Data minus the steady state (and trends) of the observed variables, (pp x T)."""
         Y = self.data.T - ob.ys[self._obs_decl][:, None]
@@ -415,9 +435,10 @@ class OccbinEstimation(Estimation):
                 extra = f"; news solver: {ivf.failure_info['primary']} ({ivf.failure_info['advice']})" if ivf.failure_info else ""
                 raise _Rejected(f"inversion filter failed in period {ivf.error_period} (info {ivf.error_code}){extra}",
                                 ivf.error_code, 1000.0)
+            Qv = self._ivf_variances(Q)
             try:
                 like, lik = _of.inversion_filter_loglik(ivf, self.data, self._obs_decl, Q, self.ivf_mapping,
-                                                        int(self.options["presample"]))
+                                                        int(self.options["presample"]), Qv)
             except ValueError as exc:
                 raise _Rejected(f"inversion filter likelihood (info {exc.args[0]})", exc.args[0], 1000.0) from None
             ivf.LIK, ivf.lik = like, lik

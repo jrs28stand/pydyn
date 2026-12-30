@@ -78,17 +78,33 @@ def occbin_problem(est, theta):
     return trans, Y, H, Q, ob_t
 
 
+def shock_path(est, Q):
+    """``[Q_1, ..., Q_T]``: the shocks' covariance matrix of every period with ``heteroskedastic_filter`` (equal ones are one object), or None.
+    The decision rules, and the distribution of the state before the sample, stay those of the ordinary variances ``Q``."""
+    if not est.options["heteroskedastic_filter"]:
+        return None
+    from .nonlinear_options import shock_path as path
+    est._qvec(Q)                                                              # (reads the blocks into est._het_arrays)
+    values, scales = est._het_arrays
+    return path(np.asarray(Q, float), (values[:, :est.nobs], scales[:, :est.nobs]))
+
+
 def run(est, theta, store=False, means=True):
     """The ensemble filter at ``theta``: an :class:`pydyn.enkf.EnKFResult` (with ``.transition`` and ``.occbin``).
     Raises ``_Rejected`` where the likelihood is not defined.  ``means=False``: see ``enkf_filter``."""
     from .obc import OBCError
     trans, Y, H, Q, ob = occbin_problem(est, theta)
     rows = trans.obs_rows_of(est._obs_decl)
+    Qs = shock_path(est, Q)
+    path = None
+    if Qs is not None:
+        pairs = {id(x): (trans, x) for x in Qs}
+        path = [pairs[id(x)] for x in Qs]
     try:
         if hasattr(trans, "eng"):
             trans.eng.reset_counts()
         res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
-                              presample=int(est.options["presample"]), store=store, obs_rows=rows, means=means)
+                              presample=int(est.options["presample"]), store=store, obs_rows=rows, means=means, path=path)
         if hasattr(trans, "eng"):
             trans.eng.check_drops()
     except _en.EnKFError as exc:

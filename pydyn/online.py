@@ -23,7 +23,7 @@ from . import nonlinear_filters as nlf
 from . import nonlinear_options as nlo
 from .nonlinear_filters_corrected import _first_stage_scale, semidefinite_root, student_log_density
 from . import reflapack as _rl
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, scoped, warn_outer
 from .octave_rng import OctaveRandom
 
 class _Kept(dict):
@@ -47,6 +47,28 @@ _LOG3PI = math.log(3 * math.pi)
 
 class OnlineError(Exception):
     pass
+
+
+class OnlineSpreadAdvice(UserWarning):
+    """Advice, not a fault of Dynare: the particles carry too little information for the spread that the online sampler reports."""
+
+
+#: the run stops once the standard deviation of a parameter over the particles is not above this share of its value in the prior cloud
+COLLAPSED = 1e-6
+_ADVICE = "Use more particles, or another sampler (docs/ONLINE.md, \"When the particles collapse\")"
+
+
+def _check_cloud(names, std, prior_std, neff, t, rep):
+    """After period ``t`` (from 0): stop if the cloud of a parameter has shrunk to a point; advice if the effective number of particles is
+    not above the number of parameters (their weighted covariance is then singular, or nearly)."""
+    if not rep:
+        for k in np.flatnonzero((prior_std > 0) & ~(std > COLLAPSED * prior_std)):
+            raise OnlineError(f"online: after period {t + 1} the standard deviation of {names[k]} over the particles is {std[k]:.2g}, less than "
+                              f"one millionth of the {prior_std[k]:.2g} at the start: the particles have collapsed to (almost) one point. {_ADVICE}")
+    if not neff > len(names):
+        warn_outer(f"online: in period {t + 1} the effective number of particles is {neff:.1f}, not above the number of parameters ({len(names)}). "
+                   f"The standard deviations and intervals of this run are unreliable, usually far too small. {_ADVICE}. The run goes on.",
+                   OnlineSpreadAdvice, stacklevel=3, key="spread")
 
 
 @dataclass
@@ -348,6 +370,7 @@ def _kitagawa(w, noise):
     return kitagawa(w, noise)
 
 
+@scoped
 def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5, verbose=False, on_period=None,
                   initialization=None):
     """Run the filter on the data of ``est`` (an :class:`~pydyn.estimation.Estimation` at order 1, a
@@ -414,6 +437,8 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                 xparam[:, i] = cand
                 break
 
+    prior_std = xparam.std(axis=1)                    # (rounding leaves a little where all draws are equal)
+    prior_std[prior_std <= 1e-12 * np.abs(xparam).max(axis=1)] = 0.0
     weights = np.ones(N) / N
     if ext.endogenous_prior:                  # the particles come from the declared prior: weighted by the endogenous one
         lw = np.array([est._endogenous_prior(xparam[:, i]) for i in range(N)])
@@ -445,8 +470,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                 try:
                     chol_sigma = _chol_lower(b2 * sigma, "the covariance of the parameter particles")
                 except OnlineError as exc:
-                    raise OnlineError(f"{exc}: in period {t + 1} the particles have collapsed to (almost) one point. Use more particles, "
-                                      "or another sampler (docs/ONLINE.md, \"When the particles collapse\")") from None
+                    raise OnlineError(f"{exc}: in period {t + 1} the particles have collapsed to (almost) one point. {_ADVICE}") from None
             fore = ((1 - a) * m_bar)[:, None] + a * xparam
             squared = dynare_bug("online-student-weights", rep, model)
             tau = np.zeros(N) if squared else np.full(N, -np.inf)          # corrected: in logarithms
@@ -570,6 +594,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
                     for arr, p in ((lo_t, 0.025), (med_t, 0.5), (up_t, 0.975)):
                         j = int(np.searchsorted(cw, p, side="left"))
                         arr[k, t] = v[j] if j < N else 0.0
+            _check_cloud(est.names, std_t[:, t], prior_std, 1 / ww, t, rep)
             if t == T - 1:
                 param = xparam.copy() if second else xparam[:, _kitagawa(weights, float(r.rand()))]
             history.append(xparam.copy())

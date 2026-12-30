@@ -80,6 +80,7 @@ def test_estimation_with_the_data_command(tmp_path, v):
     for f in ("est_dated.mod", "est_nk_dated.csv"):
         shutil.copy(REF / f, tmp_path)
     m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "est_dated.mod", extra_args=(f"-DVARIANT={v}",)))
+    m._replicate_dynare_bugs = True             # the variances of the first period are changed (heteroskedastic-first-period)
     assert "estimation_data" not in m.unhandled_statements
     r = loadmat(REF / f"est_dated_v{v}.mat", squeeze_me=True)
     with warnings.catch_warnings():

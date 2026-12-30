@@ -394,6 +394,11 @@ def test_mdd(tmp_path):
     assert float(r.oo_["ms"]["mueller_log_mdd"]) == file[0] and np.size(r.oo_["ms"]["maxparams"]) > 10
     r.ms_command("ms_compute_mdd", proposal_draws=500, use_mean_center=True)
     mean = float(r.oo_["ms"]["mueller_log_mdd"])
+    # a new estimation: the densities of the earlier one go, as in Dynare, without a warning
+    options = dict(datafile="ms100", freq=4, initial_year=1959, final_year=1975, nlags=1, max_repeated_optimization_runs=0, max_number_of_stages=0)
+    _, ids = warned(lambda: r.ms_command("ms_estimation", **options))
+    assert "ms-oo-replaced" not in ids and "mueller_log_mdd" not in r.oo_["ms"] and "bridged_log_mdd" not in r.oo_["ms"]
+    assert np.size(r.oo_["ms"]["maxparams"]) > 10 and np.size(r.oo_["ms"]["A0"])
     assert mean != file[0] and abs(mean - file[0]) < 20
 
 

@@ -21,6 +21,7 @@ REF = Path(os.environ.get("PYDYN_REF", str(Path(__file__).resolve().parent.paren
 def same_order_of_sums(monkeypatch):
     """The order of the sums of the code these tests compare with (tests/test_occbin_kernel.py has the other order)."""
     monkeypatch.setenv("PYDYN_REGROUP", "0")
+    monkeypatch.setenv("PYDYN_OCCBIN_KERNEL", "0")            # the store of Occbin.rules; that of the compiled solver: tests/test_memory.py
 
 
 def _model(tmp, name):
@@ -85,5 +86,9 @@ def test_inversion_filter_identical_with_small_budget(tmp_path, cap_restore):
     assert sizes[0] == 0 and 0 < sizes[20000] < 200
 
 
-def test_default_budget_is_large():
-    assert Occbin.rule_memo_bytes >= 256 * 2 ** 20              # ordinary runs need at most ~15 MB (2,600 nodes)
+def test_default_limit(tmp_path, monkeypatch):
+    """Ordinary runs need at most ~15 MB (2,600 nodes)."""
+    ob = Occbin(_model(tmp_path, "obc_zlb2.mod"))
+    assert ob.memo_limit == 384 * 2 ** 20                                                # Octave mode
+    monkeypatch.setenv("PYDYN_REGROUP", "1")
+    assert ob.memo_limit == 128 * 2 ** 20

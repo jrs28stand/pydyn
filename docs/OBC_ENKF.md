@@ -227,6 +227,14 @@ Seconds per likelihood, one core, order 1 unless stated:
 For comparison: NKM piecewise Kalman 0.21, inversion 0.16; bf 0.09 and 0.14. The smoother at N=400 takes about 1.5 to 2.5
 times a likelihood. bf was slow partly because a batch with a failing member was split and solved again to find it (no longer in the default mode).
 
+## Shock variances that change (`heteroskedastic_shocks`, 30 December 2026)
+
+With the estimation option `heteroskedastic_filter` the shocks of period t are drawn with that period's covariance matrix, period 1 included;
+the density `obc_enkf_density = 'importance'` and the smoother use it too. The decision rules, the bound's expected duration and the ensemble before
+the sample keep the ordinary variances: the agents do not know that the variances change. A shock may be switched off for some periods. The
+compiled filter covers it. On a linear model the log likelihood differs from the Kalman filter's by as much as without the option
+(`tests/test_het_bound_filters.py`: up to 0.005 at order 1 and 0.03 at order 2 with 400 members).
+
 ## Known limits
 
 - Biased likelihood near a bound, and no member count cures it.

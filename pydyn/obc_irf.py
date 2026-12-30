@@ -24,7 +24,7 @@ from scipy.linalg import solve_discrete_lyapunov
 
 from . import obc_options as _op
 from . import reflapack as _rl
-from .obc import OBCError, _wedge_path, solve_active_set_batch
+from .obc import OBCError, _wedge_path, solve_active_set_batch, text_only
 from .obc_ho import HigherOrderNews
 
 #: values of ``obc_irf``
@@ -169,11 +169,14 @@ class Engine:
     failure_limit = np.inf
 
     def _failure(self, column, err):
-        if self.failures is None:
+        if self.failures is not None:
+            self.failures[int(column)] = text_only(err)
+            if len(self.failures) <= self.failure_limit:
+                return
+        try:
             raise err
-        self.failures[int(column)] = err
-        if len(self.failures) > self.failure_limit:
-            raise err
+        finally:
+            del err                                               # (its frames hold this one: a cycle otherwise)
 
     def _solve_lcp(self, Q):
         h, nb = self.h, self.h.news
