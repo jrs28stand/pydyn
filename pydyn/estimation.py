@@ -99,7 +99,7 @@ from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel, heteroskedastic
 from . import options as _opt
-from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer, quiet_numerics
+from .dynare_bugs import dynare_bug, in_dynare_run, scoped as _scoped, warn_outer, quiet_numerics
 from .declared import is_skew
 from .model import ModelError, with_skewness
 from .perturbation import _solution as _pt_solution
@@ -1891,7 +1891,7 @@ class Estimation:
                                           opts["estimate_initial_states_endogenous_prior"]))))
             if opts["posterior_sampling_method"] == "slice" and not opts["prior_trunc"]:
                 opts["prior_trunc"] = 1e-10       # dynare_estimation_init.m: slice requires bounded support
-        if self.unsupported_options:
+        if self.unsupported_options and not in_dynare_run():       # pydyn.dynare() refuses or names each option itself
             _opt.warn_once(model, "Estimation does not act on these estimation options: "
                            + ", ".join(self.unsupported_options)
                            + " (smoothing and forecasts are separate calls or not available"

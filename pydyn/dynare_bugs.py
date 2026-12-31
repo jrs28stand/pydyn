@@ -1019,6 +1019,11 @@ _HOLDING: contextvars.ContextVar = contextvars.ContextVar("pydyn_quiet_numerics"
 _PASSED_REGISTRY: dict = {}         # Python's once-per-location rule, outside a run
 
 
+def in_dynare_run() -> bool:
+    """Whether the caller works for a run of :func:`pydyn.dynare` (or one of its once-per-run states), not for a user of the functions."""
+    return _CURRENT.get() is not None
+
+
 @contextlib.contextmanager
 def quiet_numerics():
     """Silence a block's numerical noise (RuntimeWarnings, singular-matrix messages) without swallowing what is meant for

@@ -171,7 +171,8 @@ def warn_unused(model, statement: str, honoured, what: str, extra=()) -> list:
     """Warn (once per model) about options of ``statement`` that ``what`` does not act on."""
     opts = dict(model.options.get(statement, {}))
     unused = sorted(k for k in opts if k not in set(honoured) | COSMETIC | set(extra))
-    if unused:
+    from .dynare_bugs import in_dynare_run
+    if unused and not in_dynare_run():                 # pydyn.dynare() refuses or names each option itself
         warn_once(model, f"{what} does not act on these {statement} options from the .mod file: "
                          f"{', '.join(unused)}", stacklevel=4)
     return unused
