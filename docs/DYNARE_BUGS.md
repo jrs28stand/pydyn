@@ -2756,6 +2756,51 @@ public member or variable!". In a loop that puts `c` into `ds` under several nam
 By default pydyn leaves `c` alone. `replicate_dynare_bugs=True` renames it. The warning comes only where the names differ and the user still has
 the series (not for `ds.v = c.log()`). Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, with Octave's results.
 
+<a id="dynare-bug-occbin-decomposition-reloads-datafile"></a>
+## `occbin.shock_decomposition` reads the data file again (`occbin-decomposition-reloads-datafile`, noted only)
+
+`+occbin/shock_decomposition.m` (line 105) runs `load(options_.datafile, 'T')` to date the periods with a variable `T`. The estimation and
+`calib_smoother` read `datafile=bdat` from `bdat.m`, `bdat.csv` or an Excel file; `load` finds only a `.mat` file under that name, and stops:
+"load: unable to find file bdat". The decomposition itself does not need the file. pydyn takes `T` where it can read it; otherwise the sample
+starts in 0Q1, as in Dynare without a `T`, and pydyn prints a line. Ruled by Jacob on 31 December 2026.
+
+<a id="dynare-bug-occbin-posterior-forecast-horizon"></a>
+## Forecasts of an OccBin model from the draws of a chain (`occbin-posterior-forecast-horizon`)
+
+With `forecast=N` and a chain, `prior_posterior_statistics_core.m` (lines 421 to 470) calls `occbin.forecast` for each draw of a model with
+`occbin_constraints`. Three things go wrong there:
+
+- the horizon is written as 8. With another one the next line adds matrices of different size: "operator +: nonconformant arguments (op1 is
+  9x3, op2 is 5x3)", after the mode search and the chains;
+- the smoothed variables of the last period go in as deviations from the steady state, and `occbin.forecast` subtracts the steady state from them: the
+  forecast starts at the wrong point, off by the steady state;
+- `occbin.forecast` returns levels, and the steady state is added to them once more.
+
+The last two do not show in a model whose steady state is zero. By default pydyn takes the horizon that is asked for, starts from the smoothed
+state, and adds the steady state once. A draw for which the bound has no solution is left out, with a warning that counts them.
+`replicate_dynare_bugs=True` gives Dynare's numbers with `forecast=8`, and stops for another horizon, before the search. Example (interest rate with a
+steady state of 0.03 and a floor of 0.02, `tests/data/review/bounds/pfss`): the mean forecast of the first period is 0.05 in Dynare and 0.02,
+the floor, in pydyn. `loglinear` and, where the observed variables have a mean, `prefilter` are refused with OccBin, as in Dynare; observation trends and
+measurement errors are added as Dynare adds them. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, with Octave's numbers.
+
+<a id="dynare-bug-occbin-conditional-forecast-estimated-parameters"></a>
+## `conditional_forecast` after the estimation of an OccBin model (`occbin-conditional-forecast-estimated-parameters`, noted only)
+
+`conditional_forecast` with `parameter_set=posterior_mode` (or another estimated one) starts from the smoothed state at the end of the sample.
+`+conditional_forecasts/run.m` calls `DsgeSmoother.m` for it. For a model with `occbin_constraints` that function expects the regimes that
+`occbin.DSGE_smoother` hands it, and stops: "occbin_(7): out of bound 6". pydyn takes the state from OccBin's smoother. The
+forecast itself is linear, as at the calibration: it uses the rules of the reference regime and leaves the bound out, which pydyn says once. It is
+the forecast that Dynare gives with `parameter_set=calibration` at the same parameters, after `smoother2histval`. Ruled by Jacob on 31 December
+2026; `tests/test_rulings_31dec.py`.
+
+<a id="dynare-bug-occbin-forecast-partial-shocks"></a>
+## `occbin.forecast` after surprise shocks of some shocks (`occbin-forecast-partial-shocks`, noted only)
+
+`occbin_setup` keeps in `options_.occbin.simul.exo_pos` which shocks the `shocks(surprise)` block names. Without replications `+occbin/forecast.m`
+gives `occbin.solver` the paths of all shocks and leaves `exo_pos` as it is. If the block names only some of the model's shocks, Dynare stops:
+"=: nonconformant arguments (op1 is 1x1, op2 is 1x3)", whatever `SHOCKS0` holds. pydyn uses the paths of `SHOCKS0`, and zeros for the other shocks. The
+result is Dynare's after `options_.occbin.simul.exo_pos = 1:M_.exo_nbr;`. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`.
+
 <a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
 ## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)
 

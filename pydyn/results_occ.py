@@ -651,17 +651,11 @@ class OccbinMixin:
                             irfs[f][f"{v}_{m.exo_names[j]}_{sign}"] = R.col(h[f][:, i] - b[f][:, i])
         return [Struct(linear=irfs["linear"], piecewise=irfs["piecewise"])]
 
-    def fn_occbin_forecast(self, args, nargout):
-        """``[forecast, error_flag, yf] = occbin.forecast(options_, M_, dr, ys, exo_ys, exo_det_ys, horizon)`` for the
-        model of the .mod file at its current parameters."""
-        from .occbin_forecast import occbin_forecast, STATISTICS
+    def _occbin_forecast_options(self, opts, horizon):
+        """options_.occbin.forecast as (a function that reads one of its fields, the keywords of :func:`occbin_forecast`)."""
         R = _R()
         m = self.model
-        if len(args) != 7:
-            raise R.ResultsError("occbin.forecast needs seven arguments")
-        horizon = int(np.asarray(farr(args[6])).ravel()[0])
-        self.pull()
-        opts = args[0]
+        k = len(m.occbin_constraints)
         g = lambda k, d=None: (lambda v: d if v is None or (isinstance(v, np.ndarray) and v.size == 0) else R.py_value(v))(
             R.struct_get(opts, "occbin.forecast." + k))
         sh = R.struct_get(opts, "occbin.forecast.SHOCKS0")
@@ -683,10 +677,6 @@ class OccbinMixin:
             if len(sizes) == 1 and not sizes <= {1, horizon}:
                 raise MatlabError(f"=: nonconformant arguments (op1 is {horizon}x1, op2 is 1x{sizes.pop()}): options_.occbin.forecast."
                                   "SHOCKS0 must hold one value, or one for every period of the forecast, for each shock")
-        eh = np.asarray(farr(args[1]["endo_histval"]), float)
-        if eh.size == 0:
-            raise R.ResultsError("occbin.forecast: M_.endo_histval is empty (set the initial state first)")
-        k = len(m.occbin_constraints)
         saved = self.I.globals["options_"]
         self.set_global("options_", opts)
         try:
@@ -695,22 +685,32 @@ class OccbinMixin:
             self.I.globals["options_"] = saved
         for name in ("init", "init_regime", "init_binding_indicator"):       # forecast.m sets them itself
             sim.pop(name)
-        if g("replic", 0) == 0:
-            npos = _num(opts["occbin"]["simul"]["exo_pos"]).size
-            if npos != len(m.exo_names):
-                raise R.ResultsError(
-                    f"occbin.forecast: with replic = 0 Dynare's solver uses options_.occbin.simul.exo_pos left by occbin_setup "
-                    f"({npos} of {len(m.exo_names)} shocks) and stops with a size mismatch (a defect of +occbin/forecast.m)")
         fr = R.struct_get(opts, "occbin.forecast.frcst_regimes")
-        frcst = None if fr is None else _regimes(fr, k)
+        return g, dict(shocks=shocks, maxit=int(g("maxit", 30)), check_ahead_periods=int(g("check_ahead_periods", 30)),
+                       simul_options=sim, frcst_regimes=None if fr is None else _regimes(fr, k))
+
+    def fn_occbin_forecast(self, args, nargout):
+        """``[forecast, error_flag, yf] = occbin.forecast(options_, M_, dr, ys, exo_ys, exo_det_ys, horizon)`` for the
+        model of the .mod file at its current parameters."""
+        from .occbin_forecast import occbin_forecast, STATISTICS
+        R = _R()
+        m = self.model
+        if len(args) != 7:
+            raise R.ResultsError("occbin.forecast needs seven arguments")
+        horizon = int(np.asarray(farr(args[6])).ravel()[0])
+        self.pull()
+        opts = args[0]
+        k = len(m.occbin_constraints)
+        g, fo = self._occbin_forecast_options(opts, horizon)
+        eh = np.asarray(farr(args[1]["endo_histval"]), float)
+        if eh.size == 0:
+            raise R.ResultsError("occbin.forecast: M_.endo_histval is empty (set the initial state first)")
         ob = self._occbin_model("occbin.forecast")[0]
         with quiet_numerics():
-            fc = occbin_forecast(ob, horizon, eh.reshape(eh.shape[0], -1, order="F")[:, 0], shocks=shocks,
-                                 replic=int(g("replic", 0)), qmc=bool(g("qmc", 0)), maxit=int(g("maxit", 30)),
-                                 check_ahead_periods=int(g("check_ahead_periods", 30)),
+            fc = occbin_forecast(ob, horizon, eh.reshape(eh.shape[0], -1, order="F")[:, 0],
+                                 replic=int(g("replic", 0)), qmc=bool(g("qmc", 0)),
                                  conf_sig=float(R.py_value(R.struct_get(opts, "forecasts.conf_sig")) or 0.9),
-                                 sigma_e=np.asarray(farr(args[1]["Sigma_e"]), float), rng=self.rng,
-                                 simul_options=sim, frcst_regimes=frcst)
+                                 sigma_e=np.asarray(farr(args[1]["Sigma_e"]), float), rng=self.rng, **fo)
         if fc.replic == 0 and fc.error_flag:
             from .dynare_errors import get_error_message
             raise MatlabError("'forecast' undefined" if self.opt_flag("noprint") else get_error_message(int(fc.error_flag)))

@@ -46,6 +46,20 @@ _LIST = [
     _b("date-unary-shift-changes-operand",
        "+d and -d of a dates object (dates/uplus.m, uminus.m) move d itself, and everything that holds the same object, not only the "
        "result"),
+    _b("occbin-decomposition-reloads-datafile",
+       "occbin.shock_decomposition loads the data file again, for a variable T (shock_decomposition.m, line 105: load(options_.datafile, "
+       "'T')), and stops unless it is a .mat file; pydyn goes on, without a switch",
+       noted=True),
+    _b("occbin-posterior-forecast-horizon",
+       "forecasts of an OccBin model from the draws of a chain (prior_posterior_statistics_core.m): the horizon is always 8 (another one "
+       "stops the run), the start is off by the steady state, and the steady state is added a second time to the forecasts"),
+    _b("occbin-conditional-forecast-estimated-parameters",
+       "conditional_forecast at estimated parameters of a model with occbin_constraints: conditional_forecasts/run.m calls DsgeSmoother.m "
+       "without the regimes that it needs, and stops with an index out of bound; pydyn goes on, without a switch", noted=True),
+    _b("occbin-forecast-partial-shocks",
+       "occbin.forecast with replic = 0 after shocks(surprise) for only some of the model's shocks: forecast.m keeps their positions "
+       "(options_.occbin.simul.exo_pos) and gives solver.m the paths of all shocks, which stops with a size mismatch; pydyn goes on, "
+       "without a switch", noted=True),
     _b("dseries-assignment-renames-source",
        "ds{'v'} = c and ds.v = c (dseries/subsasgn.m) give the series c itself the name v"),
     _b("ident-one-parameter-first-row",

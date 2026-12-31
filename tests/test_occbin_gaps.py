@@ -237,13 +237,12 @@ def test_dynare_forecast_with_shared_stream(tmp_path):
         np.testing.assert_allclose(v[k], d[k] if k in d else getattr(o[k], "__array__", o[k]), atol=1e-13)
 
 
-def test_forecast_refuses_stale_exo_pos(tmp_path):
-    """Dynare's forecast.m (replic = 0) keeps options_.occbin.simul.exo_pos from occbin_solver and fails on the size
-    mismatch when the surprise shocks cover fewer shocks than the model has: refused here."""
+def test_forecast_runs_with_the_exo_pos_of_occbin_setup(tmp_path):
+    """Dynare's forecast.m (replic = 0) keeps options_.occbin.simul.exo_pos from occbin_setup and fails on the size mismatch when the surprise
+    shocks cover fewer shocks than the model has (occbin-forecast-partial-shocks, tests/test_rulings_31dec.py): pydyn runs."""
     src = (REF / "occ_forecast_fc1.mod").read_text().replace("values 0.01;", "values 0;")
     (tmp_path / "e.mod").write_text(src)
-    with pytest.raises(Exception, match="exo_pos"):
-        pydyn.dynare(tmp_path / "e.mod")
+    pydyn.dynare(tmp_path / "e.mod")
 
 
 def test_loglinear_refused_with_evidence(models):

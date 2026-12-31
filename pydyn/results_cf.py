@@ -123,8 +123,13 @@ class ConditionalForecastMixin:
                 raise R.ResultsError("MATLAB error in the .mod file: conditional_forecast: Conditional forecasting does "
                                      "not support the prefiltering option")
             self.pull()
-            kw.update(self._parameter_set(pset, "conditional_forecast"))
-            kw.pop("parameter_set")
+            if getattr(m, "occbin_constraints", None):
+                # DsgeSmoother.m stops without the regimes that occbin.DSGE_smoother gives it (occbin-conditional-forecast-estimated-
+                # parameters): the forecast starts from the end of OccBin's smoother, as at the calibration after smoother2histval
+                kw["smoothed"] = self._smoother_at(pset, "conditional_forecast", use="start from")
+            else:
+                kw.update(self._parameter_set(pset, "conditional_forecast"))
+                kw.pop("parameter_set")
         else:
             eh = self.M_.get("endo_histval")
             eh = None if eh is None else np.asarray(farr(eh), float)
@@ -133,9 +138,6 @@ class ConditionalForecastMixin:
             else:
                 kw["y0"] = "steady"
             self._cf_calibration_ready()
-        if pset != "calibration" and getattr(m, "occbin_constraints", None):
-            from .results_est import _CF_OCCBIN
-            raise R.ResultsError(f"conditional_forecast: {_CF_OCCBIN}")
         self._note_linear_forecast("conditional_forecast")
         try:
             with quiet_numerics(), linear_rules(m):                             # what conditional_forecast says gets out; numerical noise not

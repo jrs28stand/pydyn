@@ -686,7 +686,7 @@ def _stats(draws, names_idx, names, mh_conf_sig):
 @scoped
 def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_list=None, sub_draws=None,
                        mh_conf_sig=None, drop=None, rng=None, subsample_rng=None, keep_draws=False,
-                       smoothers=None, **smoother_options) -> PosteriorForecast:
+                       smoothers=None, piecewise=None, **smoother_options) -> PosteriorForecast:
     """Forecasts over posterior draws: the forecast branch of ``prior_posterior_statistics_core.m`` with the moments
     of ``pm3.m`` (``estimation(forecast=N, mh_replic=...)``; with ``params`` also draws from the prior).
 
@@ -701,11 +701,15 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
     measurement errors. Dynare draws the measurement errors as ``chol(H) * randn`` (upper factor), which has
     covariance ``chol(H) chol(H)'``: this is reproduced, and equals ``H`` only for a diagonal ``H`` (pydyn
     warns otherwise). ``horizon`` defaults to ``estimation(forecast=N)``; ``var_list`` to the variables listed
-    after ``estimation`` or all declared variables. ``smoothers``: a list of ready ``SmootherResult`` (one per draw)."""
+    after ``estimation`` or all declared variables. ``smoothers``: a list of ready ``SmootherResult`` (one per draw).
+    ``piecewise``: for a model with ``occbin_constraints``, a function of (parameters, smoother result, ``rng``) that gives the two
+    paths, (horizon + 1, n_endo) deviations from the steady state (:func:`pydyn.occbin_forecast.posterior_paths`); None for a draw
+    whose simulation fails (its forecasts are NaN)."""
     from . import smoother as _sm
     from . import posterior as _post
     model = estimation.model
-    _opt.refuse_occbin(model, "posterior_forecast")
+    if piecewise is None:
+        _opt.refuse_occbin(model, "posterior_forecast")
     if horizon is None:
         horizon = _options_forecast(model)
     if not horizon:
@@ -740,23 +744,28 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
             lambda qz: _sm.smooth(model, estimation=estimation, theta=params[b], qz_criterium=qz, **smoother_options),
             qz_local, rep_qz, model)
         names, n_, ys_c, mf = _smoothed_pieces(res, model)
-        G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
-        Sigma = np.asarray(res.Sigma_e, float)
         Hme = np.asarray(res.me_cov, float) if res.me_cov is not None else np.zeros((len(obs_names),) * 2)
         dev0 = np.asarray(res.smoothed[-1], float)                      # alphahat(:, end): deviation of the last period
         gend, first_obs = res.nobs, int(res.options_first_obs)
         tc = np.asarray(res.TrendCoeffs, float)[mf]
         prefilter = int(res.options.get("prefilter", 0)) == 1
         rep_me = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
-        nz = np.nonzero(np.diag(Sigma) != 0)[0]
-        chol_S = _chol_upper(Sigma[np.ix_(nz, nz)]) if nz.size else np.zeros((0, 0))
-        e = _randn(rng, (nz.size, horizon))
-        B1 = Hr[:, nz] @ chol_S.T
-        paths = (np.empty((horizon + 1, n)), np.empty((horizon + 1, n)))
-        paths[0][0] = paths[1][0] = dev0
-        for t in range(horizon):
-            paths[0][t + 1] = G @ paths[0][t]
-            paths[1][t + 1] = G @ paths[1][t] + B1 @ e[:, t]
+        if piecewise is None:
+            G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
+            Sigma = np.asarray(res.Sigma_e, float)
+            nz = np.nonzero(np.diag(Sigma) != 0)[0]
+            chol_S = _chol_upper(Sigma[np.ix_(nz, nz)]) if nz.size else np.zeros((0, 0))
+            e = _randn(rng, (nz.size, horizon))
+            B1 = Hr[:, nz] @ chol_S.T
+            paths = (np.empty((horizon + 1, n)), np.empty((horizon + 1, n)))
+            paths[0][0] = paths[1][0] = dev0
+            for t in range(horizon):
+                paths[0][t + 1] = G @ paths[0][t]
+                paths[1][t + 1] = G @ paths[1][t] + B1 @ e[:, t]
+        else:
+            paths = piecewise(params[b], res, rng)
+            if paths is None:
+                continue
         t_idx = (first_obs - 1) + gend + np.arange(1 - ml, horizon + 1)         # (1-maxlag:horizon)
         out = []
         added[:, mf] += np.outer(t_idx[ml:], tc) / B
