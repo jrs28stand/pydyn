@@ -235,12 +235,20 @@ def test_particle_filter_for_a_bound_keeps_the_estimation_and_says_what_is_missi
 
 @pytest.mark.parametrize("filt, run, text", [
     ("particle", "mode_compute=4, mh_replic=0, forecast=3", "obc_filter='particle' has no smoother"),
-    ("enkf", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3", "forecasts of an OccBin model from the draws of a chain"),
-    ("", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3", "forecasts of an OccBin model from the draws of a chain")])
+    ("particle", "mode_compute=4, mh_replic=20, mh_nblocks=1, forecast=3", "obc_filter='particle' has no smoother")])
 def test_an_occbin_forecast_that_cannot_run_is_refused_before_the_mode_search(tmp_path, filt, run, text, monkeypatch):
     _no_search(monkeypatch)
     with pytest.raises(ResultsError, match=text):
         bound(tmp_path, filt, run=run)
+
+
+@pytest.mark.parametrize("filt", ["", "enkf"])
+def test_occbin_forecasts_from_the_draws_of_a_chain_respect_the_bound(tmp_path, filt):
+    out, said = bound(tmp_path, filt, run="mode_compute=4, mh_replic=60, mh_nblocks=1, sub_draws=40, mh_drop=0, smoother, forecast=12")
+    assert not any("the forecast is linear" in t for t in said)
+    for f in ("MeanForecast", "PointForecast"):
+        xb = np.ravel(out.oo_[f]["HPDsup"]["xb"])
+        assert len(xb) == 12 and np.isfinite(xb).all() and xb.max() <= 1.2 + 1e-9
 
 
 @pytest.mark.parametrize("filt", ["", "enkf"])
@@ -344,6 +352,7 @@ PATHS = "conditional_forecast_paths; var x; periods 1:2; values 0.1; end; "
 DECOMPOSITIONS = [("shock_decomposition(nograph) c;", "shock_decomposition"),
                   ("initial_condition_decomposition c;", "initial_condition_decomposition"),
                   ("realtime_shock_decomposition(presample=4, nobs=12, nograph) c;", "realtime_shock_decomposition")]
+CF_MODE = PATHS + "conditional_forecast(parameter_set=posterior_mode, controlled_varexo=(e), periods=3, replic=10);"
 FORECASTS = ["forecast(periods=3, nograph);",
              PATHS + "conditional_forecast(parameter_set=calibration, controlled_varexo=(e), periods=3, replic=10);"]
 NO_SMOOTHER = [("calib_smoother(datafile=d, parameter_set=posterior_mode) c;", r"calib_smoother\(parameter_set=posterior_mode\)"),
@@ -356,17 +365,8 @@ def _no_search(monkeypatch):
     monkeypatch.setattr(OccbinEstimation, "mode", lambda *a, **k: pytest.fail("the mode search ran"))
 
 
-@pytest.mark.parametrize("filt", ["", "particle", "enkf"])
-def test_a_conditional_forecast_from_the_estimates_of_an_occbin_model_stops_before_the_search(tmp_path, filt, monkeypatch):
-    # Dynare stops in it: missing_DiffuseKalmanSmootherH3_Z.m, "occbin_(7): out of bound 6"
-    _no_search(monkeypatch)
-    after = PATHS + "conditional_forecast(parameter_set=posterior_mode, controlled_varexo=(e), periods=3);"
-    with pytest.raises(ResultsError, match="would fail after this estimation, at conditional_forecast: .*at the calibration only"):
-        bound(tmp_path, filt, run=SEARCH, after=after)
-
-
 @pytest.mark.parametrize("filt", ["", "enkf"])
-@pytest.mark.parametrize("after", [a for a, _ in DECOMPOSITIONS] + FORECASTS)
+@pytest.mark.parametrize("after", [a for a, _ in DECOMPOSITIONS] + FORECASTS + [CF_MODE])
 def test_the_linear_commands_run_after_an_estimation_of_an_occbin_model_and_say_so(tmp_path, filt, after):
     if filt and after.startswith("realtime"):
         with pytest.raises(ResultsError, match="would fail after this estimation, at realtime.* runs on the whole sample only"):
@@ -389,7 +389,8 @@ def test_the_linear_forecasts_run_after_the_particle_filter(tmp_path, after):
     bound(tmp_path, "particle", run=SEARCH, after=after)
 
 
-@pytest.mark.parametrize("after, name", NO_SMOOTHER + DECOMPOSITIONS)
+@pytest.mark.parametrize("after, name", NO_SMOOTHER + DECOMPOSITIONS + [
+    (CF_MODE, r"conditional_forecast \(without parameter_set=calibration\)")])
 def test_what_needs_the_particle_filters_smoother_stops_before_the_search(tmp_path, after, name, monkeypatch):
     _no_search(monkeypatch)
     with pytest.raises(ResultsError, match=f"at {name}: obc_filter='particle' has no smoother"):

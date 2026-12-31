@@ -2733,6 +2733,101 @@ pydyn always gives up the last binding period in which the relax condition holds
 finds no solution in 6, pydyn's in none; where both have one it is the same, and it is that of the search without `curb_retrench`.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`.
 
+<a id="dynare-bug-date-unary-shift-changes-operand"></a>
+## `+d` and `-d` of a date (`date-unary-shift-changes-operand`)
+
+`+d` gives the dates after `d`, `-d` those before. `@dates/uplus.m` and `uminus.m` add 1 to, or subtract 1 from, the object itself and return it,
+without a copy, and `dates` is a handle class. So after `x = +d` the variable `d` has moved too, and with it everything that holds the
+same object: `e` after `e = d`, a field, a cell. `d + 1` and `d - 1` make a new object. The dates of a series are such an object, and Dynare's
+copies of a series (`copy(a)`, `a.log`, `a + 1`, `a{'u'}`) hold that of the original: `+a.dates` moves the start of `a` and of all of them.
+
+By default pydyn gives the shifted dates and leaves `d` as it is. `replicate_dynare_bugs=True` moves the object as Dynare does. The warning comes
+only where something of the user's still holds the object (not for `d = +d` or `+dates('2000Q1')`). Octave 8.4 / Dynare 7.2:
+`d = dates('2000Q1'); x = +(+d);` gives `d` = 2000Q3. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, about 100 cases with
+Octave's results.
+
+<a id="dynare-bug-dseries-assignment-renames-source"></a>
+## A series put into another one gets the name there (`dseries-assignment-renames-source`)
+
+`ds{'v'} = c` and `ds.v = c` put the series `c` into `ds` under the name `v`. `@dseries/subsasgn.m` does so by writing `B.name` and `B.tex` of the
+right-hand side, and `dseries` is a handle class: the series `c` of the user is called `v` from then on, and `c.c` stops with "Unknown public method,
+public member or variable!". In a loop that puts `c` into `ds` under several names, `c` ends with the last one.
+
+By default pydyn leaves `c` alone. `replicate_dynare_bugs=True` renames it. The warning comes only where the names differ and the user still has
+the series (not for `ds.v = c.log()`). Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, with Octave's results.
+
+<a id="dynare-bug-occbin-decomposition-reloads-datafile"></a>
+## `occbin.shock_decomposition` reads the data file again (`occbin-decomposition-reloads-datafile`, noted only)
+
+`+occbin/shock_decomposition.m` (line 105) runs `load(options_.datafile, 'T')` to date the periods with a variable `T`. The estimation and
+`calib_smoother` read `datafile=bdat` from `bdat.m`, `bdat.csv` or an Excel file; `load` finds only a `.mat` file under that name, and stops:
+"load: unable to find file bdat". The decomposition itself does not need the file. pydyn takes `T` where it can read it; otherwise the sample
+starts in 0Q1, as in Dynare without a `T`, and pydyn prints a line. Ruled by Jacob on 31 December 2026.
+
+<a id="dynare-bug-occbin-posterior-forecast-horizon"></a>
+## Forecasts of an OccBin model from the draws of a chain (`occbin-posterior-forecast-horizon`)
+
+With `forecast=N` and a chain, `prior_posterior_statistics_core.m` (lines 421 to 470) calls `occbin.forecast` for each draw of a model with
+`occbin_constraints`. Three things go wrong there (Jacob's ruling of 31 December 2026 covers all three):
+
+- the horizon is written as 8. With another one the next line adds matrices of different size: "operator +: nonconformant arguments (op1 is
+  9x3, op2 is 5x3)", after the mode search and the chains;
+- the smoothed variables of the last period go in as deviations from the steady state, and `occbin.forecast` subtracts the steady state from them: the
+  forecast starts at the wrong point, off by the steady state;
+- `occbin.forecast` returns levels, and the steady state is added to them once more.
+
+The last two do not show in a model whose steady state is zero. By default pydyn takes the horizon that is asked for, starts from the smoothed
+state, and adds the steady state once. A draw for which the bound has no solution is left out, with a warning that counts them.
+`replicate_dynare_bugs=True` gives Dynare's numbers with `forecast=8`, and stops for another horizon, before the search. Example (interest rate with a
+steady state of 0.03 and a floor of 0.02, `tests/data/review/bounds/pfss`): the mean forecast of the first period is 0.05 in Dynare and 0.02,
+the floor, in pydyn. `loglinear` and, where the observed variables have a mean, `prefilter` are refused with OccBin, as in Dynare; observation trends and
+measurement errors are added as Dynare adds them. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, with Octave's numbers.
+
+<a id="dynare-bug-occbin-conditional-forecast-estimated-parameters"></a>
+## `conditional_forecast` after the estimation of an OccBin model (`occbin-conditional-forecast-estimated-parameters`, noted only)
+
+`conditional_forecast` with `parameter_set=posterior_mode` (or another estimated one) starts from the smoothed state at the end of the sample.
+`+conditional_forecasts/run.m` calls `DsgeSmoother.m` for it. For a model with `occbin_constraints` that function expects the regimes that
+`occbin.DSGE_smoother` hands it, and stops: "occbin_(7): out of bound 6". pydyn takes the state from OccBin's smoother. The
+forecast itself is linear, as at the calibration: it uses the rules of the reference regime and leaves the bound out, which pydyn says once. It is
+the forecast that Dynare gives with `parameter_set=calibration` at the same parameters, after `smoother2histval`. Ruled by Jacob on 31 December
+2026; `tests/test_rulings_31dec.py`.
+
+<a id="dynare-bug-occbin-forecast-partial-shocks"></a>
+## `occbin.forecast` after surprise shocks of some shocks (`occbin-forecast-partial-shocks`, noted only)
+
+`occbin_setup` keeps in `options_.occbin.simul.exo_pos` which shocks the `shocks(surprise)` block names. Without replications `+occbin/forecast.m`
+gives `occbin.solver` the paths of all shocks and leaves `exo_pos` as it is. If the block names only some of the model's shocks, Dynare stops:
+"=: nonconformant arguments (op1 is 1x1, op2 is 1x3)", whatever `SHOCKS0` holds. pydyn uses the paths of `SHOCKS0`, and zeros for the other shocks. The
+result is Dynare's after `options_.occbin.simul.exo_pos = 1:M_.exo_nbr;`. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`.
+
+<a id="dynare-bug-occbin-window-cuts-guess"></a>
+## A guess of the regimes longer than the window (`occbin-window-cuts-guess`)
+
+`occbin.solver` checks the bound over `check_ahead_periods` periods and lengthens this window when the bound still binds at its end. With a guess
+of the regimes (`init_regime`), `+occbin/solve_one_constraint.m` and `solve_two_constraints.m` write the guess into the window first. If the guess
+leaves the bound after the window, the window grows only to the period before that. The guess then seems to bind for ever; if it is the solution, nothing
+changes, and the solver stops with error 312 ("Increase nperiods"). Without the guess it finds the same solution with any window.
+
+`smoother_check_ahead_periods=3` meets this in `calib_smoother`, because the smoother hands the solver the regimes of its first pass.
+`+occbin/DSGE_smoother.m` (line 238) then takes the eigenvalues of matrices that the failed simulation has left NaN, for a variable that nothing
+reads, and Dynare stops: "EIG: matrix contains Inf or NaN values". On a model with spells of up to 9 periods windows of 1, 3, 5 and 8 stop, 12 and 200 run.
+
+By default pydyn lengthens the window to the exit of the guess. With `replicate_dynare_bugs=True` the solver gives error 312 as in Dynare; the smoother goes
+on with the regimes of its first pass (`warning_flag` 322), which is what Dynare would do without the line that stops. Ruled by Jacob on 31 December
+2026; `tests/test_rulings_31dec.py`.
+
+A short window has another effect, which is not a bug: a bound that binds again after it is not seen, and the numbers change without a message.
+pydyn compares once with 200 periods and says so, for `simul_`, `smoother_` and `likelihood_check_ahead_periods` (the likelihood at the initial values and at the mode). No
+number changes. With `max_check_ahead_periods` the reference regime after that many periods is what was asked for, and nothing is said.
+
+<a id="dynare-bug-occbin-squeeze-needs-q2a"></a>
+## `occbin.squeeze_shock_decomposition` needs a setting that nothing sets (`occbin-squeeze-needs-q2a`, noted only)
+
+`+occbin/squeeze_shock_decomposition.m` (line 3) reads `options_.plot_shock_decomp.q2a`. No default and no command sets it, so Dynare always stops:
+"structure has no member 'q2a'". The ordinary `squeeze_shock_decomposition.m` tests for the field first. With `q2a` as a struct the function stops for a cell list of
+names ("ismember: cells not supported with "rows" flag"). pydyn runs in all these cases. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`.
+
 <a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
 ## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)
 

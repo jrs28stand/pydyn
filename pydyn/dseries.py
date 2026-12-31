@@ -152,8 +152,12 @@ def _dv(freq, times):
 
 class DSeries:
     """``data`` is ``nobs x vobs`` (float), ``names`` a list of str, ``init`` the first Date, ``tags`` a dict from a tag's
-    name to its values, one per variable (None: not set)."""
-    __slots__ = ("data", "names", "init", "tex", "tags")
+    name to its values, one per variable (None: not set).
+
+    ``_box`` holds the dates object that ``ds.dates`` gives, once somebody has asked for it.  Dynare's copies of a series, and most
+    series computed from it, have the dates object of the original; only ``+ds.dates`` and ``-ds.dates`` under
+    ``replicate_dynare_bugs`` change such an object (dynare-bug-date-unary-shift-changes-operand)."""
+    __slots__ = ("data", "names", "_init", "_box", "tex", "tags")
     obj_kind = "dseries"
 
     def __init__(self, data, names, init, tex=None, tags=None):
@@ -169,6 +173,31 @@ class DSeries:
 
     # --- structure
     @property
+    def init(self):
+        d = self._box[0]
+        return self._init if d is None or not d.ndat else Date(d.freq, int(d.time[0]))
+
+    @init.setter
+    def init(self, date):
+        self._init, self._box = date, [None]
+
+    def _dates_of(self, other):
+        """The dates object of ``other``, where the sample is the same; returns the series."""
+        if self.nobs == other.nobs and self._init == other._init:
+            self._box = other._box
+        return self
+
+    def _dates_object(self):
+        d = self._box[0]
+        if d is None or d.ndat != self.nobs:
+            if d is not None:
+                self.init = self.init                   # another number of periods: an object of its own
+            d = _dv(self.init.freq, [self.init.time + k for k in range(self.nobs)])
+            if self.nobs:
+                self._box[0] = d
+        return d
+
+    @property
     def nobs(self):
         return self.data.shape[0]
 
@@ -180,14 +209,22 @@ class DSeries:
         return [self.init + k for k in range(self.nobs)]
 
     def copy(self):
-        return DSeries(self.data.copy(), self.names, self.init, self.tex, self.tags)
+        return DSeries(self.data.copy(), self.names, self._init, self.tex, self.tags)._dates_of(self)
 
     def _cols(self, data, cols, init):
         """The variables ``cols`` (with their tex names and tags), with ``data`` from ``init``."""
-        return DSeries(data, [self.names[j] for j in cols], init, [self.tex[j] for j in cols], _take(self.tags, cols))
+        out = DSeries(data, [self.names[j] for j in cols], init, [self.tex[j] for j in cols], _take(self.tags, cols))
+        return self._share(out, init)
 
     def _with(self, data, init=None):
-        return DSeries(data, self.names, self.init if init is None else init, self.tex, self.tags)
+        out = DSeries(data, self.names, self.init if init is None else init, self.tex, self.tags)
+        return out if init is not None else self._share(out, self.init)
+
+    def _share(self, out, init):
+        if out.nobs == self.nobs and init == self.init:
+            out._init = self._init
+            out._dates_of(self)
+        return out
 
     def tex_rename(self, *args, inplace=False):
         """dseries/tex_rename_.m: ``tex_rename(texname)`` (one variable, or a cell array for all) or
@@ -228,7 +265,7 @@ class DSeries:
         if name == "name":
             return Cell(list(self.names), (len(self.names), 1))
         if name == "dates":
-            return _dv(self.init.freq, [self.init.time + k for k in range(self.nobs)])
+            return self._dates_object()
         if name in ("init", "firstdate"):
             return _dv(self.init.freq, [self.init.time])
         if name in ("last", "lastdate"):
@@ -339,7 +376,7 @@ class DSeries:
         if op == "-":
             return self._with(-self.data)
         if op in ("+",):
-            return self
+            return self.copy()
         _unsupported(f"the operator {op}")
 
     def _compare(self, op, other, left):
@@ -430,9 +467,7 @@ class DSeries:
                 _fail("dseries::subsasgn: Can only assign dseries object.")
             if value.vobs != len(names):
                 _fail("dseries::subsasgn: Wrong syntax!")
-            if (self.vobs == 0 or self.nobs == 0) and names == value.names:
-                return value                    # subsasgn.m: an empty series becomes the right-hand side itself
-            return _merge(self, DSeries(value.data, names, value.init, value.tex, value.tags))
+            return self._set_variables(names, value, getattr(interp, "rhs_held", True))
         if len(steps) == 1 and kind0 == "field":
             nm = steps[0][1]
             if nm == "init" and getattr(value, "obj_kind", None) == "dates" and value.ndat == 1:
@@ -443,6 +478,7 @@ class DSeries:
                 if t.size != self.nobs or not np.array_equal(t, t[0] + np.arange(t.size)):
                     _unsupported("ds.dates = a dates object that is not consecutive or does not match the number of periods")
                 self.init = Date(value.freq, int(t[0]))
+                self._box = [value]                     # the object itself
                 return self
             if nm in ("data", "name", "tex", "ops"):
                 _fail(f"dseries::subsasgn: You cannot overwrite {nm} member!")
@@ -452,7 +488,7 @@ class DSeries:
                 _fail("dseries::subsasgn: Can only assign dseries object.")
             if value.vobs != 1:
                 _unsupported("ds.name = a series with several variables")
-            return _merge(self, DSeries(value.data, [nm], value.init, value.tex, value.tags))
+            return self._set_variables([nm], value, getattr(interp, "rhs_held", True))
         # selection of periods
         if len(steps) == 1 and kind0 == "paren":
             names, rows, merge_after = list(self.names), steps[0][1], False
@@ -506,6 +542,20 @@ class DSeries:
             return _merge(self, part)
         self.data = out.data                          # ds(dates) = ...: in place
         return self
+
+    def _set_variables(self, names, value, held):
+        """``ds{'v', ...} = value`` and ``ds.v = value``.  subsasgn.m gives the series on the right-hand side the names on the left
+        in place, so that a series of the user (``held``) is renamed too."""
+        if names != value.names:
+            tex = [value.tex[j] if nm == value.names[j] else self.tex[self.names.index(nm)] if nm in self.names else name2tex(nm)
+                   for j, nm in enumerate(names)]
+            if held and dynare_bug("dseries-assignment-renames-source", _replicate()):
+                value.names, value.tex = list(names), tex
+            else:
+                value = DSeries(value.data, names, value.init, tex, value.tags)
+        if self.vobs == 0 or self.nobs == 0:
+            return value                        # subsasgn.m: an empty series becomes the right-hand side itself
+        return _merge(self, value)
 
     # --- misc
     def as_mat_struct(self):
@@ -568,7 +618,8 @@ def _combine(a: DSeries, b: DSeries, f):
     with np.errstate(all="ignore"):
         out = f(A, B)
     lead = a if a.vobs >= b.vobs else b
-    return DSeries(out, lead.names, first, lead.tex)
+    out = DSeries(out, lead.names, first, lead.tex)
+    return a._share(out, first) if lead is a else out
 
 
 def _merge(o: DSeries, p: DSeries):
@@ -638,6 +689,7 @@ def vcat(items):
         if str(s.init) != str(out.init + out.nobs):
             _unsupported("[a; b] where b does not start in the period after a ends (Dynare makes a series with a gap or "
                          "repeated periods)")
+        out.init = out.init                             # dates of its own
         out.data = np.vstack([out.data, s.data[:, [s.names.index(n) for n in out.names]]])
     return out
 
@@ -723,7 +775,7 @@ def hcat(items):
         if common:
             _fail(f"dseries::horzcat: I cannot concatenate dseries objects with common variable names ({', '.join(sorted(common))})!")
         first, A, B = _align(out, s)
-        out = DSeries(np.hstack([A, B]), out.names + s.names, first, out.tex + s.tex, _hcat_tags(out, s))
+        out = out._share(DSeries(np.hstack([A, B]), out.names + s.names, first, out.tex + s.tex, _hcat_tags(out, s)), first)
     if several and any(out is s for s in items):      # horzcat.m copies; [ds] alone is ds itself
         out = out.copy()
     return out
@@ -950,7 +1002,7 @@ def _chain(ds, p):
     else:
         data = data.copy()
     data[:, zero] = 0
-    return ds._with(data)
+    return ds._with(data, ds.init)                      # dates of its own
 
 
 def _backcast(ds, p, diff=False):
@@ -1207,7 +1259,9 @@ class _Method:
             out = _NATIVE[base](self.ds, *args)
             if base == self.name:
                 return out
-            self.ds.data, self.ds.names, self.ds.tex, self.ds.init = out.data, out.names, out.tex, out.init
+            self.ds.data, self.ds.names, self.ds.tex = out.data, out.names, out.tex
+            if out._box is not self.ds._box:
+                self.ds.init = out.init
             self.ds.tags = out.tags
             return self.ds
         if brace or HOST is None:
@@ -1246,7 +1300,7 @@ def make(args):
         _fail("dseries: the data must be a matrix")
     if data.shape[0] == 1 and len(args) > 2 and isinstance(args[2], Cell) and data.shape[1] != len(args[2].items):
         pass
-    init = Date(1, 1)
+    init, box = Date(1, 1), [None]
     if len(args) > 1 and not (isinstance(args[1], np.ndarray) and args[1].size == 0):
         b = args[1]
         if getattr(b, "obj_kind", None) == "dates" and b.ndat > 1:        # a range of dates: consecutive, as long as the data
@@ -1255,7 +1309,7 @@ def make(args):
                 _unsupported("a range of dates that is not consecutive, or whose length does not match the data")
             if data.shape[0] == 1:
                 data = np.repeat(data, t.size, axis=0)
-            init = Date(b.freq, int(t[0]))
+            init, box = Date(b.freq, int(t[0])), [b]
         else:
             init = as_date(b)
     if len(args) > 2 and not (isinstance(args[2], np.ndarray) and args[2].size == 0):
@@ -1276,4 +1330,6 @@ def make(args):
         tex = [str(x) for x in t.items] if isinstance(t, Cell) else [t] if isinstance(t, str) else None
         if tex is None or len(tex) != data.shape[1]:
             _fail("dseries: The number of declared tex names does not match the number of variables!")
-    return DSeries(data, names, init, tex)
+    out = DSeries(data, names, init, tex)
+    out._box = box
+    return out

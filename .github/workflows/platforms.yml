@@ -1,0 +1,92 @@
+# The test suite on Windows, macOS and Linux.  Started by a push to the branch ci-platforms, or by hand once this file is on main.
+# Linux is the control: what fails there too is a missing local file, not a difference between systems.
+# Dynare 7.2 is downloaded from dynare.org in every run; nothing of it is kept in this repository.
+name: platforms
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-platforms]
+permissions:
+  contents: read
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    env:
+      MPLBACKEND: Agg
+      PYTHONUTF8: "1"
+      DYNARE_URL: https://www.dynare.org/release
+    steps:
+      - name: Keep the line ends of the test data
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Keep the downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: dynare-7.2-${{ matrix.os }}-1
+      - name: Dynare's preprocessor (Linux, from the source)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dl
+          [ -f dl/src.tar.xz ] || curl -fL --retry 3 -o dl/src.tar.xz "$DYNARE_URL/source/dynare-7.2.tar.xz"
+          sudo apt-get update -q
+          sudo apt-get install -yq g++ meson ninja-build pkgconf flex libfl-dev bison libboost-dev
+          mkdir src && tar -xf dl/src.tar.xz -C src --strip-components=1
+          (cd src/preprocessor && meson setup build --buildtype=release && meson compile -C build dynare-preprocessor)
+          echo "DYNARE_PREPROCESSOR=$PWD/src/preprocessor/build/src/dynare-preprocessor" >> "$GITHUB_ENV"
+      - name: Dynare's preprocessor (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dl
+          [ -f dl/dynare.pkg ] || curl -fL --retry 3 -o dl/dynare.pkg "$DYNARE_URL/macos-arm64/dynare-7.2-arm64.pkg"
+          pkgutil --expand-full dl/dynare.pkg dynare
+          p=$(find "$PWD/dynare" -name dynare-preprocessor -type f | head -1)
+          test -n "$p"; chmod +x "$p"
+          echo "DYNARE_PREPROCESSOR=$p" >> "$GITHUB_ENV"
+      - name: Dynare's preprocessor (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dl
+          [ -f dl/dynare.7z ] || curl -fL --retry 3 -o dl/dynare.7z "$DYNARE_URL/windows-7z/dynare-7.2-win.7z"
+          7z x -y -odynare dl/dynare.7z > /dev/null
+          p=$(find "$PWD/dynare" -name 'dynare-preprocessor.exe' | head -1)
+          test -n "$p"
+          echo "DYNARE_PREPROCESSOR=$(cygpath -m "$p")" >> "$GITHUB_ENV"
+      - name: Install pydyn as a user would
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q ".[plot,excel,test]" pytest-xdist pytest-timeout
+      - name: First run of an installed pydyn, outside the repository
+        id: smoke
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke" ci-results
+          cp tools/ci/smoke.py "$RUNNER_TEMP/smoke/"
+          (cd "$RUNNER_TEMP/smoke" && python smoke.py) 2>&1 | tee ci-results/smoke.txt
+      - name: Tests
+        run: |
+          mkdir -p ci-results
+          python tools/ci/run_tests.py ci-results
+      - name: Summary
+        if: always()
+        run: python tools/ci/summary.py ci-results "${{ matrix.os }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.os }}
+          path: ci-results
+          retention-days: 30

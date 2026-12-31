@@ -175,7 +175,7 @@ def _programs(model):
 # ---------------------------------------------------------------------------------------------- one parameter vector
 class _Opt(ctypes.Structure):
     _fields_ = [(k, _i) for k in ("maxit", "check_ahead", "has_max", "max_check", "curb", "periodic", "threshold", "strict",
-                                  "reset_ahead", "reset_regime", "truncation", "pad")]
+                                  "reset_ahead", "reset_regime", "truncation", "flags")]
 
 
 class GiveUp(Exception):

@@ -195,7 +195,12 @@ def test_borrcon_init_regime_and_indicator(bc):
     check_case(ob, r, "guess_binding_end", S, periods=80, init_regime=g)
     g = [list(p) for p in rh]
     g[0] = [([1, 0], [1, 300])]
-    check_case(ob, r, "guess_long", S, periods=80, init_regime=g)       # error 312
+    np.testing.assert_allclose(ob.simulate(S, periods=80, init_regime=g).piecewise, default.piecewise, rtol=1e-10, atol=1e-12)
+    ob.model._replicate_dynare_bugs = True
+    try:
+        check_case(ob, r, "guess_long", S, periods=80, init_regime=g)       # error 312 (occbin-window-cuts-guess)
+    finally:
+        ob.model._replicate_dynare_bugs = False
     # init_binding_indicator
     bi = np.asarray(r["bi12"], bool)
     check_case(ob, r, "maxit3_bi12", S, periods=80, maxit=3, init_binding_indicator=bi)
@@ -212,8 +217,12 @@ def test_borrcon_error_codes_are_distinguishable(bc):
     assert e.value.error_flag == 311 and e.value.period == 1
     assert isinstance(e.value, pydyn.occbin.OccbinMaxitError)
     g = [[([1, 0], [1, 300])]]
-    with pytest.raises(OccbinError) as e:
-        ob.simulate(S, periods=80, init_regime=g)
+    ob.model._replicate_dynare_bugs = True                      # (occbin-window-cuts-guess)
+    try:
+        with pytest.raises(OccbinError) as e:
+            ob.simulate(S, periods=80, init_regime=g)
+    finally:
+        ob.model._replicate_dynare_bugs = False
     assert e.value.error_flag == 312 and isinstance(e.value, pydyn.occbin.OccbinHorizonError)
 
 

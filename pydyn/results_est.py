@@ -79,11 +79,6 @@ class CovarianceDraws:
             yield np.moveaxis(np.array(row[:self.count]), 0, -1)[None]
 
 
-#: conditional_forecasts/run.m calls DsgeSmoother.m with the options of an OccBin model, and it stops in missing_DiffuseKalmanSmootherH3_Z.m
-_CF_OCCBIN = ("with occbin_constraints Dynare 7.2 and pydyn run it at the calibration only: write parameter_set=calibration (after the "
-              "estimation M_.params holds the estimates), with a histval block or smoother2histval for the starting state")
-
-
 #: the real-time decomposition runs the smoother on growing samples, the ensemble smoother on that of the estimation
 _REALTIME_ENKF = ("the ensemble smoother of obc_filter='enkf' runs on the whole sample only; write parameter_set=calibration (after the "
                   "estimation M_.params holds the estimates), which uses OccBin's piecewise smoother")
@@ -453,6 +448,29 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         self._store_smoother(res, nk_filtered)
         self._store_occbin_smoother(res)
+        self._note_smoother_window(res)
+
+    def _note_smoother_window(self, res):
+        """A short smoother_check_ahead_periods: the simulation with the smoothed shocks is run with it and with 200 periods."""
+        from .occbin import OccbinError, short_window_message
+        from .occbin_filter import _sim_kwargs
+        sm, ob = res.occbin, res.occbin_model
+        sim = _sim_kwargs(self._occbin_run_options("calib_smoother"), "smoother")
+        n = sim["check_ahead_periods"]
+        if n >= 200 or np.isfinite(sim["max_check_ahead_periods"]) or not isinstance(sm.smoothed0, np.ndarray):
+            return
+        sim["periods"] = len(sm.shocks)
+        regimes = [[(list(r), list(s)) for r, s in e] for e in sm.regime_history[:len(sm.shocks)]]
+        paths = []
+        for k in (n, 200):
+            try:
+                paths.append(ob.simulate(sm.shocks, init=sm.smoothed0, init_regime=regimes, **{**sim, "check_ahead_periods": k}).piecewise)
+            except (OccbinError, ValueError):
+                return
+        gap = float(np.max(np.abs(paths[0] - paths[1])))
+        if gap > 1e-9:
+            short_window_message("OccBin smoother", "smoother_check_ahead_periods", n,
+                                 f"the path of the smoothed shocks differs by up to {gap:.2g} from that with 200 periods.")
 
     def _store_occbin_smoother(self, res):
         """oo_.occbin.smoother and oo_.occbin.linear_smoother (DSGE_smoother.m) after the smoother ran."""
@@ -658,6 +676,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 rf[k][v] = np.zeros((len(nobs), horizon))
             for j, nj in enumerate(nobs):
                 oo = recursive[int(nj)]
+                if mh_replic > 0 and "MeanForecast" not in oo:          # OccBin: no solution for any draw (_join_piecewise_forecasts)
+                    for k in rf:
+                        rf[k][v][j, :] = np.nan
+                    continue
                 if mh_replic > 0:
                     src = {"Mean": oo["MeanForecast"]["Mean"], "HPDinf": oo["MeanForecast"]["HPDinf"],
                            "HPDsup": oo["MeanForecast"]["HPDsup"], "HPDTotalinf": oo["PointForecast"]["HPDinf"],
@@ -949,6 +971,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # no optimiser and no chain: the evaluation at the given vector is the result (a periodic solution says so)
                     est.periodic_final = np.array(est.load_mode(est.options["mode_file"], partial=True)[0]
                                                   if est.options["mode_file"] else est.x0, float)
+                if hasattr(est, "remarks"):
+                    est.remarks(np.asarray(est.x0, float), "initial values")
                 self._initial_estimation_checks(est)
                 if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)
@@ -1044,6 +1068,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             opt["log_density"] = np.zeros((0, 0))
             post["optimization"] = opt
             self.set_oo("posterior", post)
+            if hasattr(est, "remarks"):
+                est.remarks(np.asarray(theta, float), "mode")
             self._add_oo("mle_mode" if ml else "posterior_mode", self._param_tree(est, theta, "oo_." + ("mle_mode" if ml else "posterior_mode")))
             nm = "mle_std_at_mode" if ml else "posterior_std_at_mode"
             tree = self._param_tree(est, np.full(len(est.names), np.nan), "oo_." + nm)
@@ -1526,8 +1552,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
         occ = self._occbin_run_options("estimation") if getattr(m, "occbin_constraints", None) else None
-        if occ is not None and horizon:
-            raise R.ResultsError("estimation: posterior forecasts of an OccBin model are not supported by pydyn.dynare()")
+        piecewise = self._posterior_piecewise(est, horizon) if occ is not None and horizon else None
+        forecasts, no_forecast = [], None
         try:
             with quiet_numerics():
                 from .optimal_policy import is_discretionary
@@ -1550,6 +1576,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                             stores[name].add(a)
                         r_.Variance = r_.State_uncertainty = None
                         smoothers.append(r_)
+                        if piecewise is not None and no_forecast is None:      # here: the draw's random numbers come in Dynare's order
+                            try:
+                                forecasts.append(posterior_forecast(est, params=params[b], rng=self.rng, horizon=horizon,
+                                                                    var_list=list(var_list), mh_conf_sig=mcs, smoothers=[r_],
+                                                                    keep_draws=True, piecewise=piecewise))
+                            except R.ResultsError:
+                                raise
+                            except (NotImplementedError, ValueError) as exc:
+                                no_forecast = exc
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1631,8 +1666,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         try:
             with quiet_numerics():
-                pf = posterior_forecast(est, params=params, rng=self.rng, horizon=horizon, var_list=list(var_list),
-                                        mh_conf_sig=mcs, smoothers=smoothers, keep_draws=True)
+                if piecewise is not None:
+                    pf = self._join_piecewise_forecasts(forecasts, no_forecast)
+                    if pf is None:
+                        return
+                    B = len(pf.mean_draws)
+                    if self._pm3_repeats is not None:
+                        self._pm3_repeats = _post_kd.repeated_draws(pf.params, est)
+                else:
+                    pf = posterior_forecast(est, params=params, rng=self.rng, horizon=horizon, var_list=list(var_list),
+                                            mh_conf_sig=mcs, smoothers=smoothers, keep_draws=True)
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior forecasts: {exc}") from None
         idx = {v: m._ie[v] for v in var_list}
@@ -1650,6 +1693,59 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 raise R.ResultsError("estimation: posterior forecasts with measurement errors that are all zero are "
                                      "not supported")
             self._store_pm3("PointForecastME", pf.me_draws, sel, [obs.index(v) for v in sel], mcs, repeats=own)
+
+    def _check_piecewise_horizon(self, command, horizon):
+        """prior_posterior_statistics_core.m, lines 421-470, calls occbin.forecast with the horizon 8 whatever the option says."""
+        n = len(self.model.varobs)
+        if horizon != 8 and dynare_bug("occbin-posterior-forecast-horizon", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            msg = f"operator +: nonconformant arguments (op1 is 9x{n}, op2 is {horizon + 1}x{n})"
+            raise _R().ResultsError(f"{command}: {msg} (Dynare 7.2 forecasts an OccBin model for 8 periods at every draw and stops for another "
+                                    "horizon; pydyn stops before the search)", matlab_message=msg)
+
+    def _posterior_piecewise(self, est, horizon):
+        """The function that :func:`pydyn.forecast.posterior_forecast` calls for the paths of a draw of an OccBin model."""
+        from .occbin import Occbin
+        from .occbin_forecast import posterior_paths
+        R = _R()
+        m = self.model
+        horizon = int(horizon)
+        self._check_piecewise_horizon("prior_posterior_statistics", horizon)
+        _, fo = self._occbin_forecast_options(self.I.globals["options_"], horizon)
+        rep = bool(getattr(m, "_replicate_dynare_bugs", False))
+        ss = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+
+        def paths(theta, res, rng):
+            cal = est.calibration(np.asarray(theta, float))
+            ob = Occbin(m, params=cal["params"], qz_criterium=float(est.options["qz_criterium"]))
+            wrong = bool(np.any(ob.ys != 0)) and dynare_bug("occbin-posterior-forecast-horizon", rep, m)
+            out = posterior_paths(ob, res, horizon, rng, sigma_e=cal["Sigma_e"], steady_state=ss, replicate=wrong, **fo)
+            if out is None and rep:
+                msg = "occbin.forecast: forecast simulation failed for a draw of the chain"
+                raise R.ResultsError(f"estimation: {msg} (as in Dynare 7.2, where forecast.m returns without its outputs)", matlab_message=msg)
+            return out
+        return paths
+
+    def _join_piecewise_forecasts(self, parts, exc):
+        """One PosteriorForecast from those of the draws, without the draws whose simulation failed; None, with a warning, if there is
+        nothing to report (the chains and the smoothed variables are kept)."""
+        from dataclasses import replace
+        from .dynare_bugs import warn_outer
+        good = [p for p in parts if np.isfinite(p.mean_draws).all()]
+        if exc is not None or not good:
+            for name in ("MeanForecast", "PointForecast", "PointForecastME"):          # those of an earlier estimation
+                self.oo_.pop(name, None)
+            warn_outer("estimation: no forecasts from the draws of the chain ("
+                       + (str(exc) if exc is not None else "the bound has no solution for any of them") + "); the other results are kept",
+                       UserWarning)
+            return None
+        if len(good) < len(parts):
+            warn_outer(f"estimation: the forecasts from the chain leave out {len(parts) - len(good)} of {len(parts)} draws: OccBin finds no "
+                       "solution there", UserWarning)
+
+        def cat(name):
+            return None if getattr(good[0], name) is None else np.concatenate([getattr(p, name) for p in good])
+        return replace(good[0], draws=len(good), params=cat("params"), added=np.mean([p.added for p in good], axis=0),
+                       mean_draws=cat("mean_draws"), point_draws=cat("point_draws"), me_draws=cat("me_draws"))
 
     def _store_covariance_bands(self, name, draws, conf, parent=None):
         """pm3.m for the covariance arrays (FilterCovariance, Smoother.State_uncertainty and Init_State_uncertainty):
@@ -1929,7 +2025,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif enkf and kind.startswith("realtime") and ps != "calibration" and k < ps_line and k < rechosen:
                     stops.append(f"{kind}: {_REALTIME_ENKF}")
             elif kind == "conditional_forecast" and opts.get("parameter_set") != "calibration":
-                stops.append(f"{kind}: {_CF_OCCBIN}")
+                if no_smoother:
+                    missing.append(f"{kind} (without parameter_set=calibration)")
             elif kind in ("forecast", "conditional_forecast"):
                 if not have_dr:
                     stops.append(f"{kind}: the smoother of the draws leaves no decision rules in oo_.dr, as in Dynare 7.2 (put a "
@@ -1964,11 +2061,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not chains and (not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information")):
             raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
         if chains and getattr(self.model, "occbin_constraints", None):
-            # prior_posterior_statistics_core.m, lines 421-470, calls occbin.forecast with the horizon 8 whatever the option says, and adds
-            # the steady state a second time to what it returns
-            raise R.ResultsError("estimation: forecasts of an OccBin model from the draws of a chain are not supported by pydyn.dynare() "
-                                 "(Dynare 7.2 stops there unless the horizon is 8). Leave the forecast option out; after the estimation, "
-                                 "occbin.forecast(...) in a MATLAB line gives forecasts that respect the bound")
+            horizon = int(self.opt("forecast", 0) or 0)
+            self._check_piecewise_horizon("estimation", horizon)
+            self._occbin_forecast_options(self.I.globals["options_"], horizon)       # what is wrong with them is said now
         if getattr(est, "obc_filter", None) == "particle" and not est.inversion_filter:
             raise R.ResultsError("estimation: the forecast option starts from the smoothed state at the end of the sample, and "
                                  "obc_filter='particle' has no smoother: use obc_filter='enkf', or leave the option out")
@@ -2435,17 +2530,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """The smoother of Dynare's evaluate_smoother(parameter_set, ...) inside shock_decomposition.m,
         initial_condition_decomposition.m and realtime_shock_decomposition.m (``run=False``: its arguments only).  The parameter
         set used is left in ``self._sd_ps``."""
-        from .smoother import smooth, SmootherError
-        R = _R()
         ps = self._sd_resolve_ps(kind)
         self._sd_ps = ps
         self._refuse_unfaithful_smoother()
         self.pull()
+        return self._smoother_at(ps, kind, run, self._note_linear_decomposition, "decompose")
+
+    def _smoother_at(self, ps, kind, run=True, note=None, use="use"):
+        """The smoother of the command ``kind`` at the parameter set ``ps``: that of OccBin for a model with occbin_constraints."""
+        from .smoother import smooth, SmootherError
+        R = _R()
         kw = {"smoother_redux": bool(self.opt_flag("smoother_redux")), **self._parameter_set(ps, kind)}
         occ = self._occbin_run_options("calib_smoother")
         if occ is not None:                      # evaluate_smoother.m runs OccBin's smoother
             kw["occbin"] = occ
-            self._note_linear_decomposition(kind)
+            if note is not None:
+                note(kind)
         if not run:
             return kw
         try:
@@ -2457,7 +2557,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"{kind}: {exc}") from None
         sm = getattr(res, "occbin", None)
         if sm is not None and (sm.error_flag in (303, 304, 306) if res.occbin_ivf else sm.error_flag != 0):
-            raise R.ResultsError(f"{kind}: OccBin's smoother did not succeed (error {int(sm.error_flag)}), so there is nothing to decompose")
+            raise R.ResultsError(f"{kind}: OccBin's smoother did not succeed (error {int(sm.error_flag)}), so there is nothing to {use}")
         return res
 
     def _note_linear_forecast(self, kind):

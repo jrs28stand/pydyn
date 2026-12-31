@@ -1702,7 +1702,8 @@ def _int_vector(p, what):
 
 class DatesV(_Obj):
     """Dynare's ``dates`` object: a frequency and a column vector of times (``freq`` / ``time`` members), with the
-    semantics of matlab/dseries/src/@dates (plus, minus, colon, comparisons, subsref).  Immutable here."""
+    semantics of matlab/dseries/src/@dates (plus, minus, colon, comparisons, subsref).  Nothing changes it, except ``+d`` and
+    ``-d`` under ``replicate_dynare_bugs`` (:meth:`ml_unop`)."""
     obj_kind = "dates"
     __slots__ = ("freq", "time")
 
@@ -1742,17 +1743,22 @@ class DatesV(_Obj):
         if name == "sort":
             return DatesV(self.freq, np.sort(self.time))
         if name == "unique":      # Dynare: unique(time, 'legacy') (last occurrences), kept in the order of their positions
+            if self.ndat == 1:
+                return self
             keep = [i for i in range(self.ndat) if self.time[i] not in self.time[i + 1:]]
             return DatesV(self.freq, self.time[keep])
         if name == "remove":
             return _DatesMethod(self, name)
         raise Unsupported(f"dates: member or method '{name}' is not supported", "function")
 
-    def ml_unop(self, op):
-        """dates/uplus.m, uminus.m: ``+d`` is the next period, ``-d`` the one before."""
-        warnings.warn(f"MATLAB code in the .mod file: {op}d gives the dates {'after' if op == '+' else 'before'} d, as in "
-                      "Dynare; Dynare also changes d itself, pydyn leaves d as it is")
-        return DatesV(self.freq, self.time + (1 if op == "+" else -1))
+    def ml_unop(self, op, held=True, replicate=False):
+        """dates/uplus.m, uminus.m: ``+d`` is the next period, ``-d`` the one before.  Dynare moves the object itself, which shows
+        where the user still has it (``held``: a variable, a field, the dates of a series)."""
+        out = DatesV(self.freq, self.time + (1 if op == "+" else -1))
+        if held and self.ndat and dynare_bug("date-unary-shift-changes-operand", replicate):
+            self.time = out.time
+            return self
+        return out
 
     def index(self, args):
         if len(args) != 1:
@@ -1795,7 +1801,7 @@ def _dates_set(name, args):
             return DatesV(None, [])
         raise MatlabError(f"dates:{name}: All input arguments must have common frequency.")
     if name == "intersect":
-        return o if np.array_equal(o.time, p.time) else DatesV(o.freq, np.intersect1d(o.time, p.time))
+        return DatesV(o.freq, o.time if np.array_equal(o.time, p.time) else np.intersect1d(o.time, p.time))
     if name == "setdiff" and p.ndat == 0:
         return o
     return DatesV(o.freq, np.setdiff1d(o.time, p.time))
@@ -1811,7 +1817,13 @@ class _DatesMethod:
         return _dates_set(self.name, [self.d, *args])
 
 
+def _fresh_refs():
+    v = object()
+    return sys.getrefcount(v)
+
+
 _OBJ = (DatesV,)
+_FRESH_REFS = _fresh_refs()                  # sys.getrefcount of an object that only one local variable holds
 _FREQ_CHARS = {"y": 1, "a": 1, "h": 2, "s": 2, "q": 4, "m": 12, "w": 52, "d": 365}
 
 
@@ -1829,7 +1841,7 @@ def _make_dates(args):
                 out = p
             elif p.ndat:
                 out = DatesV(out.freq, np.concatenate([out.time, p.time]))
-        return out
+        return DatesV(out.freq, out.time)
     if all(isinstance(a, str) for a in args) and not (len(args) == 1 and args[0].lower() in _FREQ_CHARS) \
             and not all(Date.is_date(a) for a in args):
         raise MatlabError("The input cannot be interpreted as a date.")
@@ -7012,6 +7024,9 @@ class Interpreter:
         if op == "()":
             return v
         if hasattr(v, "ml_unop") and op in ("-", "+"):
+            if type(v) is DatesV:
+                held = sys.getrefcount(v) > _FRESH_REFS
+                return v.ml_unop(op, held, getattr(getattr(self.host, "model", None), "_replicate_dynare_bugs", False))
             return v.ml_unop(op)
         if op == "-":
             return uminus(v)
@@ -7686,11 +7701,16 @@ class Interpreter:
                 rhs = s.rhs
                 if type(rhs) is Matrix and not rhs.rows and type(tg[0]) is Index and not tg[0].brace:
                     return self.assign_to(tg[0], np.zeros((0, 0)), sc)       # x(idx) = []
+                if type(rhs) is Unop and type(rhs.e) is Id and type(tg[0]) is Id and rhs.e.name == tg[0].name \
+                        and type(sc.vars.get(tg[0].name)) is DatesV:
+                    return self._shift_itself(rhs, sc)
                 vals = self.ev_multi(rhs, sc, 1)
                 if not vals:
                     raise MatlabError("the right-hand side of the assignment returns no value")
                 if getattr(vals[0], "ml_property", False):          # ``x = ts.cumsum``: a method without parentheses
                     vals = [vals[0].ml_index([])]
+                if type(tg[0]) is not Id and getattr(vals[0], "obj_kind", None) == "dseries":
+                    self.rhs_held = sys.getrefcount(vals[0]) > _FRESH_REFS       # is it a series that the user still has?
                 return self.assign_to(tg[0], vals[0], sc)
             vals = self.ev_multi(s.rhs, sc, len(tg))
             last = max((i for i, x in enumerate(tg) if x is not None), default=-1)
@@ -7722,6 +7742,18 @@ class Interpreter:
         if t is Unparsed:
             raise Unsupported(f"cannot parse: {s.why}", "syntax")
         raise Unsupported(f"statement {t.__name__}")
+
+    def _shift_itself(self, n, sc):
+        """``d = +d``: that the object moves shows only where something else than ``d`` has it."""
+        name = n.e.name
+        v = sc.vars.pop(name)
+        held = sys.getrefcount(v) > _FRESH_REFS
+        sc.vars[name] = v
+        if n.op not in ("+", "-") or held:
+            v = self._unop(n, sc)
+        else:
+            v = v.ml_unop(n.op, held=False)
+        self.setvar(sc, name, v)
 
     def _expand_cs_targets(self, tg, sc):
         """``[s.a] = ...`` / ``[s(idx).a] = ...`` of a struct array: one target ``s(k).a`` per element."""
@@ -10994,6 +11026,8 @@ def _dseries_functions():
     _obj_wrap("merge", lambda I, a, nout: merge(*a))
     for nm in ("setdiff", "union", "intersect"):
         _obj_wrap(nm, lambda I, a, nout, nm=nm: _dates_set(nm, a))
+    series_copy = BUILTINS["copy"]
+    _obj_wrap("copy", lambda I, a, nout: DatesV(a[0].freq, a[0].time) if type(a[0]) is DatesV else series_copy(I, a, nout))
     series_remove = BUILTINS["remove"]
     _obj_wrap("remove", lambda I, a, nout: _dates_set("remove", a) if type(a[0]) is DatesV else series_remove(I, a, nout))
 

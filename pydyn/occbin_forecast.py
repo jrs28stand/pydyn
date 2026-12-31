@@ -165,3 +165,24 @@ def occbin_forecast(ob: Occbin, horizon: int, endo_histval=None, *, shocks=None,
     res.piecewise = {"Mean": {nm: out.piecewise[:, i] for i, nm in enumerate(names)}}
     res.yf = np.vstack([y0[None, :], out.piecewise])
     return res
+
+
+def posterior_paths(ob: Occbin, res, horizon: int, rng, *, steady_state=None, replicate: bool = False, **options):
+    """The two forecasts of one draw of a chain (``prior_posterior_statistics_core.m``, lines 421-470): without shocks, and with one
+    draw of the shocks, both from the smoothed variables of the last period of ``res`` (a ``SmootherResult``).  (horizon + 1, n_endo)
+    deviations from the steady state each, or None if the bound has no solution for the draw.  ``options``: those of
+    :func:`occbin_forecast`.
+
+    ``replicate`` (dynare-bug-occbin-posterior-forecast-horizon): Dynare hands occbin.forecast the smoothed deviations as if they were
+    levels, so the start is off by ``steady_state`` (oo_.steady_state), and adds the steady state again to the levels it gets."""
+    ys = np.asarray(ob.ys, float)
+    start = np.asarray(res.smoothed[-1], float) + ys
+    if replicate:
+        start = start - np.asarray(ys if steady_state is None else steady_state, float)
+    out = []
+    for replic in (0, 1):
+        fc = occbin_forecast(ob, horizon, start, replic=replic, rng=rng, **options)
+        if fc.error_flag:
+            return None
+        out.append(fc.yf if replicate else fc.yf - ys)
+    return out

@@ -93,3 +93,19 @@ def test_a_text_that_changes_at_every_draw_is_capped():
             for i in range(200):
                 warnings.warn(f"draw {i}", UserWarning)
     assert len(said) == 20
+
+
+def test_no_message_about_varobs_in_an_ordinary_estimation(tmp_path):
+    """A message for users of the Python class (Estimation(model)) does not come out of a .mod run, which refuses or names each option itself."""
+    import warnings
+
+    import numpy as np
+
+    import pydyn
+    (tmp_path / "m.mod").write_text("var y; varexo e; parameters r; r=0.5; model(linear); y=r*y(-1)+e; end; shocks; var e; stderr 1; end; "
+                                    "varobs y; estimated_params; r, beta_pdf, 0.5, 0.1; end; estimation(datafile='d.csv',nograph,smoother) y;")
+    (tmp_path / "d.csv").write_text("y\n" + "\n".join(f"{x:.6f}" for x in np.random.default_rng(0).normal(size=40)) + "\n")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(tmp_path / "m.mod", quiet=True)
+    assert not [x for x in w if "does not act on" in str(x.message)]

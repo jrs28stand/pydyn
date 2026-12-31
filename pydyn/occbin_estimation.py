@@ -751,6 +751,58 @@ def _is_periodic_final(self, theta):
     return self.periodic_final is not None and np.array_equal(theta, self.periodic_final)
 
 
+def _remarks(self, theta, where):
+    """Remarks on the piecewise Kalman filter at ``theta`` that do not change a number: a short ``likelihood_check_ahead_periods`` that changes
+    the likelihood, and why the likelihood does not exist where a variable is observed exactly at its bound."""
+    o = self.occbin_options
+    if self.inversion_filter or self.obc_filter in ("enkf", "particle") or self._obc_method != "occbin" or _ppf.requested(o) \
+            or _rl.exact():
+        return
+    key, counts = "likelihood.check_ahead_periods", self._periodic_counts
+    short = int(o[key]) < 200 and not np.isfinite(o["likelihood.max_check_ahead_periods"])
+    if not short and where != "initial values":
+        return
+    self._periodic_counts, busy = _Counts(), self.__dict__.get("last_route")           # (these evaluations are not the search's)
+    try:
+        with np.errstate(all="ignore"):
+            try:
+                have = self.run_filter(theta).LIK
+            except _Rejected as exc:
+                if getattr(exc, "args", None) and "error 32" in str(exc) and where == "initial values":
+                    self._observed_at_bound()
+                return
+            if short:
+                self.occbin_options = {**o, key: 200}
+                want = self.run_filter(theta).LIK
+                if abs(want - have) > 1e-8 * max(1.0, abs(want)):
+                    from .occbin import short_window_message
+                    short_window_message("estimation", "likelihood_check_ahead_periods", o[key],
+                                         f"at the {where} the log likelihood differs by {abs(want - have):.3g} from that with 200 periods.")
+    except (_Rejected, OccbinError):
+        pass
+    finally:
+        self.occbin_options, self._periodic_counts = o, counts
+        self.last_route = busy
+
+
+def _observed_at_bound(self):
+    """Say that a series without measurement error that stays at its lowest or highest value is likely to be at its bound."""
+    H = np.asarray(self.covariances(np.asarray(self.x0, float))[1], float)
+    names = []
+    for j, v in enumerate(self.varobs):
+        x = np.asarray(self.data, float)[:, j]
+        x = x[np.isfinite(x)]
+        if H[j, j] == 0 and x.size and np.ptp(x) > 0 and max(np.sum(np.abs(x - e) <= 1e-9 * np.ptp(x)) for e in (x.min(), x.max())) > 1:
+            names.append(v)
+    if names:
+        from .dynare_bugs import warn_outer
+        warn_outer(f"estimation: {', '.join(names)} is observed at the same lowest or highest value in several periods, without measurement error. "
+                   "If that is its bound, the likelihood does not exist while the bound binds: the variable has no variance there (Dynare 7.2 stops "
+                   "too). Give it a small measurement error (stderr 1e-5, say), or make these observations NaN", UserWarning)
+
+
+OccbinEstimation.remarks = _remarks
+OccbinEstimation._observed_at_bound = _observed_at_bound
 OccbinEstimation._is_periodic_final = _is_periodic_final
 OccbinEstimation.periodic_reporting = _periodic_reporting
 OccbinEstimation._report_periodic = _report_periodic
