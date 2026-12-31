@@ -33,6 +33,7 @@ from __future__ import annotations
 import ctypes
 import math
 import os
+import sys
 import warnings
 
 import numpy as np
@@ -370,7 +371,7 @@ def lgamma(x):
     if _LIBM is None:
         try:
             import ctypes.util
-            L = ctypes.CDLL(ctypes.util.find_library("m") or "libm.so.6")
+            L = ctypes.CDLL(ctypes.util.find_library("m") or ("ucrtbase" if sys.platform == "win32" else "libm.so.6"))
             L.lgamma.restype = _c_double
             L.lgamma.argtypes = [_c_double]
             _LIBM = L
@@ -751,10 +752,17 @@ def mldivide(A, B, trans=False, typ=None):
 
 def chol(A):
     """``[R, p] = chol (A)`` of a real symmetric matrix (``dpotrf`` 'U' on the upper triangle, as Octave's ``chol``):
-    ``(R, p)`` with ``p = 0`` on success (``R`` then upper triangular), else LAPACK's ``info``."""
-    lap = _LIBS[1]
+    ``(R, p)`` with ``p = 0`` on success (``R`` then upper triangular), else LAPACK's ``info``.  Without the reference libraries
+    (macOS, Windows, a Linux machine without them) the same routine of scipy's LAPACK."""
     A = np.asarray(A, float)
     n = A.shape[0]
+    if not available():
+        import scipy.linalg.lapack as _sl
+        if n == 0:
+            return np.zeros((0, 0)), 0
+        R, p = _sl.dpotrf(np.triu(A), lower=0, clean=0)
+        return (np.array(np.triu(R[:p - 1, :p - 1])), p) if p > 0 else (np.triu(R), 0)
+    lap = _LIBS[1]
     R = np.array(np.triu(A), order="F")
     info = _c_int(0)
     lap.dpotrf_(_ch("U"), _i(n), _ptr(R), _i(max(1, n)), ctypes.byref(info), _ONE)

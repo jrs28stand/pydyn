@@ -29,6 +29,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import math
+import sys
 
 _EPS = 2.0 ** -52
 _TINY = 2.0 ** -100
@@ -38,7 +39,7 @@ _LIBM = None
 def _libm():
     global _LIBM
     if _LIBM is None:
-        L = ctypes.CDLL(ctypes.util.find_library("m") or "libm.so.6")
+        L = ctypes.CDLL(ctypes.util.find_library("m") or ("ucrtbase" if sys.platform == "win32" else "libm.so.6"))
         for nm in ("erf", "erfc", "tgamma", "lgamma", "log1p", "expm1", "exp", "log", "pow", "sqrt"):
             f = getattr(L, nm)
             f.restype = ctypes.c_double

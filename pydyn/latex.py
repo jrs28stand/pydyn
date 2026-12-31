@@ -1008,8 +1008,8 @@ def system_call(core, args, nargout):
                 raise Unsupported(f"system: {name} includes {inc!r}, outside the .mod folder", "function")
             outs.append(base / (inc + ".aux"))
     for o in outs:
-        if o.exists() and not core._tex_written_by_pydyn(str(o.relative_to(base))):
-            msg = f"{o.relative_to(base)} exists and was not written by pydyn.dynare(); pdflatex is not run"
+        if o.exists() and not core._tex_written_by_pydyn(o.relative_to(base).as_posix()):
+            msg = f"{o.relative_to(base).as_posix()} exists and was not written by pydyn.dynare(); pdflatex is not run"
             warnings.warn(msg, stacklevel=2)
             return _system_result(nargout, 1, msg + "\n")
     _write_eps_pdfs(core, base, name)

@@ -33,9 +33,11 @@ def fftw():
     if _lib is None:
         _lib = False
         for name in ("libfftw3.so.3", ctypes.util.find_library("fftw3")):
+            if not name:                              # CDLL(None) is the running program on Linux and macOS, not FFTW
+                continue
             try:
                 lib = ctypes.CDLL(name)
-            except (OSError, TypeError):
+            except OSError:
                 continue
             p, i, u = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
             lib.fftw_plan_dft_r2c_1d.restype, lib.fftw_plan_dft_r2c_1d.argtypes = p, [i, p, p, u]

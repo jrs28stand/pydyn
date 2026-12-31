@@ -6,9 +6,13 @@ import warnings
 import weakref
 
 import numpy as np
+import pytest
 
 import pydyn
+from pydyn import _ckernel
 from pydyn import _quick_solution as qs
+
+needs_kernels = pytest.mark.skipif(_ckernel.lib() is None, reason="no compiled kernels")       # (the quick solution is theirs)
 
 MOD = """var y x; varexo e; parameters rho; rho = 0.9;
 model; y = 0.5*y(+1) + x; x = rho*x(-1) + e; end;
@@ -18,6 +22,7 @@ stoch_simul(order=1, irf=0, noprint);
 """
 
 
+@needs_kernels
 def test_models_are_not_kept(tmp_path, monkeypatch):
     (tmp_path / "r.mod").write_text(MOD)
     monkeypatch.chdir(tmp_path)
@@ -33,6 +38,7 @@ def test_models_are_not_kept(tmp_path, monkeypatch):
     assert [r() is None for r in alive[:2]] == [True] * 2                              # (the last run stands until the next one)
 
 
+@needs_kernels
 def test_a_copied_model_has_its_own_quick_solution(tmp_path):
     (tmp_path / "r.mod").write_text(MOD)
     m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "r.mod"))
