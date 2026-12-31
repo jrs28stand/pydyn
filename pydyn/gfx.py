@@ -149,7 +149,7 @@ class Ledger:
 
     def key(self, p):
         try:
-            return str(Path(p).relative_to(self.base))
+            return Path(p).relative_to(self.base).as_posix()
         except ValueError:
             return str(p)
 

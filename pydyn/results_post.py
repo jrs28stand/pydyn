@@ -724,7 +724,7 @@ class FileOutputMixin:
                                   "it is not replaced", "file")
             warnings.warn(f"save_params_and_steady_state: replaces {path}, which pydyn.dynare() did not write (as Dynare does)",
                           stacklevel=2)
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", newline="\n")
         if ledger is not None:
             ledger.record(path)
 
