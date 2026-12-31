@@ -43,6 +43,11 @@ def _b(id, title, api="", noted=False):
 
 
 _LIST = [
+    _b("date-unary-shift-changes-operand",
+       "+d and -d of a dates object (dates/uplus.m, uminus.m) move d itself, and everything that holds the same object, not only the "
+       "result"),
+    _b("dseries-assignment-renames-source",
+       "ds{'v'} = c and ds.v = c (dseries/subsasgn.m) give the series c itself the name v"),
     _b("ident-one-parameter-first-row",
        "identification with one parameter: analysis.m sums a row vector to a single diag_chh, so ind_dREDUCEDFORM, "
        "norm_dREDUCEDFORM and si_dREDUCEDFORM keep the first row of the reduced form Jacobian only"),

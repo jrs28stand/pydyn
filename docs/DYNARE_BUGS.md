@@ -2733,6 +2733,29 @@ pydyn always gives up the last binding period in which the relax condition holds
 finds no solution in 6, pydyn's in none; where both have one it is the same, and it is that of the search without `curb_retrench`.
 `replicate_dynare_bugs=True` reproduces Dynare. Ruled by Jacob on 30 December 2026; `tests/test_review_bounds.py`.
 
+<a id="dynare-bug-date-unary-shift-changes-operand"></a>
+## `+d` and `-d` of a date (`date-unary-shift-changes-operand`)
+
+`+d` gives the dates after `d`, `-d` those before. `@dates/uplus.m` and `uminus.m` add 1 to, or subtract 1 from, the object itself and return it,
+without a copy, and `dates` is a handle class. So after `x = +d` the variable `d` has moved too, and with it everything that holds the
+same object: `e` after `e = d`, a field, a cell. `d + 1` and `d - 1` make a new object. The dates of a series are such an object, and Dynare's
+copies of a series (`copy(a)`, `a.log`, `a + 1`, `a{'u'}`) hold that of the original: `+a.dates` moves the start of `a` and of all of them.
+
+By default pydyn gives the shifted dates and leaves `d` as it is. `replicate_dynare_bugs=True` moves the object as Dynare does. The warning comes
+only where something of the user's still holds the object (not for `d = +d` or `+dates('2000Q1')`). Octave 8.4 / Dynare 7.2:
+`d = dates('2000Q1'); x = +(+d);` gives `d` = 2000Q3. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, about 100 cases with
+Octave's results.
+
+<a id="dynare-bug-dseries-assignment-renames-source"></a>
+## A series put into another one gets the name there (`dseries-assignment-renames-source`)
+
+`ds{'v'} = c` and `ds.v = c` put the series `c` into `ds` under the name `v`. `@dseries/subsasgn.m` does so by writing `B.name` and `B.tex` of the
+right-hand side, and `dseries` is a handle class: the series `c` of the user is called `v` from then on, and `c.c` stops with "Unknown public method,
+public member or variable!". In a loop that puts `c` into `ds` under several names, `c` ends with the last one.
+
+By default pydyn leaves `c` alone. `replicate_dynare_bugs=True` renames it. The warning comes only where the names differ and the user still has
+the series (not for `ds.v = c.log()`). Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`, with Octave's results.
+
 <a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
 ## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)
 
