@@ -448,6 +448,29 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         self._store_smoother(res, nk_filtered)
         self._store_occbin_smoother(res)
+        self._note_smoother_window(res)
+
+    def _note_smoother_window(self, res):
+        """A short smoother_check_ahead_periods: the simulation with the smoothed shocks is run with it and with 200 periods."""
+        from .occbin import OccbinError, short_window_message
+        from .occbin_filter import _sim_kwargs
+        sm, ob = res.occbin, res.occbin_model
+        sim = _sim_kwargs(self._occbin_run_options("calib_smoother"), "smoother")
+        n = sim["check_ahead_periods"]
+        if n >= 200 or np.isfinite(sim["max_check_ahead_periods"]) or not isinstance(sm.smoothed0, np.ndarray):
+            return
+        sim["periods"] = len(sm.shocks)
+        regimes = [[(list(r), list(s)) for r, s in e] for e in sm.regime_history[:len(sm.shocks)]]
+        paths = []
+        for k in (n, 200):
+            try:
+                paths.append(ob.simulate(sm.shocks, init=sm.smoothed0, init_regime=regimes, **{**sim, "check_ahead_periods": k}).piecewise)
+            except (OccbinError, ValueError):
+                return
+        gap = float(np.max(np.abs(paths[0] - paths[1])))
+        if gap > 1e-9:
+            short_window_message("OccBin smoother", "smoother_check_ahead_periods", n,
+                                 f"the path of the smoothed shocks differs by up to {gap:.2g} from that with 200 periods.")
 
     def _store_occbin_smoother(self, res):
         """oo_.occbin.smoother and oo_.occbin.linear_smoother (DSGE_smoother.m) after the smoother ran."""
@@ -948,6 +971,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # no optimiser and no chain: the evaluation at the given vector is the result (a periodic solution says so)
                     est.periodic_final = np.array(est.load_mode(est.options["mode_file"], partial=True)[0]
                                                   if est.options["mode_file"] else est.x0, float)
+                if hasattr(est, "remarks"):
+                    est.remarks(np.asarray(est.x0, float), "initial values")
                 self._initial_estimation_checks(est)
                 if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)
@@ -1043,6 +1068,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             opt["log_density"] = np.zeros((0, 0))
             post["optimization"] = opt
             self.set_oo("posterior", post)
+            if hasattr(est, "remarks"):
+                est.remarks(np.asarray(theta, float), "mode")
             self._add_oo("mle_mode" if ml else "posterior_mode", self._param_tree(est, theta, "oo_." + ("mle_mode" if ml else "posterior_mode")))
             nm = "mle_std_at_mode" if ml else "posterior_std_at_mode"
             tree = self._param_tree(est, np.full(len(est.names), np.nan), "oo_." + nm)

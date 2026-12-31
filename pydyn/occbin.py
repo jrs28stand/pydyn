@@ -179,6 +179,18 @@ def _split_comparison(expr: str):
     return None
 
 
+def short_window_message(what, option, periods, detail):
+    """The one message about a ``check_ahead_periods`` that is too short: the bound is checked in that many periods, and it binds after them."""
+    from .dynare_bugs import warn_outer
+    warn_outer(f"{what}: {option} = {int(periods)} is short. The bound is checked in that many periods ahead, and here it binds again after them: "
+               f"{detail} The numbers are those of the short window; leave the option at 200 to have the bound respected everywhere", UserWarning,
+               key="occbin-short-window " + what)
+
+
+#: a side of a constraint counts as equal to the other within this distance, where that is asked for (``_keep_at_tie``)
+TIE_BOUND = 1e-10
+
+
 class Occbin:
     """Piecewise-linear solver for a model with an ``occbin_constraints`` block."""
 
@@ -308,8 +320,26 @@ class Occbin:
                 elif pr is None:
                     e_r = pb(z, params, ss)[1] if fb is not None else e_b      # abs(bind sides), not the error_bind
                 return ind_b, e_b, ind_r, e_r
+
+            def distances(z, params, ss, pb=pb, pr=pr):
+                b = pb(z, params, ss)[1]
+                return b, b if pr is None else pr(z, params, ss)[1], pr is None
+            ev.distances = distances
             cons.append(ev)
         return tuple(cons)
+
+    def _keep_ties(self, z_levels, bi, binding, relax):
+        """Where the two sides of a condition are equal (``TIE_BOUND``) rounding would decide: the guess ``bi`` decides instead."""
+        for j, ev in enumerate(self._cons):
+            b, r, opposite = ev.distances(z_levels, self.params, self.ys)
+            tie_b, tie_r, guess = np.abs(b) <= TIE_BOUND, np.abs(r) <= TIE_BOUND, bi[:, j]
+            if opposite:
+                binding[:, j] = np.where(tie_b, guess, binding[:, j])
+                relax[:, j] = ~binding[:, j]
+            else:
+                binding[:, j] &= ~(tie_b & ~guess)
+                relax[:, j] &= ~(tie_r & guess)
+        return binding, relax
 
     def check(self, z_levels):
         """Return boolean arrays (binding, relax) and error arrays, each of shape (T, k).
@@ -657,7 +687,8 @@ class Occbin:
                  obc_check_ahead=None, obc_m_diagnostic="s", obc_cubature_milp_time_limit=None, obc_cubature_failure_tolerance=0.0,
                  obc_cubature_undecided_tolerance=0.005, obc_cubature_undecided_min_points=3,
                  obc_cubature_undecided_period_tolerance=None, obc_cubature_undecided_run_start=None,
-                 obc_milp_time_limit=None, obc_linearisation="steady_state", obc_pruning="dynare") -> OccbinResult:
+                 obc_milp_time_limit=None, obc_linearisation="steady_state", obc_pruning="dynare",
+                 _keep_at_tie=False, _whole_guess=None) -> OccbinResult:
         """Piecewise-linear simulation under a sequence of unanticipated shocks (Dynare's
         ``occbin.solver`` with the ``simul`` options, defaults as in ``set_default_options.m``).
 
@@ -807,10 +838,14 @@ class Occbin:
                                   "plus one): raise check_ahead_periods or give fewer rows. Dynare stops here with an index error")
                 exc.matlab_message = str(exc)        # an error of Dynare's too: try/catch in a .mod file sees it
                 raise exc
+        if _whole_guess is None:                     # the guess of a regime that ends after the window (occbin-window-cuts-guess)
+            _whole_guess = bool(init_regime) and maxit > 1 and not np.isfinite(max_check) and not reset_regime_in_new_period and \
+                max(int(s[-1]) for per in init_regime[:S] for _, s in per) > max(check_ahead_periods, n_periods - S) + 1 and \
+                not dynare_bug("occbin-window-cuts-guess", getattr(self.model, "_replicate_dynare_bugs", False), self.model)
         out = self._simulate_compiled(shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, dict(
             maxit=maxit, check_ahead=check_ahead_periods, max_check=max_check, curb=curb_retrench, periodic=periodic_solution,
             threshold=periodic_solution_threshold, strict=periodic_solution_strict, reset_ahead=reset_check_ahead_periods_in_new_period,
-            reset_regime=reset_regime_in_new_period, truncation=algo_truncation))
+            reset_regime=reset_regime_in_new_period, truncation=algo_truncation, flags=int(_keep_at_tie) + 2 * int(_whole_guess)))
         if out is not None:
             return out
         n0 = max(check_ahead_periods, n_periods - S)  # nperiods_0
@@ -853,6 +888,9 @@ class Occbin:
                 if bi.shape[0] < n0 + 1:
                     bi = np.vstack([bi, np.zeros((n0 + 1 - bi.shape[0], k), bool)])
                 if it == 1 and guess_it:
+                    if _whole_guess and not np.isfinite(max_check):
+                        end = max(int(s[-1]) for _, s in init_regime[sp])
+                        bi = np.vstack([bi, np.zeros((max(end - bi.shape[0], 0), k), bool)])
                     bi = self._apply_regime_guess(bi, init_regime[sp])
                     n0 = bi.shape[0] - 1
                 used = bi.copy()
@@ -870,6 +908,8 @@ class Occbin:
                     z, rules_cur = self._path_of(sp + 1, used, y0, shocks[sp], self.tmax(used))
                     cur_trc = first_rule(rules_cur)
                     binding, relax, eb, er = self.check(z + self.ys)
+                    if _keep_at_tie:
+                        binding, relax = self._keep_ties(z + self.ys, bi, binding, relax)
                     L = bi.shape[0]
                     if np.isfinite(max_check) and max_check < L:
                         E, pad = int(max_check), L - int(max_check)
@@ -1003,7 +1043,7 @@ class Occbin:
         try:
             opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, _ok.curb_option(self, o["curb"]),
                            int(bool(o["periodic"])), int(o["threshold"]), int(bool(o["strict"])), int(bool(o["reset_ahead"])),
-                           int(bool(o["reset_regime"])), int(o["truncation"]), 0)
+                           int(bool(o["reset_regime"])), int(o["truncation"]), int(o["flags"]))
             flag, period, r = core.simulate(shocks, y0, n_periods, opt, init_regime, bi)
         except (_ok.GiveUp, TypeError, IndexError):
             return None

@@ -553,6 +553,8 @@ class _Solver:
         args = dict(sim)
         args.update(kw)
         args.pop("max_rule_size", None)          # set on the Occbin object where the filter begins
+        if init_regime and "_whole_guess" not in args and _max_start(init_regime) > args.get("check_ahead_periods", 200):
+            args["_whole_guess"] = False         # the filter lengthens the window itself (kalman_update_algo_*.m), and tries without the guess
         try:
             res = self.ob.simulate(shocks, init=init, init_regime=None if init_regime is None else
                                    [list(r) for r in init_regime], exo_pos=exo_pos, **args)
@@ -2381,6 +2383,10 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         shocks = np.vstack([eta.T, np.zeros((1, ctx.nexo))])
         kw = dict(sim, **more)
         kw["periods"] = shocks.shape[0]
+        # A variable that is observed exactly at its bound leaves the smoothed path at equality there: both regimes agree with it, and
+        # rounding would choose, differently in every pass.  By default a period keeps the regime it was smoothed with.
+        if type(ctx.solver) is _Solver:
+            kw.update(_keep_at_tie=ctx.tie > 0, _whole_guess=None)
         return ctx.solver.solve(shocks, to_decl(alpha0), kw, init_regime=init_regime)
 
     def matrices(res):

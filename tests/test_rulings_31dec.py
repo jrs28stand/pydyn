@@ -182,3 +182,91 @@ def test_occbin_forecast_after_surprises_of_some_shocks(tmp_path, replicate):
     for change in (lambda s: s.replace(line, ""), lambda s: s.replace(line, "").replace("{{'ey',[-0.05 -.03 0 0 0 0]}}", "[-0.05 -.03 0 0 0 0]")):
         out, _ = _dynare(tmp_path, "fcps", change, replicate)
         np.testing.assert_allclose(np.asarray(out.oo_["yf"], float), want, atol=1e-10)
+
+
+# ------------------------------------------------------------------------------------------ the window of the bound, a rate observed at its floor
+FLOOR = DATA / "occbin_floor"
+_MODEL = (BOUNDS / "ob5a" / "ob5a.mod").read_text().split("varobs")[0]
+
+
+def _floor(tmp_path, tail, obs="y p r", data="floor5", replicate=False, more="", name="f", head=_MODEL):
+    shutil.copy(FLOOR / f"{data}.m", tmp_path)
+    (tmp_path / f"{name}.mod").write_text(f"{head}{more}varobs {obs};\n{tail}")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = pydyn.dynare(str(tmp_path / f"{name}.mod"), quiet=True, nosave=True, replicate_dynare_bugs=replicate)
+    return out, [str(x.message) for x in w]
+
+
+def test_a_guess_that_ends_after_the_window_is_used_whole(tmp_path, monkeypatch):
+    from pydyn.occbin import Occbin, OccbinHorizonError
+    m = _floor(tmp_path, "occbin_setup;\n")[0].model
+    ob, shock = Occbin(m), np.array([[-.1, 0, 0]])
+    want = ob.simulate(shock, periods=30)
+    assert want.regime_history == [[([1, 0], [1, 12])]]
+    for python in (False, True):
+        if python:
+            monkeypatch.setattr(Occbin, "_simulate_compiled", lambda *a, **k: None)
+        for n in (1, 5, 10, 20):
+            got = ob.simulate(shock, periods=2, check_ahead_periods=n, init_regime=want.regime_history)
+            assert got.regime_history == want.regime_history
+            np.testing.assert_allclose(got.piecewise[:2], want.piecewise[:2], atol=1e-14)
+    m._replicate_dynare_bugs = True
+    with pytest.raises(OccbinHorizonError, match="312"):                    # as Dynare
+        ob.simulate(shock, periods=2, check_ahead_periods=5, init_regime=want.regime_history)
+
+
+def test_the_smoother_with_a_short_window(tmp_path):
+    """Dynare stops: EIG: matrix contains Inf or NaN values (DSGE_smoother.m, line 238)."""
+    want = _dynare(tmp_path, "ob5a", lambda s: s.split("shock_decomposition")[0])[0].oo_
+    for replicate, flag in ((False, 0), (True, 322)):
+        out, said = _dynare(tmp_path, "ob5a", lambda s: s.split("shock_decomposition")[0].replace(
+            "occbin_setup;", "occbin_setup(smoother_check_ahead_periods=3);"), replicate)
+        assert float(out.oo_["occbin"]["smoother"]["warning_flag"]) == flag
+        assert any("dynare-bug-occbin-window-cuts-guess" in t for t in said) and not any("is short" in t for t in said)
+        for v in ("y", "a", "u", "r"):
+            np.testing.assert_allclose(out.oo_["SmoothedVariables"][v], want["SmoothedVariables"][v], atol=1e-12)
+
+
+@pytest.mark.parametrize("n, says", [(1, True), (200, False)])
+def test_a_window_too_short_for_the_path_is_said(tmp_path, n, says):
+    """The bound binds in the second period after the shock, not before: a window of one period does not see it."""
+    est = ("estimated_params; ka, 0.03, , , normal_pdf, 0.03, 0.005; end;\n"
+           f"occbin_setup(likelihood_check_ahead_periods={n});\nestimation(datafile=floor2,mode_compute=0,mh_replic=0,nograph) y;\n")
+    out, said = _floor(tmp_path, est, obs="y rn p", data="floor2")
+    assert sum("likelihood_check_ahead_periods = 1 is short" in t and "at the initial values" in t for t in said) == says
+
+
+def test_the_smoother_runs_with_the_rate_at_its_floor(tmp_path):
+    """Both ended with error 322 and without smoothed variables: rounding chose between two regimes that agree with the path."""
+    for obs, data in (("y r", "floor3"), ("y p r", "floor5")):
+        out, _ = _floor(tmp_path, f"occbin_setup;\ncalib_smoother(datafile={data}) y;\n", obs, data)
+        s = out.oo_["occbin"]["smoother"]
+        assert float(s["error_flag"]) == 0
+        noisy = _floor(tmp_path, f"occbin_setup;\ncalib_smoother(datafile={data}) y;\n", obs, data, more="shocks; var r; stderr 1e-5; end;\n", name="n")[0]
+        if "SmoothedVariables" in noisy.oo_ and obs == "y p r":
+            np.testing.assert_allclose(out.oo_["SmoothedVariables"]["a"], noisy.oo_["SmoothedVariables"]["a"], atol=1e-3)
+
+
+def test_the_likelihood_of_a_rate_at_its_floor_says_what_is_wrong(tmp_path):
+    from pydyn.dynare_bugs import run_scope                                              # noqa: F401
+    est = ("estimated_params; ka, 0.03, , , normal_pdf, 0.03, 0.005; end;\noccbin_setup;\n"
+           "estimation(datafile=floor5,mode_compute=0,mh_replic=0,nograph) y;\n")
+    with pytest.warns(UserWarning, match="r is observed at the same lowest or highest value"), \
+            pytest.raises(ResultsError, match="There was a problem in obtaining the likelihood"):              # as Dynare
+        shutil.copy(FLOOR / "floor5.m", tmp_path)
+        (tmp_path / "e.mod").write_text(f"{_MODEL}varobs y p r;\n{est}")
+        pydyn.dynare(str(tmp_path / "e.mod"), quiet=True, nosave=True)
+    _floor(tmp_path, est, more="shocks; var r; stderr 1e-5; end;\n")
+
+
+@pytest.mark.parametrize("before", ["", "options_.plot_shock_decomp.q2a=struct('type',1,'islog',0,'GYTREND0',0,'cumfix',1,'plot',1,'aux',0,'qname','y');\n"])
+@pytest.mark.parametrize("replicate", [False, True])
+def test_occbin_squeeze_runs_without_q2a(tmp_path, before, replicate):
+    line = "oo_=occbin.shock_decomposition(oo_,M_,options_);\n%s[oo_,options_]=occbin.squeeze_shock_decomposition(M_,oo_,options_,{'y'});\n"
+    out = [_dynare(tmp_path, "ob5a", lambda s: s + line % b, replicate)[0].oo_ for b in (before, "options_.plot_shock_decomp.q2a=0;\n")]
+    for path in (("shock_decomposition",), ("occbin", "smoother", "decomp"), ("occbin", "linear_smoother", "decomp")):
+        a, b = out
+        for k in path:
+            a, b = a[k], b[k]
+        assert np.shape(a)[0] == 1 and np.array_equal(a, b)

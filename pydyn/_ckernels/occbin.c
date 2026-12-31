@@ -702,8 +702,10 @@ static void compare(int op, int L, const double *a, const double *b, int bit, ui
 
 /* options of occbin.solver */
 typedef struct {
-    int maxit, check_ahead, has_max, max_check, curb, periodic, threshold, strict, reset_ahead, reset_regime, truncation, pad;
+    int maxit, check_ahead, has_max, max_check, curb, periodic, threshold, strict, reset_ahead, reset_regime, truncation, flags;
 } opt_t;
+enum { KEEP_AT_TIE = 1, WHOLE_GUESS = 2 };               /* flags: see Occbin.simulate, _keep_at_tie and _whole_guess */
+#define TIE_BOUND 1e-10                                  /* occbin.TIE_BOUND */
 
 /* curb: 1 the corrected rule, 2 Dynare's (occbin-curb-retrench-rounding); set to 1 where the two release different periods */
 int pydyn_occ_curb_hit = 0;
@@ -763,6 +765,7 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
         if (r->L < r->n0 + 1) { run_grow(r, r->n0 + 1); memset(r->bi + r->L, 0, (size_t)(r->n0 + 1 - r->L)); r->L = r->n0 + 1; }
         if (it == 1 && guess >= 0) {                     /* _apply_regime_guess: the last regime does not bind */
             int len = o->nd[guess].len;
+            if (op->flags & WHOLE_GUESS && !op->has_max && len + 1 > r->L) { run_grow(r, len + 1); r->L = len + 1; }   /* its exit too */
             if (len > r->L) { run_grow(r, len); r->L = len; }
             memset(r->bi, 0, (size_t)r->L);
             rows_of(o, guess, r->bi);
@@ -788,7 +791,14 @@ static int solve_period(occ_t *o, run_t *r, const opt_t *op, int guess, int n_re
             const con_t *q = o->con + j;
             a[j] = eval(o, &q->bl, L, 0); b[j] = eval(o, &q->br, L, 1);
             compare(q->bop, L, a[j], b[j], j, r->bind);
-            if (q->rop) { c[j] = eval(o, &q->rl, L, 0); d[j] = eval(o, &q->rr, L, 1); compare(q->rop, L, c[j], d[j], j, r->rel); }
+            if (op->flags & KEEP_AT_TIE && !q->rop)          /* relax is the opposite of bind: at equality the guess decides both */
+                for (int i = 0; i < L; i++) if (fabs(a[j][i] - b[j][i]) <= TIE_BOUND)
+                    r->bind[i] = (uint8_t)((r->bind[i] & ~(1 << j)) | (r->bi[i] & (1 << j)));
+            if (op->flags & KEEP_AT_TIE && q->rop)
+                for (int i = 0; i < L; i++) if (!(r->bi[i] >> j & 1) && fabs(a[j][i] - b[j][i]) <= TIE_BOUND) r->bind[i] &= (uint8_t)~(1 << j);
+            if (q->rop) { c[j] = eval(o, &q->rl, L, 0); d[j] = eval(o, &q->rr, L, 1); compare(q->rop, L, c[j], d[j], j, r->rel);
+                if (op->flags & KEEP_AT_TIE)
+                    for (int i = 0; i < L; i++) if (r->bi[i] >> j & 1 && fabs(c[j][i] - d[j][i]) <= TIE_BOUND) r->rel[i] &= (uint8_t)~(1 << j); }
             else for (int i = 0; i < L; i++) r->rel[i] |= (uint8_t)((~r->bind[i]) & (1 << j));
         }
         for (int i = E; i < L; i++) { r->bind[i] = 0; r->rel[i] = (uint8_t)full; }

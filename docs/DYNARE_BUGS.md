@@ -2768,7 +2768,7 @@ starts in 0Q1, as in Dynare without a `T`, and pydyn prints a line. Ruled by Jac
 ## Forecasts of an OccBin model from the draws of a chain (`occbin-posterior-forecast-horizon`)
 
 With `forecast=N` and a chain, `prior_posterior_statistics_core.m` (lines 421 to 470) calls `occbin.forecast` for each draw of a model with
-`occbin_constraints`. Three things go wrong there:
+`occbin_constraints`. Three things go wrong there (Jacob's ruling of 31 December 2026 covers all three):
 
 - the horizon is written as 8. With another one the next line adds matrices of different size: "operator +: nonconformant arguments (op1 is
   9x3, op2 is 5x3)", after the mode search and the chains;
@@ -2800,6 +2800,33 @@ the forecast that Dynare gives with `parameter_set=calibration` at the same para
 gives `occbin.solver` the paths of all shocks and leaves `exo_pos` as it is. If the block names only some of the model's shocks, Dynare stops:
 "=: nonconformant arguments (op1 is 1x1, op2 is 1x3)", whatever `SHOCKS0` holds. pydyn uses the paths of `SHOCKS0`, and zeros for the other shocks. The
 result is Dynare's after `options_.occbin.simul.exo_pos = 1:M_.exo_nbr;`. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`.
+
+<a id="dynare-bug-occbin-window-cuts-guess"></a>
+## A guess of the regimes longer than the window (`occbin-window-cuts-guess`)
+
+`occbin.solver` checks the bound over `check_ahead_periods` periods and lengthens this window when the bound still binds at its end. With a guess
+of the regimes (`init_regime`), `+occbin/solve_one_constraint.m` and `solve_two_constraints.m` write the guess into the window first. If the guess
+leaves the bound after the window, the window grows only to the period before that. The guess then seems to bind for ever; if it is the solution, nothing
+changes, and the solver stops with error 312 ("Increase nperiods"). Without the guess it finds the same solution with any window.
+
+`smoother_check_ahead_periods=3` meets this in `calib_smoother`, because the smoother hands the solver the regimes of its first pass.
+`+occbin/DSGE_smoother.m` (line 238) then takes the eigenvalues of matrices that the failed simulation has left NaN, for a variable that nothing
+reads, and Dynare stops: "EIG: matrix contains Inf or NaN values". On a model with spells of up to 9 periods windows of 1, 3, 5 and 8 stop, 12 and 200 run.
+
+By default pydyn lengthens the window to the exit of the guess. With `replicate_dynare_bugs=True` the solver gives error 312 as in Dynare; the smoother goes
+on with the regimes of its first pass (`warning_flag` 322), which is what Dynare would do without the line that stops. Ruled by Jacob on 31 December
+2026; `tests/test_rulings_31dec.py`.
+
+A short window has another effect, which is not a bug: a bound that binds again after it is not seen, and the numbers change without a message.
+pydyn compares once with 200 periods and says so, for `simul_`, `smoother_` and `likelihood_check_ahead_periods` (the likelihood at the initial values and at the mode). No
+number changes. With `max_check_ahead_periods` the reference regime after that many periods is what was asked for, and nothing is said.
+
+<a id="dynare-bug-occbin-squeeze-needs-q2a"></a>
+## `occbin.squeeze_shock_decomposition` needs a setting that nothing sets (`occbin-squeeze-needs-q2a`, noted only)
+
+`+occbin/squeeze_shock_decomposition.m` (line 3) reads `options_.plot_shock_decomp.q2a`. No default and no command sets it, so Dynare always stops:
+"structure has no member 'q2a'". The ordinary `squeeze_shock_decomposition.m` tests for the field first. With `q2a` as a struct the function stops for a cell list of
+names ("ismember: cells not supported with "rows" flag"). pydyn runs in all these cases. Ruled by Jacob on 31 December 2026; `tests/test_rulings_31dec.py`.
 
 <a id="dynare-bug-osr-discount-factor-blocks-order-3"></a>
 ## A file with `osr` stops the order-3 solver (`osr-discount-factor-blocks-order-3`)

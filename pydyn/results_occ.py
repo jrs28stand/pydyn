@@ -518,6 +518,17 @@ class OccbinMixin:
             return dr, out, ss
         except (ValueError, NotImplementedError) as exc:
             raise R.ResultsError(f"{what}: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
+        ahead = int(sim["check_ahead_periods"])
+        if ahead < 200 and not np.isfinite(sim["max_check_ahead_periods"]) and sim.get("obc_method", "occbin") == "occbin" \
+                and sim.get("obc_order", 1) == 1:
+            try:
+                with quiet_numerics():
+                    gap = float(np.max(np.abs(ob.simulate(shocks, exo_pos=pos.astype(int) - 1, **{**sim, "check_ahead_periods": 200}).piecewise - res.piecewise)))
+            except (OccbinError, ValueError):
+                gap = 0.0
+            if gap > 1e-9:
+                from .occbin import short_window_message
+                short_window_message(what, "simul_check_ahead_periods", ahead, f"the path differs by up to {gap:.2g} from that with 200 periods.")
         out["piecewise"] = R.mat(res.piecewise)
         out["regime_history"] = self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k)
         if not piecewise_only:
@@ -868,9 +879,8 @@ class OccbinMixin:
             raise MatlabError("Invalid call to occbin.squeeze_shock_decomposition")
         M, oo, options, names = args
         plot = options.get("plot_shock_decomp")
-        if not isinstance(plot, Struct) or "q2a" not in plot:
-            raise MatlabError("structure has no member 'q2a': occbin.squeeze_shock_decomposition reads options_.plot_shock_decomp."
-                              "q2a, which nothing sets by itself: write options_.plot_shock_decomp.q2a = 0; before it")
+        if not isinstance(plot, Struct):
+            raise MatlabError("structure has no member 'plot_shock_decomp'")            # (without q2a there Dynare stops: occbin-squeeze-needs-q2a)
         names = [str(x) for x in names.items] if isinstance(names, Cell) else str(names).split()
         done = {}
 

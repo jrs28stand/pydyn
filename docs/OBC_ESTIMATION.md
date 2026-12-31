@@ -54,6 +54,15 @@ it: after `obc_filter='particle'`, which has no smoother, `conditional_forecast`
 earlier `calib_smoother`. Commands inside a MATLAB block (`if`, `for`) are left alone, as is everything with
 `replicate_dynare_bugs=True` and a run with no mode search and no chain.
 
+**A variable that is observed at its bound.** If the policy rate itself is in `varobs`, without measurement error, it has no variance while the bound
+binds, and the likelihood does not exist there: pydyn and Dynare reject every parameter vector, and `estimation` stops at the initial values. pydyn says so
+if the series stays at its lowest or highest value. Give it a small measurement error, or make these observations `NaN`: in 120 simulated samples
+`stderr 1e-5` gave a likelihood in 119, `NaN` in 87 (with `1e-7` rounding spoils more). The smoother (`calib_smoother`) does run on such data. There the smoothed shadow
+rate can equal the bound exactly, both regimes agree with the path, and rounding chose between them, anew in each iteration. pydyn now keeps the
+regime of the guess where the two sides of a condition are equal to 1e-10; Octave mode and `replicate_dynare_bugs=True` compare as Dynare.
+The smoother then ended without a result in none of 400 samples (before, in 8). With two bounds that are both observed it often still does,
+in Dynare too, and also with measurement errors: there the regimes do not settle within `smoother_max_number_of_iterations`, and rounding plays no part.
+
 **Two regime sequences with the same likelihood.** The piecewise Kalman filter tries several regime sequences in a period and keeps the one
 with the best likelihood. Where a period's data do not tell two sequences apart (for instance only the policy rate is observed, and it is at its floor:
 the data say nothing about how long the bound will bind), the two likelihoods differ in the 15th digit, and Dynare's `alt.lik < best.lik`

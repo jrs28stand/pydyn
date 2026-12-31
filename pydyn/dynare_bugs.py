@@ -60,6 +60,12 @@ _LIST = [
        "occbin.forecast with replic = 0 after shocks(surprise) for only some of the model's shocks: forecast.m keeps their positions "
        "(options_.occbin.simul.exo_pos) and gives solver.m the paths of all shocks, which stops with a size mismatch; pydyn goes on, "
        "without a switch", noted=True),
+    _b("occbin-window-cuts-guess",
+       "occbin.solver with a guess of the regimes (init_regime) that ends after the window (check_ahead_periods): solve_one_constraint.m and "
+       "solve_two_constraints.m cut the guess one period before its end and stop with error 312, although the solution exists"),
+    _b("occbin-squeeze-needs-q2a",
+       "occbin.squeeze_shock_decomposition reads options_.plot_shock_decomp.q2a, which nothing sets, without testing for it, and stops; with "
+       "q2a as a struct it stops for a cell list of names; pydyn goes on, without a switch", noted=True),
     _b("dseries-assignment-renames-source",
        "ds{'v'} = c and ds.v = c (dseries/subsasgn.m) give the series c itself the name v"),
     _b("ident-one-parameter-first-row",
