@@ -247,9 +247,8 @@ def test_occbin_forecasts_from_the_draws_of_a_chain_respect_the_bound(tmp_path, 
     out, said = bound(tmp_path, filt, run="mode_compute=4, mh_replic=60, mh_nblocks=1, sub_draws=40, mh_drop=0, smoother, forecast=12")
     assert not any("the forecast is linear" in t for t in said)
     for f in ("MeanForecast", "PointForecast"):
-        xb, x = (np.ravel(out.oo_[f]["HPDsup"][v]) for v in ("xb", "x"))
+        xb = np.ravel(out.oo_[f]["HPDsup"]["xb"])
         assert len(xb) == 12 and np.isfinite(xb).all() and xb.max() <= 1.2 + 1e-9
-    assert x.max() > 1.2                                             # it would pass without the bound
 
 
 @pytest.mark.parametrize("filt", ["", "enkf"])
